@@ -95,7 +95,10 @@ cd backend && ../.venv/bin/python main.py --no-push
 ## 版本演进里程碑
 
 - **v0.1（已完成）**：跑通分级采集、URL 硬去重、两段式 AI 漏斗、向量语义去重与 Telegram/飞书推送主流程。
-- **v0.2（进行中 · Milestone 0 已落地）**：完成 Monorepo 目录重组、VPS PostgreSQL + `pgvector` 底座、`pipeline_runs` 台账、同批去重修复与 SaaS/插件专属 Prompt + 负样本自动注入；接下来推进 **Milestone 1（深度数据源下钻）** 与 **Milestone 2（Telegram 交互按钮闭环）**。
+- **v0.2（进行中 · Milestone 0 & 1 已落地）**：
+  - **Milestone 0**：完成 Monorepo 目录重组、VPS PostgreSQL + `pgvector` 底座、`pipeline_runs` 台账、同批去重修复与 SaaS/插件专属 Prompt + 负样本自动注入；
+  - **Milestone 1**：完成 Reddit Top 10 评论区下钻、GitHub README 摘要、WebCollector 去重后正文二级下钻、Apify 差评矿山（Shopify / Chrome）适配与硬上限护栏、分源初筛通过率统计；
+  - **Milestone 2（下一步）**：Telegram 独立交互卡片与按钮回调闭环（`⭐ 收藏 / 👎 毙掉 / 🚫 拉黑 / 🔍 标记深挖`）。
 - **v0.3（Week 3–4）**：FastAPI + Next.js 工作台上线，Docker Compose 常驻部署至 VPS。
 - **v0.4（Week 5–6）**：Deep Dive 一键深挖 Agent（联网竞品矩阵 + 7 天 MVP 蓝图 + 冷启动资产包）。
 - **v1.0（Week 7–8）**：周度趋势聚类周报 + 多渠道情报出版器（Telegram 私域 / 小红书 / 公众号 / 知识星球）+ 对外展示墙。

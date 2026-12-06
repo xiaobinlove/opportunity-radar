@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 from datetime import datetime, timezone
 from typing import Any
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import httpx
 from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_exponential
@@ -11,15 +12,54 @@ from collectors.base import BaseCollector, RawSignal, truncate_text
 
 logger = logging.getLogger(__name__)
 
+INTERNAL_PARAM_KEYS = {
+    "apify_actor",
+    "actor_input",
+    "hard_max_items",
+    "max_star_rating",
+    "min_review_chars",
+}
+LIMIT_KEYS = ("maxItems", "maxReviewsPerApp", "maxReviewsPerExtension")
+
+
+def _append_query_param(url: str, key: str, value: str) -> str:
+    """在保留原有查询参数的前提下安全追加唯一键，避免 fragment 被 normalize_url 清除。"""
+    parts = urlsplit(url)
+    query_items = parse_qsl(parts.query, keep_blank_values=True)
+    if any(k == key for k, _ in query_items):
+        return url
+    query_items.append((key, value))
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query_items), parts.fragment))
+
 
 class ApifyCollector(BaseCollector):
-    """Tier C：Apify 托管爬虫采集器（适配 Upwork / G2 / Shopify / Etsy / 小红书等强风控站点）。"""
+    """Tier C：Apify 托管爬虫采集器（适配 Shopify App Store / Chrome Web Store / G2 / Upwork / 小红书）。"""
+
+    def _effective_max_items(self) -> int:
+        global_cap = int(self.global_config.max_items_per_source)
+        hard_cap = int(self.params.get("hard_max_items", global_cap))
+        return max(1, min(global_cap, hard_cap))
 
     def _build_actor_input(self) -> dict[str, Any]:
-        """根据 sources.yaml 的 params 构造通用 Apify Actor 输入。"""
-        actor_input = dict(self.params)
-        actor_input.pop("apify_actor", None)
-        actor_input.setdefault("maxItems", self.global_config.max_items_per_source)
+        """根据 sources.yaml 构造 Apify Actor 输入并强制夹紧抓取条数上限。"""
+        effective_max = self._effective_max_items()
+        explicit_input = self.params.get("actor_input")
+        if isinstance(explicit_input, dict):
+            actor_input = dict(explicit_input)
+        else:
+            actor_input = {k: v for k, v in self.params.items() if k not in INTERNAL_PARAM_KEYS}
+
+        has_limit_key = False
+        for key in LIMIT_KEYS:
+            if key in actor_input and actor_input[key] is not None:
+                has_limit_key = True
+                try:
+                    actor_input[key] = min(int(actor_input[key]), effective_max)
+                except (TypeError, ValueError):
+                    actor_input[key] = effective_max
+
+        if not has_limit_key:
+            actor_input["maxItems"] = effective_max
         return actor_input
 
     @retry(
@@ -29,7 +69,7 @@ class ApifyCollector(BaseCollector):
         reraise=True,
     )
     async def _run_actor(
-        self, client: httpx.AsyncClient, actor_id: str, actor_input: dict[str, Any]
+        self, client: httpx.AsyncClient, actor_id: str, actor_input: dict[str, Any], limit: int
     ) -> list[dict[str, Any]]:
         normalized_actor = actor_id.replace("/", "~")
         url = f"https://api.apify.com/v2/acts/{normalized_actor}/run-sync-get-dataset-items"
@@ -37,7 +77,7 @@ class ApifyCollector(BaseCollector):
             url,
             params={
                 "token": self.settings.apify_api_token,
-                "limit": self.global_config.max_items_per_source,
+                "limit": limit,
             },
             json=actor_input,
             timeout=120.0,
@@ -46,36 +86,112 @@ class ApifyCollector(BaseCollector):
         data = resp.json()
         return data if isinstance(data, list) else []
 
-    def _normalize_item(self, item: dict[str, Any]) -> RawSignal | None:
-        url = item.get("url") or item.get("link") or item.get("jobUrl") or item.get("noteUrl")
-        if not url or not str(url).startswith(("http://", "https://")):
+    @staticmethod
+    def _parse_rating(raw_rating: Any) -> float | None:
+        if raw_rating is None or isinstance(raw_rating, bool):
+            return None
+        try:
+            return float(raw_rating)
+        except (TypeError, ValueError):
             return None
 
-        title = (
+    def _normalize_item(self, item: dict[str, Any]) -> RawSignal | None:
+        raw_url = (
+            item.get("url")
+            or item.get("link")
+            or item.get("jobUrl")
+            or item.get("noteUrl")
+            or item.get("extensionUrl")
+            or item.get("storeUrl")
+            or item.get("appUrl")
+        )
+        if not raw_url or not str(raw_url).startswith(("http://", "https://")):
+            return None
+
+        review_id = item.get("reviewId") or item.get("review_id")
+        url_str = str(raw_url).strip()
+        if review_id:
+            url_str = _append_query_param(url_str, "review_id", str(review_id).strip())
+
+        rating_raw = item.get("rating") if item.get("rating") is not None else item.get("stars")
+        if rating_raw is None:
+            rating_raw = item.get("score")
+        rating_val = self._parse_rating(rating_raw)
+
+        max_star = self.params.get("max_star_rating")
+        if max_star is not None and rating_val is not None and rating_val > float(max_star):
+            return None
+
+        body_text = str(
+            item.get("body")
+            or item.get("reviewText")
+            or item.get("text")
+            or item.get("description")
+            or item.get("content")
+            or item.get("what_do_you_dislike")
+            or ""
+        ).strip()
+
+        min_review_chars = int(self.params.get("min_review_chars", 0))
+        if min_review_chars > 0 and len(body_text) < min_review_chars:
+            return None
+
+        product_name = (
+            item.get("appName")
+            or item.get("appHandle")
+            or item.get("extensionName")
+            or item.get("productName")
+            or item.get("extensionId")
+            or ""
+        )
+        base_title = (
             item.get("title")
             or item.get("name")
             or item.get("subject")
-            or item.get("productName")
+            or product_name
             or f"{self.platform} item"
         )
-        body_parts = [
-            f"Title: {title}",
-            item.get("description")
-            or item.get("text")
-            or item.get("content")
-            or item.get("what_do_you_dislike")
-            or item.get("reviewText")
-            or "",
-        ]
+        if product_name and rating_val is not None:
+            star_label = int(rating_val) if rating_val.is_integer() else rating_val
+            title = f"[{self.platform} {star_label}★] {product_name}: {base_title}"
+        elif product_name and str(product_name) not in str(base_title):
+            title = f"{product_name}: {base_title}"
+        else:
+            title = str(base_title)
+
+        body_parts = [f"Title: {title}"]
+        if product_name:
+            body_parts.append(f"Product/Extension: {product_name}")
+        if rating_val is not None:
+            body_parts.append(f"Rating: {rating_val}")
+        if item.get("usingAppFor"):
+            body_parts.append(f"Using For: {item['usingAppFor']}")
+        if item.get("version"):
+            body_parts.append(f"Version: {item['version']}")
+        if item.get("country"):
+            body_parts.append(f"Country: {item['country']}")
+        if body_text:
+            body_parts.append(body_text)
+
         budget = item.get("budget") or item.get("price") or item.get("hourlyRate")
         if budget:
             body_parts.append(f"Budget/Price: {budget}")
-        rating = item.get("rating") or item.get("stars")
-        if rating is not None:
-            body_parts.append(f"Rating: {rating}")
 
-        published_raw = item.get("publishedAt") or item.get("createdAt") or item.get("date")
-        published_at: datetime | None = None
+        dev_reply = item.get("developerReply")
+        if isinstance(dev_reply, dict):
+            reply_text = dev_reply.get("body") or dev_reply.get("text")
+            if reply_text:
+                body_parts.append(f"Developer Reply: {reply_text}")
+        elif isinstance(dev_reply, str) and dev_reply.strip():
+            body_parts.append(f"Developer Reply: {dev_reply.strip()}")
+
+        published_raw = (
+            item.get("reviewedAt")
+            or item.get("publishedAt")
+            or item.get("createdAt")
+            or item.get("date")
+        )
+        published_at: datetime
         if isinstance(published_raw, str):
             try:
                 published_at = datetime.fromisoformat(published_raw.replace("Z", "+00:00"))
@@ -84,19 +200,44 @@ class ApifyCollector(BaseCollector):
         else:
             published_at = datetime.now(timezone.utc)
 
-        meta = {
+        meta: dict[str, Any] = {
             k: item[k]
-            for k in ("budget", "price", "rating", "stars", "likes", "comments", "proposals", "reviewsCount")
+            for k in (
+                "budget",
+                "price",
+                "rating",
+                "stars",
+                "likes",
+                "comments",
+                "proposals",
+                "reviewsCount",
+                "helpfulVotes",
+                "likesCount",
+                "usingAppFor",
+                "usingAppForDays",
+                "appHandle",
+                "appName",
+                "extensionId",
+                "version",
+                "country",
+            )
             if k in item and item[k] is not None
         }
+        if review_id:
+            meta["review_id"] = str(review_id)
+        if rating_val is not None:
+            meta["rating"] = rating_val
 
         return RawSignal(
             source_platform=self.platform,
             source_name=self.source_name,
-            url=str(url),
+            url=url_str,
             title=str(title),
-            raw_content=truncate_text("\n\n".join(p for p in body_parts if p), self.global_config.max_content_chars),
-            author=item.get("author") or item.get("clientName") or item.get("userName"),
+            raw_content=truncate_text(
+                "\n\n".join(p for p in body_parts if p),
+                self.global_config.max_content_chars,
+            ),
+            author=item.get("author") or item.get("authorName") or item.get("clientName") or item.get("userName"),
             engagement_meta=meta,
             published_at=published_at,
         )
@@ -110,9 +251,10 @@ class ApifyCollector(BaseCollector):
             logger.info("数据源 %s 尚未填写实际 apify_actor ID，跳过采集。", self.source_name)
             return []
 
+        effective_max = self._effective_max_items()
         actor_input = self._build_actor_input()
         async with httpx.AsyncClient(follow_redirects=True) as client:
-            items = await self._run_actor(client, actor_id, actor_input)
+            items = await self._run_actor(client, actor_id, actor_input, limit=effective_max)
 
         signals: list[RawSignal] = []
         for item in items:
@@ -121,6 +263,6 @@ class ApifyCollector(BaseCollector):
             signal = self._normalize_item(item)
             if signal:
                 signals.append(signal)
-            if len(signals) >= self.global_config.max_items_per_source:
+            if len(signals) >= effective_max:
                 break
         return signals

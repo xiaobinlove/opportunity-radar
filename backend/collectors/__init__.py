@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from collections.abc import Callable
+
 from collectors.apify_collector import ApifyCollector
 from collectors.base import BaseCollector, RawSignal
 from collectors.reddit_collector import GitHubTrendingCollector, RedditCollector
@@ -11,6 +13,7 @@ def build_collector(
     source_config: SourceConfig,
     global_config: GlobalSourceConfig,
     settings: Settings,
+    existing_hash_lookup: Callable[[list[str]], set[str]] | None = None,
 ) -> BaseCollector:
     """根据 sources.yaml 的 collector 和 platform 字段构建对应采集器实例。"""
     collector_type = source_config.collector.lower()
@@ -18,16 +21,16 @@ def build_collector(
 
     if collector_type == "api_rss":
         if platform == "reddit":
-            return RedditCollector(source_config, global_config, settings)
+            return RedditCollector(source_config, global_config, settings, existing_hash_lookup)
         if platform == "github":
-            return GitHubTrendingCollector(source_config, global_config, settings)
+            return GitHubTrendingCollector(source_config, global_config, settings, existing_hash_lookup)
         raise ValueError(f"暂不支持的 api_rss 平台: {platform}")
 
     if collector_type == "firecrawl":
-        return WebCollector(source_config, global_config, settings)
+        return WebCollector(source_config, global_config, settings, existing_hash_lookup)
 
     if collector_type == "apify":
-        return ApifyCollector(source_config, global_config, settings)
+        return ApifyCollector(source_config, global_config, settings, existing_hash_lookup)
 
     raise ValueError(f"未知的 collector 类型: {collector_type}")
 

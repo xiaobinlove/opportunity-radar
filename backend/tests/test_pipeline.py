@@ -5,7 +5,9 @@ from typing import Any
 
 import pytest
 
-from collectors.reddit_collector import RedditCollector
+from collectors.apify_collector import ApifyCollector
+from collectors.reddit_collector import GitHubTrendingCollector, RedditCollector
+from collectors.web_collector import WebCollector
 from config.settings import GlobalSourceConfig, Settings, SourceConfig, load_sources_config
 from db.repository import (
     InMemoryRepository,
@@ -15,6 +17,7 @@ from db.repository import (
     format_pgvector,
     normalize_url,
 )
+from main import compute_source_triage_stats
 from pipeline.dedup import run_semantic_dedup
 from pipeline.llm_client import (
     LLMClient,
@@ -29,7 +32,7 @@ from pipeline.notifier import (
     render_markdown_digest,
 )
 from pipeline.scorer import OpportunityCard, run_deep_scoring
-from pipeline.triage import run_triage
+from pipeline.triage import TriagedSignal, TriageResult, run_triage
 
 
 class FakeLLMClient:
@@ -178,10 +181,14 @@ def test_opportunity_card_recalculates_total_score() -> None:
 
 def test_load_sources_config() -> None:
     cfg = load_sources_config()
-    enabled = [s.name for s in cfg.sources if s.enabled]
-    assert "reddit_pain_points" in enabled
-    assert "github_trending_ai_tools" in enabled
-    assert len(enabled) == 4
+    enabled = {s.name for s in cfg.sources if s.enabled}
+    assert enabled == {
+        "reddit_pain_points",
+        "github_trending_ai_tools",
+        "indiehackers_revenue_cases",
+        "shopify_app_low_ratings",
+        "chrome_web_store_low_ratings",
+    }
 
 
 def test_reddit_arctic_shift_post_parsing() -> None:
@@ -479,3 +486,294 @@ def test_pipeline_run_tracking_and_repository_routing() -> None:
     assert pg_settings.has_postgres is True
     assert isinstance(create_repository(pg_settings, dry_run=True), InMemoryRepository)
     assert PostgresRepository is not None
+
+
+@pytest.mark.asyncio
+async def test_reddit_comment_tree_extraction_and_enrichment(monkeypatch: pytest.MonkeyPatch) -> None:
+    tree_payload = {
+        "data": [
+            {
+                "author": "AutoModerator",
+                "score": 999,
+                "body": "Please follow subreddit rules",
+                "replies": [],
+            },
+            {
+                "author": "merchant_1",
+                "score": 12,
+                "body": "We tried AppX and paid $79/mo but export is broken.",
+                "replies": {
+                    "data": {
+                        "children": [
+                            {
+                                "data": {
+                                    "author": "founder_2",
+                                    "score": 45,
+                                    "body": "Same here, I would pay $15/mo for a clean CSV + PDF plugin.",
+                                    "replies": [],
+                                }
+                            },
+                            {
+                                "data": {
+                                    "author": "deleted_user",
+                                    "score": 100,
+                                    "body": "[removed]",
+                                    "replies": [],
+                                }
+                            },
+                        ]
+                    }
+                },
+            },
+        ]
+    }
+    extracted = RedditCollector._extract_top_comments(tree_payload, limit=2)
+    assert len(extracted) == 2
+    assert extracted[0]["author"] == "founder_2"
+    assert extracted[0]["score"] == 45
+    assert extracted[1]["author"] == "merchant_1"
+
+    src = SourceConfig(
+        name="reddit_pain_points",
+        platform="reddit",
+        collector="api_rss",
+        params={
+            "subreddits": ["shopify"],
+            "query_keywords": ["looking for"],
+            "fetch_comments": True,
+            "top_comments_limit": 2,
+            "min_content_chars": 20,
+        },
+    )
+    collector = RedditCollector(src, GlobalSourceConfig(), Settings())
+    now_ts = datetime.now(timezone.utc).timestamp()
+
+    async def fake_fetch_posts(client: Any, sub: str, after_ts: int, limit: int) -> list[dict[str, Any]]:
+        return [
+            {
+                "id": "post777",
+                "title": "Looking for simpler invoice plugin",
+                "selftext": "Current Shopify invoice app costs $99/mo and is bloated.",
+                "author": "seller_a",
+                "permalink": "/r/shopify/comments/post777/looking_for_simpler_invoice_plugin/",
+                "created_utc": now_ts,
+                "score": 10,
+                "num_comments": 5,
+            }
+        ]
+
+    async def fake_fetch_comments(client: Any, post_id: str, limit: int = 10) -> list[dict[str, Any]]:
+        assert post_id == "post777"
+        return extracted
+
+    monkeypatch.setattr(collector, "_fetch_subreddit_posts", fake_fetch_posts)
+    monkeypatch.setattr(collector, "_fetch_post_comments", fake_fetch_comments)
+
+    signals = await collector.collect()
+    assert len(signals) == 1
+    assert "--- Top Comments ---" in signals[0].raw_content
+    assert "would pay $15/mo" in signals[0].raw_content
+    assert signals[0].engagement_meta["comments_fetched"] == 2
+
+
+@pytest.mark.asyncio
+async def test_github_readme_cleaning_and_enrichment(monkeypatch: pytest.MonkeyPatch) -> None:
+    raw_md = """
+    <!-- banner -->
+    [![Build](https://img.shields.io/badge/build-passing-green)](https://ci.example.com)
+    <div><h1>AutoInvoice</h1></div>
+    A lightweight self-hosted invoice generator for Shopify stores.
+    """
+    cleaned = GitHubTrendingCollector._clean_readme_text(raw_md, max_chars=200)
+    assert "img.shields.io" not in cleaned
+    assert "<div>" not in cleaned
+    assert "AutoInvoice" in cleaned
+
+    src = SourceConfig(
+        name="github_trending_ai_tools",
+        platform="github",
+        collector="api_rss",
+        params={
+            "since": "daily",
+            "languages": ["python"],
+            "focus_topics": ["invoice", "ai"],
+            "min_stars_today": 50,
+            "fetch_readme": True,
+            "readme_max_chars": 500,
+        },
+    )
+    collector = GitHubTrendingCollector(src, GlobalSourceConfig(), Settings())
+    fake_html = """
+    <html><body>
+      <article class="Box-row">
+        <h2><a href="/acme/ai-invoice-bot">acme/ai-invoice-bot</a></h2>
+        <p>AI invoice automation tool for small stores</p>
+        <span itemprop="programmingLanguage">Python</span>
+        <a href="/acme/ai-invoice-bot/stargazers">1,200</a>
+        <span class="d-inline-block float-sm-right">150 stars today</span>
+      </article>
+    </body></html>
+    """
+
+    async def fake_trending(client: Any, lang: str, since: str) -> str:
+        return fake_html
+
+    async def fake_readme(client: Any, repo_name: str, max_chars: int = 2000) -> str:
+        assert repo_name == "acme/ai-invoice-bot"
+        return cleaned
+
+    monkeypatch.setattr(collector, "_fetch_trending_html", fake_trending)
+    monkeypatch.setattr(collector, "_fetch_repo_readme", fake_readme)
+
+    signals = await collector.collect()
+    assert len(signals) == 1
+    assert "--- README Summary ---" in signals[0].raw_content
+    assert "AutoInvoice" in signals[0].raw_content
+    assert signals[0].engagement_meta["has_readme"] is True
+
+
+@pytest.mark.asyncio
+async def test_web_collector_skips_existing_urls_and_drills_down(monkeypatch: pytest.MonkeyPatch) -> None:
+    existing_url = "https://www.indiehackers.com/post/old-case-1"
+    new_url_1 = "https://www.indiehackers.com/post/new-case-2"
+    new_url_2 = "https://www.indiehackers.com/post/new-case-3"
+    existing_hash = compute_url_hash(existing_url)
+
+    src = SourceConfig(
+        name="indiehackers_revenue_cases",
+        platform="indiehackers",
+        collector="firecrawl",
+        params={
+            "target_pages": ["https://www.indiehackers.com/milestones"],
+            "drill_down": True,
+            "max_detail_pages": 1,
+            "detail_url_keywords": ["/post/"],
+        },
+    )
+    collector = WebCollector(
+        src,
+        GlobalSourceConfig(),
+        Settings(firecrawl_api_key=""),
+        existing_hash_lookup=lambda hashes: {h for h in hashes if h == existing_hash},
+    )
+
+    list_markdown = (
+        f"- [Old verified SaaS post here]({existing_url}) $5k MRR\n"
+        f"- [New Shopify plugin story]({new_url_1}) $8k MRR\n"
+        f"- [Another Chrome extension post]({new_url_2}) $3k MRR\n"
+        "- [Account Login Page](https://www.indiehackers.com/login)\n"
+    )
+    scraped_urls: list[str] = []
+
+    async def fake_scrape_jina(client: Any, url: str) -> str:
+        scraped_urls.append(url)
+        if url == "https://www.indiehackers.com/milestones":
+            return list_markdown
+        if url == new_url_1:
+            return "Full article detail: Built a $8k MRR Shopify app solving tax invoice pain."
+        raise AssertionError(f"Unexpected detail scrape for {url}")
+
+    monkeypatch.setattr(collector, "_scrape_with_jina", fake_scrape_jina)
+
+    signals = await collector.collect()
+    assert len(signals) == 2
+    assert [str(s.url) for s in signals] == [new_url_1, new_url_2]
+    assert scraped_urls == ["https://www.indiehackers.com/milestones", new_url_1]
+    assert signals[0].engagement_meta["drilled_down"] is True
+    assert "Full article detail" in signals[0].raw_content
+    assert signals[1].engagement_meta["drilled_down"] is False
+
+
+def test_apify_review_normalization_dedup_url_and_rating_guard() -> None:
+    src = SourceConfig(
+        name="shopify_app_low_ratings",
+        platform="shopify_app_store",
+        collector="apify",
+        params={
+            "apify_actor": "fabrikit/shopify-app-store-reviews-scraper",
+            "hard_max_items": 20,
+            "max_star_rating": 3,
+            "min_review_chars": 40,
+            "actor_input": {
+                "appUrlsOrSlugs": ["klaviyo-email-marketing"],
+                "maxReviewsPerApp": 500,
+                "sortBy": "newest",
+            },
+        },
+    )
+    collector = ApifyCollector(src, GlobalSourceConfig(max_items_per_source=40), Settings())
+    actor_input = collector._build_actor_input()
+    assert actor_input["maxReviewsPerApp"] == 20
+    assert "max_star_rating" not in actor_input
+
+    good_review = {
+        "appName": "Expensive App",
+        "reviewId": "rev_101",
+        "rating": 5,
+        "title": "Love it",
+        "body": "Great support and works smoothly for our store for over a year now.",
+        "url": "https://apps.shopify.com/expensive-app",
+    }
+    assert collector._normalize_item(good_review) is None
+
+    short_bad_review = {
+        "appName": "Expensive App",
+        "reviewId": "rev_102",
+        "rating": 1,
+        "title": "Bad",
+        "body": "Too expensive",
+        "url": "https://apps.shopify.com/expensive-app",
+    }
+    assert collector._normalize_item(short_bad_review) is None
+
+    bad_review_1 = {
+        "appName": "Expensive App",
+        "reviewId": "rev_103",
+        "rating": 1,
+        "title": "Way too expensive after price hike",
+        "body": "They doubled pricing to $99/mo and broke CSV invoice export completely.",
+        "usingAppFor": "Over 1 year",
+        "developerReply": {"body": "Please upgrade to Pro tier."},
+        "url": "https://apps.shopify.com/expensive-app",
+    }
+    bad_review_2 = {**bad_review_1, "reviewId": "rev_104", "rating": 2}
+
+    sig1 = collector._normalize_item(bad_review_1)
+    sig2 = collector._normalize_item(bad_review_2)
+    assert sig1 is not None and sig2 is not None
+    assert "review_id=rev_103" in str(sig1.url)
+    assert compute_url_hash(str(sig1.url)) != compute_url_hash(str(sig2.url))
+    assert "[shopify_app_store 1★]" in sig1.title
+    assert "Developer Reply" in sig1.raw_content
+    assert sig1.engagement_meta["usingAppFor"] == "Over 1 year"
+
+
+def test_source_triage_pass_rate_stats() -> None:
+    pending = [
+        {"id": "1", "source_name": "reddit_pain_points", "source_platform": "reddit"},
+        {"id": "2", "source_name": "reddit_pain_points", "source_platform": "reddit"},
+        {"id": "3", "source_name": "reddit_pain_points", "source_platform": "reddit"},
+        {"id": "4", "source_name": "github_trending_ai_tools", "source_platform": "github"},
+    ]
+    triaged = [
+        TriagedSignal(
+            raw_signal=pending[0],
+            triage=TriageResult(
+                **{
+                    "pass": True,
+                    "signal_type": "付费痛点",
+                    "reject_reason": None,
+                    "core_evidence": "Willing to pay $20/mo",
+                }
+            ),
+        )
+    ]
+    existing = {
+        "reddit_pain_points": {"platform": "reddit", "collected": 10, "inserted": 3, "error": None}
+    }
+    merged = compute_source_triage_stats(pending, triaged, existing)
+    assert merged["reddit_pain_points"]["triage_total"] == 3
+    assert merged["reddit_pain_points"]["triage_passed"] == 1
+    assert merged["reddit_pain_points"]["triage_rejected"] == 2
+    assert merged["reddit_pain_points"]["pass_rate"] == 33.3
+    assert merged["github_trending_ai_tools"]["pass_rate"] == 0.0

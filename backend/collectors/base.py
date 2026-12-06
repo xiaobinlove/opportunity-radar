@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from datetime import datetime
 from typing import Any
 
@@ -52,10 +53,12 @@ class BaseCollector(ABC):
         source_config: SourceConfig,
         global_config: GlobalSourceConfig,
         settings: Settings,
+        existing_hash_lookup: Callable[[list[str]], set[str]] | None = None,
     ) -> None:
         self.source_config = source_config
         self.global_config = global_config
         self.settings = settings
+        self.existing_hash_lookup = existing_hash_lookup
 
     @property
     def source_name(self) -> str:

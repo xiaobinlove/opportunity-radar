@@ -39,7 +39,12 @@ async def run_collectors(
 
     for src in enabled_sources:
         try:
-            collector = build_collector(src, global_config, settings)
+            collector = build_collector(
+                src,
+                global_config,
+                settings,
+                existing_hash_lookup=repository.get_existing_url_hashes,
+            )
             logger.info("开始采集数据源: %s (%s / %s)", src.name, src.platform, src.collector)
             raw_signals = await collector.collect()
             db_rows = [sig.to_db_dict(global_config.max_content_chars) for sig in raw_signals]
@@ -76,6 +81,58 @@ async def run_collectors(
                 logger.warning("回写数据源 %s 错误状态失败", src.name)
 
     return total_collected, total_inserted, source_stats
+
+
+def compute_source_triage_stats(
+    pending_signals: list[dict[str, Any]],
+    triaged_list: list[Any],
+    existing_source_stats: dict[str, dict[str, Any]] | None = None,
+) -> dict[str, dict[str, Any]]:
+    """按数据源名称汇总初筛总数、通过数与通过率（低于 3% 发出信噪比预警）。"""
+    merged_stats: dict[str, dict[str, Any]] = {
+        name: dict(info) for name, info in (existing_source_stats or {}).items()
+    }
+    totals: dict[str, int] = {}
+    passed: dict[str, int] = {}
+
+    for sig in pending_signals:
+        src_name = str(sig.get("source_name") or "unknown")
+        totals[src_name] = totals.get(src_name, 0) + 1
+        if src_name not in merged_stats:
+            merged_stats[src_name] = {
+                "platform": sig.get("source_platform", "unknown"),
+                "collected": 0,
+                "inserted": 0,
+                "error": None,
+            }
+
+    for item in triaged_list:
+        raw_sig = getattr(item, "raw_signal", None) or {}
+        src_name = str(raw_sig.get("source_name") or "unknown")
+        passed[src_name] = passed.get(src_name, 0) + 1
+
+    for src_name, total_cnt in totals.items():
+        passed_cnt = passed.get(src_name, 0)
+        rejected_cnt = max(0, total_cnt - passed_cnt)
+        pass_rate = round((passed_cnt / total_cnt) * 100, 1) if total_cnt > 0 else 0.0
+        merged_stats[src_name].update(
+            {
+                "triage_total": total_cnt,
+                "triage_passed": passed_cnt,
+                "triage_rejected": rejected_cnt,
+                "pass_rate": pass_rate,
+            }
+        )
+        if total_cnt >= 10 and pass_rate < 3.0:
+            logger.warning(
+                "数据源 %s 初筛通过率过低 (%.1f%%, %d/%d)，建议收窄关键词或考虑下线。",
+                src_name,
+                pass_rate,
+                passed_cnt,
+                total_cnt,
+            )
+
+    return merged_stats
 
 
 async def run_pipeline(args: argparse.Namespace) -> dict[str, Any]:
@@ -154,6 +211,9 @@ async def run_pipeline(args: argparse.Namespace) -> dict[str, Any]:
             )
             stats["triage_passed"] = len(triaged_list)
             stats["triage_rejected"] = rejected_count
+            source_stats = compute_source_triage_stats(
+                pending_signals, triaged_list, source_stats
+            )
 
             # 阶段 2 前置：跨日 + 同批次向量语义去重与共振归并
             novel_candidates, db_merged_count, batch_merged_count, _ = await run_semantic_dedup(

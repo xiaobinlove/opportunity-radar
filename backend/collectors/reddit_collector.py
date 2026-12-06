@@ -15,16 +15,82 @@ from collectors.base import BaseCollector, RawSignal, truncate_text
 logger = logging.getLogger(__name__)
 
 REMOVED_CONTENT_MARKERS = {"[removed]", "[deleted]"}
+IGNORED_COMMENT_AUTHORS = {"automoderator", "[deleted]"}
+HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
+HTML_TAG_RE = re.compile(r"<[^>]+>")
+MARKDOWN_BADGE_RE = re.compile(r"\[!\[[^\]]*\]\([^)]+\)\]\([^)]+\)|!\[[^\]]*\]\([^)]+\)")
 
 
 class RedditCollector(BaseCollector):
-    """Tier A：基于 Arctic Shift 公开 API 的免 Key Reddit 痛点采集器。
+    """Tier A：基于 Arctic Shift 公开 API 的免 Key Reddit 痛点采集器（支持 Top 评论区下钻）。"""
 
-    说明：Reddit 已于 2026-10-31 停止旧版公开 Data API 新申请，且匿名直连 .json/.rss
-    易受 403/429 拦截。本采集器默认通过 Arctic Shift 公开镜像检索 API 拉取近 N 小时
-    帖子，再结合关键词与正文长度过滤后交由阶段 1 LLM 去噪。如需抓取实时点赞数或评论区，
-    可在 sources.yaml 中将 collector 切换为 apify 并指定 Reddit Scraper Actor。
-    """
+    def _derive_comments_api_url(self) -> str:
+        base = self.settings.reddit_api_base_url.strip()
+        if "/api/posts/search" in base:
+            return base.replace("/api/posts/search", "/api/comments/tree")
+        return "https://arctic-shift.photon-reddit.com/api/comments/tree"
+
+    @staticmethod
+    def _extract_top_comments(
+        payload: Any, limit: int = 10, max_comment_chars: int = 400
+    ) -> list[dict[str, Any]]:
+        """递归展平 Arctic Shift 评论树，过滤无效评论并按 score 降序取 Top N。"""
+        raw_nodes: list[Any]
+        if isinstance(payload, dict):
+            data = payload.get("data")
+            if isinstance(data, list):
+                raw_nodes = data
+            elif isinstance(data, dict) and isinstance(data.get("children"), list):
+                raw_nodes = data["children"]
+            else:
+                raw_nodes = []
+        elif isinstance(payload, list):
+            raw_nodes = payload
+        else:
+            raw_nodes = []
+
+        flattened: list[dict[str, Any]] = []
+
+        def _walk(nodes: list[Any]) -> None:
+            for node in nodes:
+                if not isinstance(node, dict):
+                    continue
+                obj = node.get("data") if isinstance(node.get("data"), dict) and "body" not in node else node
+                if not isinstance(obj, dict):
+                    continue
+
+                body = (obj.get("body") or "").strip()
+                author = (obj.get("author") or "").strip()
+                if (
+                    body
+                    and body.lower() not in REMOVED_CONTENT_MARKERS
+                    and author.lower() not in IGNORED_COMMENT_AUTHORS
+                ):
+                    try:
+                        score = int(obj.get("score") or 0)
+                    except (TypeError, ValueError):
+                        score = 0
+                    flattened.append(
+                        {
+                            "author": author or "unknown",
+                            "score": score,
+                            "body": truncate_text(re.sub(r"\s+", " ", body), max_comment_chars),
+                        }
+                    )
+
+                replies = obj.get("replies")
+                if isinstance(replies, list):
+                    _walk(replies)
+                elif isinstance(replies, dict):
+                    rep_data = replies.get("data")
+                    if isinstance(rep_data, dict) and isinstance(rep_data.get("children"), list):
+                        _walk(rep_data["children"])
+                    elif isinstance(replies.get("children"), list):
+                        _walk(replies["children"])
+
+        _walk(raw_nodes)
+        flattened.sort(key=lambda c: c["score"], reverse=True)
+        return flattened[:limit]
 
     @retry(
         stop=stop_after_attempt(3),
@@ -55,6 +121,29 @@ class RedditCollector(BaseCollector):
         payload = resp.json()
         data = payload.get("data")
         return data if isinstance(data, list) else []
+
+    @retry(
+        stop=stop_after_attempt(2),
+        wait=wait_exponential(multiplier=1, min=1, max=4),
+        retry=retry_if_exception_type((httpx.HTTPError, httpx.TimeoutException)),
+        reraise=True,
+    )
+    async def _fetch_post_comments(
+        self,
+        client: httpx.AsyncClient,
+        post_id: str,
+        limit: int = 10,
+    ) -> list[dict[str, Any]]:
+        comments_url = self._derive_comments_api_url()
+        link_id = post_id if post_id.startswith("t3_") else f"t3_{post_id}"
+        resp = await client.get(
+            comments_url,
+            params={"link_id": link_id, "limit": max(limit * 3, 30)},
+            headers={"User-Agent": self.settings.reddit_user_agent},
+            timeout=20.0,
+        )
+        resp.raise_for_status()
+        return self._extract_top_comments(resp.json(), limit=limit)
 
     def _parse_post_to_signal(
         self,
@@ -117,6 +206,7 @@ class RedditCollector(BaseCollector):
             author=post.get("author"),
             engagement_meta={
                 "subreddit": subreddit,
+                "post_id": post_id,
                 "score_snapshot": int(post.get("score") or 0),
                 "comments_snapshot": int(post.get("num_comments") or 0),
                 "provider": "arctic_shift",
@@ -124,11 +214,46 @@ class RedditCollector(BaseCollector):
             published_at=published_at,
         )
 
+    async def _enrich_with_comments(
+        self,
+        client: httpx.AsyncClient,
+        signals: list[RawSignal],
+        top_comments_limit: int,
+        max_comment_posts: int,
+    ) -> None:
+        enriched = 0
+        for sig in signals:
+            if enriched >= max_comment_posts:
+                break
+            post_id = str(sig.engagement_meta.get("post_id") or "").strip()
+            if not post_id:
+                continue
+            if enriched > 0:
+                await asyncio.sleep(0.3)
+            try:
+                top_comments = await self._fetch_post_comments(client, post_id, top_comments_limit)
+            except Exception as exc:
+                logger.warning("抓取 Reddit 帖子 %s 评论失败（保留主贴继续）: %s", post_id, exc)
+                continue
+
+            sig.engagement_meta["comments_fetched"] = len(top_comments)
+            if top_comments:
+                comment_lines = [
+                    f"{idx}. [score={c['score']} | u/{c['author']}] {c['body']}"
+                    for idx, c in enumerate(top_comments, start=1)
+                ]
+                combined = f"{sig.raw_content}\n\n--- Top Comments ---\n" + "\n".join(comment_lines)
+                sig.raw_content = truncate_text(combined, self.global_config.max_content_chars)
+            enriched += 1
+
     async def collect(self) -> list[RawSignal]:
         subreddits: list[str] = self.params.get("subreddits") or []
         keywords: list[str] = [k.lower() for k in (self.params.get("query_keywords") or [])]
         min_content_chars: int = int(self.params.get("min_content_chars", 80))
         per_sub_limit: int = int(self.params.get("per_subreddit_limit", 100))
+        fetch_comments: bool = bool(self.params.get("fetch_comments", True))
+        top_comments_limit: int = int(self.params.get("top_comments_limit", 10))
+        max_comment_posts: int = int(self.params.get("max_comment_posts", 20))
         max_items: int = self.global_config.max_items_per_source
 
         cutoff = datetime.now(timezone.utc) - timedelta(hours=self.global_config.lookback_hours)
@@ -165,13 +290,33 @@ class RedditCollector(BaseCollector):
                     seen_urls.add(url_str)
                     signals.append(signal)
                     if len(signals) >= max_items:
-                        return signals
+                        break
+                if len(signals) >= max_items:
+                    break
+
+            if fetch_comments and signals:
+                await self._enrich_with_comments(
+                    client,
+                    signals,
+                    top_comments_limit=top_comments_limit,
+                    max_comment_posts=max_comment_posts,
+                )
 
         return signals
 
 
 class GitHubTrendingCollector(BaseCollector):
-    """Tier A：GitHub Trending 开源项目采集器。"""
+    """Tier A：GitHub Trending 开源项目采集器（支持 README 摘要补充）。"""
+
+    @staticmethod
+    def _clean_readme_text(markdown: str, max_chars: int = 2000) -> str:
+        text = HTML_COMMENT_RE.sub("", markdown or "")
+        text = MARKDOWN_BADGE_RE.sub("", text)
+        text = HTML_TAG_RE.sub(" ", text)
+        lines = [line.strip() for line in text.splitlines()]
+        cleaned = "\n".join(line for line in lines if line)
+        cleaned = re.sub(r"\n{3,}", "\n\n", cleaned).strip()
+        return truncate_text(cleaned, max_chars)
 
     @retry(
         stop=stop_after_attempt(3),
@@ -195,6 +340,23 @@ class GitHubTrendingCollector(BaseCollector):
         )
         resp.raise_for_status()
         return resp.text
+
+    async def _fetch_repo_readme(
+        self, client: httpx.AsyncClient, repo_name: str, max_chars: int = 2000
+    ) -> str:
+        for filename in ("README.md", "readme.md"):
+            raw_url = f"https://raw.githubusercontent.com/{repo_name}/HEAD/{filename}"
+            try:
+                resp = await client.get(
+                    raw_url,
+                    headers={"User-Agent": "Mozilla/5.0 (compatible; OpportunityRadar/0.1)"},
+                    timeout=10.0,
+                )
+                if resp.status_code == 200 and resp.text.strip():
+                    return self._clean_readme_text(resp.text, max_chars=max_chars)
+            except Exception as exc:
+                logger.debug("拉取 %s %s 失败: %s", repo_name, filename, exc)
+        return ""
 
     @staticmethod
     def _parse_int(text: str) -> int:
@@ -245,6 +407,8 @@ class GitHubTrendingCollector(BaseCollector):
         languages: list[str] = self.params.get("languages") or [""]
         focus_topics: list[str] = [t.lower() for t in (self.params.get("focus_topics") or [])]
         min_stars_today: int = int(self.params.get("min_stars_today", 80))
+        fetch_readme: bool = bool(self.params.get("fetch_readme", True))
+        readme_max_chars: int = int(self.params.get("readme_max_chars", 2000))
         max_items: int = self.global_config.max_items_per_source
 
         signals: list[RawSignal] = []
@@ -270,6 +434,12 @@ class GitHubTrendingCollector(BaseCollector):
                         continue
 
                     seen_urls.add(repo["url"])
+                    readme_summary = ""
+                    if fetch_readme:
+                        readme_summary = await self._fetch_repo_readme(
+                            client, repo["repo_name"], max_chars=readme_max_chars
+                        )
+
                     content = (
                         f"GitHub Trending Repository: {repo['repo_name']}\n"
                         f"Language: {repo['language']}\n"
@@ -277,6 +447,9 @@ class GitHubTrendingCollector(BaseCollector):
                         f"Description: {repo['description'] or '(no description)'}\n"
                         f"URL: {repo['url']}"
                     )
+                    if readme_summary:
+                        content += f"\n\n--- README Summary ---\n{readme_summary}"
+
                     signals.append(
                         RawSignal(
                             source_platform="github",
@@ -290,6 +463,7 @@ class GitHubTrendingCollector(BaseCollector):
                                 "total_stars": repo["total_stars"],
                                 "stars_today": repo["stars_today"],
                                 "since": since,
+                                "has_readme": bool(readme_summary),
                             },
                             published_at=now,
                         )

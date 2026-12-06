@@ -146,6 +146,9 @@ class BaseRepository(ABC):
     def insert_raw_signals(self, signals: list[dict[str, Any]]) -> list[dict[str, Any]]: ...
 
     @abstractmethod
+    def get_existing_url_hashes(self, url_hashes: list[str]) -> set[str]: ...
+
+    @abstractmethod
     def get_pending_raw_signals(self, limit: int = 200) -> list[dict[str, Any]]: ...
 
     @abstractmethod
@@ -351,6 +354,21 @@ class PostgresRepository(BaseRepository):
                         if not cur.nextset():
                             break
         return inserted
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def get_existing_url_hashes(self, url_hashes: list[str]) -> set[str]:
+        clean_hashes = [h for h in dict.fromkeys(url_hashes) if h]
+        if not clean_hashes:
+            return set()
+        sql = "SELECT url_hash FROM public.raw_signals WHERE url_hash = ANY(%s::text[])"
+        with self.pool.connection() as conn:
+            rows = conn.execute(sql, (clean_hashes,)).fetchall()
+        return {row["url_hash"] for row in rows if row.get("url_hash")}
 
     @retry(
         stop=stop_after_attempt(3),
@@ -787,6 +805,29 @@ class SupabaseRepository(BaseRepository):
         retry=retry_if_exception_type(Exception),
         reraise=True,
     )
+    def get_existing_url_hashes(self, url_hashes: list[str]) -> set[str]:
+        clean_hashes = [h for h in dict.fromkeys(url_hashes) if h]
+        if not clean_hashes:
+            return set()
+        existing: set[str] = set()
+        chunk_size = 100
+        for idx in range(0, len(clean_hashes), chunk_size):
+            chunk = clean_hashes[idx : idx + chunk_size]
+            resp = (
+                self.client.table("raw_signals")
+                .select("url_hash")
+                .in_("url_hash", chunk)
+                .execute()
+            )
+            existing.update(row["url_hash"] for row in (resp.data or []) if row.get("url_hash"))
+        return existing
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
     def get_pending_raw_signals(self, limit: int = 200) -> list[dict[str, Any]]:
         resp = (
             self.client.table("raw_signals")
@@ -1129,6 +1170,9 @@ class InMemoryRepository(BaseRepository):
             self.raw_signals_by_hash[url_hash] = signal_id
             inserted.append(row)
         return inserted
+
+    def get_existing_url_hashes(self, url_hashes: list[str]) -> set[str]:
+        return {h for h in url_hashes if h in self.raw_signals_by_hash}
 
     def get_pending_raw_signals(self, limit: int = 200) -> list[dict[str, Any]]:
         pending = [r for r in self.raw_signals.values() if r["status"] == "pending"]

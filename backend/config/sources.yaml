@@ -1,6 +1,5 @@
-# Opportunity Radar 数据源配置文件
-# 说明：第一周默认仅开启 4 个高信噪比核心源（enabled: true），
-# 跑通两段式 Prompt 并调优 1 周后，再逐步开启第二周扩展源。
+# Opportunity Radar 数据源配置文件（v0.2 聚焦微工具 / 垂直小 SaaS / 插件）
+# 说明：默认启用 5 个 P0/P1 高信噪比核心源（Shopify/Chrome Apify 源未填实际 Actor ID 前会自动安全跳过）。
 
 global:
   lookback_hours: 24
@@ -8,20 +7,27 @@ global:
   max_content_chars: 4000
 
 sources:
-  # 第一周核心源（Phase 1：默认启用）
+  # =========================================================
+  # P0 核心源（默认启用）
+  # =========================================================
   - name: reddit_pain_points
     platform: reddit
     collector: api_rss
     enabled: true
-    description: "海外中小企业、电商与自动化板块的付费痛点与替代品求助（默认走免 Key 的 Arctic Shift 接口；如需实时点赞/评论可切为 collector: apify）"
+    description: "海外 SaaS、电商与插件板块付费痛点与替代品求助（Arctic Shift 主贴 + Top 10 评论区下钻）"
     params:
       subreddits:
-        - smallbusiness
         - shopify
+        - SaaS
+        - smallbusiness
+        - ChromeExtensions
         - excel
+        - ecommerce
         - automation
-        - freelance
       per_subreddit_limit: 100
+      fetch_comments: true
+      top_comments_limit: 10
+      max_comment_posts: 20
       query_keywords:
         - "looking for"
         - "alternative to"
@@ -29,13 +35,17 @@ sources:
         - "manually"
         - "automate"
         - "is there a tool"
+        - "chrome extension"
+        - "shopify app"
+        - "plugin"
+        - "willing to pay"
       min_content_chars: 80
 
   - name: github_trending_ai_tools
     platform: github
     collector: api_rss
     enabled: true
-    description: "每日飙升的 AI 与效率开源项目，挖掘小白托管封装与代部署红利"
+    description: "每日飙升的 AI 与效率开源项目（含 README 摘要），挖掘托管 SaaS 或轻量插件产品化机会"
     params:
       since: daily
       languages:
@@ -47,87 +57,123 @@ sources:
         - agent
         - automation
         - workflow
+        - extension
+        - saas
       min_stars_today: 80
+      fetch_readme: true
+      readme_max_chars: 2000
 
   - name: indiehackers_revenue_cases
     platform: indiehackers
     collector: firecrawl
     enabled: true
-    description: "海外带收入披露的小而美产品，捕捉海外已验证但国内空白的信息差"
+    description: "海外带收入披露的小而美产品案例（URL 去重后二级下钻抓正文）"
     params:
       target_pages:
         - "https://www.indiehackers.com/milestones"
         - "https://www.starterstory.com/explore"
       extract_mode: markdown
       max_pages: 2
+      drill_down: true
+      max_detail_pages: 10
+      detail_url_keywords:
+        - "/post/"
+        - "/product/"
+        - "/stories/"
+        - "/case-study/"
 
-  - name: upwork_ai_arbitrage_jobs
-    platform: upwork
-    collector: apify
-    enabled: true
-    description: "明确带预算的高频重复人工外包单，适合用 AI 工作流降维交付或提炼微工具"
-    params:
-      apify_actor: "<替换为你在 Apify Store 选用的 Upwork Actor ID>"
-      search_queries:
-        - "data entry automation"
-        - "lead generation"
-        - "AI workflow n8n make"
-        - "short form video repurposing"
-        - "product description bulk"
-      min_budget_usd: 100
-      posted_within_hours: 24
-
-  # 第二周扩展源（Phase 2：调优后按需开启）
   - name: shopify_app_low_ratings
     platform: shopify_app_store
     collector: apify
-    enabled: false
-    description: "高收费 Shopify 插件的 1-3 星差评，直接提取微工具平替机会"
+    enabled: true
+    description: "高收费 Shopify 插件的 1-3 星最新差评，直接提取微工具平替机会"
     params:
-      apify_actor: "<替换为你在 Apify Store 选用的 Shopify App Store Actor ID>"
+      apify_actor: "<替换为你在 Apify Store 启用的 Shopify Reviews Actor ID，例如 fabrikit/shopify-app-store-reviews-scraper>"
+      hard_max_items: 30
       max_star_rating: 3
-      categories:
-        - marketing-and-conversion
-        - store-management
-        - orders-and-shipping
+      min_review_chars: 60
+      actor_input:
+        appUrlsOrSlugs:
+          - "klaviyo-email-marketing"
+          - "loox"
+          - "pagefly"
+          - "judge-me"
+        sortBy: "newest"
+        filterByRating: [1, 2, 3]
+        maxReviewsPerApp: 15
+        includeAppDetails: true
 
+  - name: chrome_web_store_low_ratings
+    platform: chrome_web_store
+    collector: apify
+    enabled: true
+    description: "高频效率/跨境/AI Chrome 插件 1-3 星最新差评，挖掘失修或涨价插件平替机会"
+    params:
+      apify_actor: "<替换为你在 Apify Store 启用的 Chrome Web Store Reviews Actor ID，例如 omkar-cloud/chrome-web-store-reviews-scraper>"
+      hard_max_items: 30
+      max_star_rating: 3
+      min_review_chars: 60
+      actor_input:
+        startUrls:
+          - url: "https://chromewebstore.google.com/detail/dark-reader/eimadpbcbfnmbkopoojfekhnkhdbieeh/reviews"
+        sortBy: "newest"
+        minRating: 1
+        maxRating: 3
+        maxReviewsPerExtension: 15
+        languages: ["en"]
+
+  # =========================================================
+  # P1/P2 扩展源（v0.3–v0.4 按需开启）
+  # =========================================================
   - name: g2_b2b_dislikes
     platform: g2
     collector: apify
     enabled: false
-    description: "垂直传统行业 B2B 软件差评区，挖掘高客单价替代或插件机会"
+    description: "垂直传统行业 B2B 软件差评区，挖掘高客单价轻量化外挂或替代机会"
     params:
       apify_actor: "<替换为你在 Apify Store 选用的 G2 Actor ID>"
-      categories:
-        - crm
-        - accounting
-        - real-estate
-        - legal-practice-management
-      focus_field: "what_do_you_dislike"
+      hard_max_items: 30
+      min_review_chars: 60
+      actor_input:
+        categories:
+          - crm
+          - accounting
+          - real-estate
+          - legal-practice-management
+        focus_field: "what_do_you_dislike"
+        maxItems: 30
 
-  - name: etsy_trending_digital_products
-    platform: etsy
+  - name: upwork_productizable_jobs
+    platform: upwork
     collector: apify
     enabled: false
-    description: "海外热销虚拟模板与数字资料包，挖掘可汉化或用 AI 批量生成的产品"
+    description: "预算 >= $300 的高频插件/脚本/API 集成定制需求，反向抽象标准微工具（非接廉价外包）"
     params:
-      apify_actor: "<替换为你在 Apify Store 选用的 Etsy Actor ID>"
-      search_queries:
-        - "notion template business"
-        - "spreadsheet tracker"
-        - "ai prompt bundle"
-      sort_by: most_relevant
+      apify_actor: "<替换为你在 Apify Store 选用的 Upwork Actor ID>"
+      hard_max_items: 30
+      actor_input:
+        search_queries:
+          - "chrome extension"
+          - "shopify app custom"
+          - "API integration automation"
+          - "n8n make workflow"
+        min_budget_usd: 300
+        posted_within_hours: 24
+        maxItems: 30
 
   - name: xiaohongshu_info_gap
     platform: xiaohongshu
     collector: apify
     enabled: false
-    description: "国内高赞求工具/副业痛点贴，与海外已验证方案做跨市场信息差对照"
+    description: "国内高赞求工具/平替痛点贴，与海外已验证方案对照并反哺中文内容 IP 选题"
     params:
       apify_actor: "<替换为你在 Apify Store 或第三方平台选用的小红书采集接口>"
-      keywords:
-        - "求一个好用的工具"
-        - "有没有平替"
-        - "AI接单"
-        - "自动化办公"
-      min_likes: 50
+      hard_max_items: 30
+      actor_input:
+        keywords:
+          - "求一个好用的插件"
+          - "太贵了有没有平替"
+          - "效率工具推荐"
+          - "自动化办公"
+        min_likes: 50
+        maxItems: 30
