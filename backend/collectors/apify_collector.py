@@ -75,10 +75,8 @@ class ApifyCollector(BaseCollector):
         url = f"https://api.apify.com/v2/acts/{normalized_actor}/run-sync-get-dataset-items"
         resp = await client.post(
             url,
-            params={
-                "token": self.settings.apify_api_token,
-                "limit": limit,
-            },
+            params={"limit": limit},
+            headers={"Authorization": f"Bearer {self.settings.apify_api_token}"},
             json=actor_input,
             timeout=120.0,
         )
@@ -104,6 +102,8 @@ class ApifyCollector(BaseCollector):
             or item.get("extensionUrl")
             or item.get("storeUrl")
             or item.get("appUrl")
+            or item.get("sourceUrl")
+            or item.get("pageUrl")
         )
         if not raw_url or not str(raw_url).startswith(("http://", "https://")):
             return None
@@ -124,6 +124,7 @@ class ApifyCollector(BaseCollector):
 
         body_text = str(
             item.get("body")
+            or item.get("reviewBody")
             or item.get("reviewText")
             or item.get("text")
             or item.get("description")
@@ -146,6 +147,7 @@ class ApifyCollector(BaseCollector):
         )
         base_title = (
             item.get("title")
+            or item.get("reviewTitle")
             or item.get("name")
             or item.get("subject")
             or product_name
@@ -166,8 +168,9 @@ class ApifyCollector(BaseCollector):
             body_parts.append(f"Rating: {rating_val}")
         if item.get("usingAppFor"):
             body_parts.append(f"Using For: {item['usingAppFor']}")
-        if item.get("version"):
-            body_parts.append(f"Version: {item['version']}")
+        ext_version = item.get("version") or item.get("extensionVersion")
+        if ext_version:
+            body_parts.append(f"Version: {ext_version}")
         if item.get("country"):
             body_parts.append(f"Country: {item['country']}")
         if body_text:
@@ -177,7 +180,7 @@ class ApifyCollector(BaseCollector):
         if budget:
             body_parts.append(f"Budget/Price: {budget}")
 
-        dev_reply = item.get("developerReply")
+        dev_reply = item.get("developerReply") if item.get("developerReply") is not None else item.get("developerResponse")
         if isinstance(dev_reply, dict):
             reply_text = dev_reply.get("body") or dev_reply.get("text")
             if reply_text:
@@ -187,7 +190,9 @@ class ApifyCollector(BaseCollector):
 
         published_raw = (
             item.get("reviewedAt")
+            or item.get("reviewDate")
             or item.get("publishedAt")
+            or item.get("updatedDate")
             or item.get("createdAt")
             or item.get("date")
         )
@@ -211,13 +216,17 @@ class ApifyCollector(BaseCollector):
                 "comments",
                 "proposals",
                 "reviewsCount",
+                "totalReviewCount",
                 "helpfulVotes",
+                "helpfulCount",
                 "likesCount",
                 "usingAppFor",
                 "usingAppForDays",
                 "appHandle",
                 "appName",
                 "extensionId",
+                "extensionName",
+                "extensionVersion",
                 "version",
                 "country",
             )
@@ -237,7 +246,13 @@ class ApifyCollector(BaseCollector):
                 "\n\n".join(p for p in body_parts if p),
                 self.global_config.max_content_chars,
             ),
-            author=item.get("author") or item.get("authorName") or item.get("clientName") or item.get("userName"),
+            author=(
+                item.get("author")
+                or item.get("authorName")
+                or item.get("reviewerName")
+                or item.get("clientName")
+                or item.get("userName")
+            ),
             engagement_meta=meta,
             published_at=published_at,
         )

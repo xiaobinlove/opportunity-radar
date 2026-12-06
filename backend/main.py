@@ -243,6 +243,11 @@ async def run_pipeline(args: argparse.Namespace) -> dict[str, Any]:
             )
             if opps_to_push and not args.dry_run and any(c in ("feishu", "telegram") for c in channels):
                 repository.mark_opportunities_pushed([opp["id"] for opp in opps_to_push])
+                for opp_id, msg_id in notifier.last_telegram_message_ids.items():
+                    try:
+                        repository.set_opportunity_telegram_message_id(opp_id, msg_id)
+                    except Exception as exc:
+                        logger.warning("回写机会 %s telegram_message_id 失败: %s", opp_id, exc)
             stats["pushed"] = len(opps_to_push)
 
         if run_id:

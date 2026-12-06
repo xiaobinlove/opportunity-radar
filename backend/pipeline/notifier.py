@@ -150,10 +150,104 @@ def build_feishu_card(opportunities: list[dict[str, Any]], run_stats: dict[str, 
     }
 
 
+def _telegram_status_badges(opp: dict[str, Any]) -> str:
+    badges: list[str] = []
+    if is_cross_platform_resonance(opp):
+        badges.append("🔥 <b>跨平台共振</b>")
+    feedback = opp.get("user_feedback")
+    if feedback == "starred":
+        badges.append("⭐ <b>已收藏</b>")
+    elif feedback == "dismissed":
+        badges.append("👎 <b>已毙掉</b>")
+    if opp.get("workflow_stage") == "researching":
+        badges.append("🔍 <b>待深挖</b>")
+    return (" " + " ".join(badges)) if badges else ""
+
+
+def build_telegram_summary_message(
+    opportunities: list[dict[str, Any]], run_stats: dict[str, Any] | None = None
+) -> str:
+    """构建 Telegram 每日漏斗总览与 Top N 目录消息。"""
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    e = html.escape
+    lines = [f"<b>📡 Opportunity Radar 每日雷达简报 ({e(today)})</b>"]
+
+    if run_stats:
+        lines.append(f"<i>{_format_stats_summary(run_stats)}</i>")
+
+    lines.append(f"\n今日精选高分机会 <b>{len(opportunities)}</b> 条（请点击下方独立卡片按钮进行反馈）：")
+    for idx, opp in enumerate(opportunities, start=1):
+        resonance = " 🔥" if is_cross_platform_resonance(opp) else ""
+        lines.append(
+            f"{idx}. <b>[{opp.get('total_score', 0)}分]</b> {e(str(opp.get('title', '')))}{resonance}"
+        )
+
+    lines.append("\n<i>常用指令：/blacklist 查看黑名单 · /ban 关键词 · /help</i>")
+    return "\n".join(lines)
+
+
+def build_telegram_opportunity_card(opp: dict[str, Any], index: int | None = None) -> str:
+    """构建单条机会的 Telegram 独立 HTML 交互卡片。"""
+    e = html.escape
+    prefix = f"{index}. " if index is not None else ""
+    badges = _telegram_status_badges(opp)
+    platforms = e(", ".join(opp.get("source_platforms") or []))
+    scores = opp.get("scores") or {}
+    evidence_urls = opp.get("evidence_urls") or []
+    links = " ".join(
+        f'<a href="{e(str(item.get("url", "")), quote=True)}">[{e(str(item.get("platform", "src")))}]</a>'
+        for item in evidence_urls[:3]
+        if item.get("url")
+    )
+
+    lines = [
+        f"<b>{prefix}[{opp.get('total_score', 0)}分] {e(str(opp.get('title', '')))}</b>{badges}",
+        f"• 分类：{e(str(opp.get('category', '')))} | 来源：{platforms} (×{opp.get('mention_count', 1)})",
+        f"• 拆解：{e(_format_score_breakdown(scores))}",
+        f"• 人群：{e(str(opp.get('target_audience', '')))}",
+        f"• 痛点：{e(str(opp.get('pain_point_summary', '')))}",
+        f"• 变现：{e(str(opp.get('monetization_model', '')))}",
+        f"• MVP行动：{e(str(opp.get('mvp_action', '')))}",
+        f"• 获客：{e(str(opp.get('acquisition_channel', '')))}",
+        f"• 风险：{e(str(opp.get('risks_and_traps', '')))}",
+    ]
+    if links:
+        lines.append(f"• 溯源：{links}")
+
+    card = "\n".join(lines)
+    if len(card) > 4000:
+        card = card[:3980] + "\n\n<i>...(内容过长已截断)</i>"
+    return card
+
+
+def build_telegram_inline_keyboard(opp: dict[str, Any]) -> dict[str, Any]:
+    """构建 Telegram Inline Keyboard 按钮（所有 callback_data 严格 <= 64 字节）。"""
+    opp_id = str(opp.get("id") or "")
+    feedback = opp.get("user_feedback")
+    stage = opp.get("workflow_stage")
+
+    star_label = "⭐ 已收藏" if feedback == "starred" else "⭐ 收藏"
+    drop_label = "👎 已毙掉" if feedback == "dismissed" else "👎 毙掉"
+    dive_label = "🔍 已标深挖" if stage == "researching" else "🔍 标记深挖"
+
+    return {
+        "inline_keyboard": [
+            [
+                {"text": star_label, "callback_data": f"fb:star:{opp_id}"},
+                {"text": drop_label, "callback_data": f"fb:drop:{opp_id}"},
+            ],
+            [
+                {"text": dive_label, "callback_data": f"wf:dive:{opp_id}"},
+                {"text": "🚫 拉黑此类", "callback_data": f"bl:ask:{opp_id}"},
+            ],
+        ]
+    }
+
+
 def build_telegram_message(
     opportunities: list[dict[str, Any]], run_stats: dict[str, Any] | None = None
 ) -> str:
-    """构建 Telegram HTML 格式日报（自动转义特殊字符）。"""
+    """向后兼容：构建合并版 Telegram HTML 日报文本。"""
     today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     e = html.escape
     parts = [f"<b>📡 Opportunity Radar 每日高分机会 ({e(today)})</b>"]
@@ -162,30 +256,7 @@ def build_telegram_message(
         parts.append(f"<i>{_format_stats_summary(run_stats)}</i>")
 
     for idx, opp in enumerate(opportunities, start=1):
-        resonance = " 🔥 <b>跨平台共振</b>" if is_cross_platform_resonance(opp) else ""
-        platforms = e(", ".join(opp.get("source_platforms") or []))
-        scores = opp.get("scores") or {}
-        evidence_urls = opp.get("evidence_urls") or []
-        links = " ".join(
-            f'<a href="{e(item.get("url", ""), quote=True)}">[{e(item.get("platform", "src"))}]</a>'
-            for item in evidence_urls[:3]
-            if item.get("url")
-        )
-
-        block = (
-            f"\n<b>{idx}. [{opp.get('total_score', 0)}分] {e(opp.get('title', ''))}</b>{resonance}\n"
-            f"• 分类：{e(opp.get('category', ''))} | 来源：{platforms} (×{opp.get('mention_count', 1)})\n"
-            f"• 拆解：{e(_format_score_breakdown(scores))}\n"
-            f"• 人群：{e(opp.get('target_audience', ''))}\n"
-            f"• 痛点：{e(opp.get('pain_point_summary', ''))}\n"
-            f"• 变现：{e(opp.get('monetization_model', ''))}\n"
-            f"• 7天验证：{e(opp.get('mvp_action', ''))}\n"
-            f"• 获客：{e(opp.get('acquisition_channel', ''))}\n"
-            f"• 风险：{e(opp.get('risks_and_traps', ''))}"
-        )
-        if links:
-            block += f"\n• 溯源：{links}"
-        parts.append(block)
+        parts.append("\n" + build_telegram_opportunity_card(opp, index=idx))
 
     message = "\n".join(parts)
     if len(message) > 4000:
@@ -198,6 +269,7 @@ class Notifier:
 
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
+        self.last_telegram_message_ids: dict[str, int] = {}
 
     @retry(
         stop=stop_after_attempt(3),
@@ -205,10 +277,15 @@ class Notifier:
         retry=retry_if_exception_type((httpx.HTTPError, httpx.TimeoutException)),
         reraise=True,
     )
-    async def _post_json(self, url: str, payload: dict[str, Any]) -> None:
+    async def _post_json(self, url: str, payload: dict[str, Any]) -> dict[str, Any]:
         async with httpx.AsyncClient(timeout=20.0) as client:
             resp = await client.post(url, json=payload)
             resp.raise_for_status()
+            try:
+                data = resp.json()
+                return data if isinstance(data, dict) else {}
+            except ValueError:
+                return {}
 
     async def send_daily_digest(
         self,
@@ -217,6 +294,7 @@ class Notifier:
         dry_run: bool = False,
     ) -> list[str]:
         """推送每日 Top N 机会卡片，返回成功推送的渠道列表。"""
+        self.last_telegram_message_ids = {}
         if not opportunities:
             logger.info("今日无满足推送条件的高分机会，跳过推送。")
             return []
@@ -236,15 +314,30 @@ class Notifier:
 
         if self.settings.has_telegram:
             tg_url = f"https://api.telegram.org/bot{self.settings.telegram_bot_token}/sendMessage"
-            payload = {
+            summary_payload = {
                 "chat_id": self.settings.telegram_chat_id,
-                "text": build_telegram_message(opportunities, run_stats),
+                "text": build_telegram_summary_message(opportunities, run_stats),
                 "parse_mode": "HTML",
                 "disable_web_page_preview": True,
             }
-            await self._post_json(tg_url, payload)
+            await self._post_json(tg_url, summary_payload)
+
+            for idx, opp in enumerate(opportunities, start=1):
+                card_payload = {
+                    "chat_id": self.settings.telegram_chat_id,
+                    "text": build_telegram_opportunity_card(opp, index=idx),
+                    "parse_mode": "HTML",
+                    "disable_web_page_preview": True,
+                    "reply_markup": build_telegram_inline_keyboard(opp),
+                }
+                resp_data = await self._post_json(tg_url, card_payload)
+                msg_id = (resp_data.get("result") or {}).get("message_id")
+                opp_id = opp.get("id")
+                if opp_id and msg_id is not None:
+                    self.last_telegram_message_ids[str(opp_id)] = int(msg_id)
+
             sent_channels.append("telegram")
-            logger.info("已推送 %d 条机会至 Telegram。", len(opportunities))
+            logger.info("已推送 1 条总览 + %d 条独立交互卡片至 Telegram。", len(opportunities))
 
         if not sent_channels:
             logger.warning("未配置飞书或 Telegram 推送参数，改为输出到控制台。")

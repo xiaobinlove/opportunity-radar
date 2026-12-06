@@ -114,9 +114,11 @@ sources:
       min_review_chars: 60
       actor_input:
         startUrls:
-          - url: "https://chromewebstore.google.com/detail/dark-reader/eimadpbcbfnmbkopoojfekhnkhdbieeh/reviews"
+          - url: "https://chromewebstore.google.com/detail/grammarly-ai-writing-and/kbfnbcaeplbcioakkpcpgfkobkghlhen/reviews"
+          - url: "https://chromewebstore.google.com/detail/loom-%E2%80%93-screen-recorder-an/liecbddmkiiihnedobmlmillhodjkdmb/reviews"
+          - url: "https://chromewebstore.google.com/detail/notion-web-clipper/knheggckgoiihginacbkhaalnibhilkk/reviews"
         sortBy: "newest"
-        maxReviewsPerExtension: 15
+        maxReviewsPerExtension: 20
         language: "en"
 
   # =========================================================

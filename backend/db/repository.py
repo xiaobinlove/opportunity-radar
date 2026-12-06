@@ -227,6 +227,27 @@ class BaseRepository(ABC):
     @abstractmethod
     def mark_opportunities_pushed(self, opportunity_ids: list[str]) -> None: ...
 
+    @abstractmethod
+    def get_opportunity_by_id(self, opportunity_id: str) -> dict[str, Any] | None: ...
+
+    @abstractmethod
+    def update_opportunity_feedback(
+        self, opportunity_id: str, feedback: str, notes: str | None = None
+    ) -> dict[str, Any] | None: ...
+
+    @abstractmethod
+    def update_opportunity_workflow_stage(
+        self, opportunity_id: str, stage: str
+    ) -> dict[str, Any] | None: ...
+
+    @abstractmethod
+    def set_opportunity_telegram_message_id(
+        self, opportunity_id: str, message_id: int
+    ) -> None: ...
+
+    @abstractmethod
+    def add_blacklist_rule(self, keyword: str, reason: str | None = None) -> dict[str, Any]: ...
+
 
 class PostgresRepository(BaseRepository):
     """基于直连 PostgreSQL + pgvector 的自托管持久化仓库（VPS 推荐主方案）。"""
@@ -716,6 +737,94 @@ class PostgresRepository(BaseRepository):
             with conn.transaction():
                 conn.execute(sql, (opportunity_ids,))
 
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def get_opportunity_by_id(self, opportunity_id: str) -> dict[str, Any] | None:
+        sql = "SELECT * FROM public.opportunities WHERE id = %s::uuid"
+        with self.pool.connection() as conn:
+            row = conn.execute(sql, (opportunity_id,)).fetchone()
+        return _normalize_pg_row(row) if row else None
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def update_opportunity_feedback(
+        self, opportunity_id: str, feedback: str, notes: str | None = None
+    ) -> dict[str, Any] | None:
+        sql = """
+            UPDATE public.opportunities
+            SET user_feedback = %s,
+                user_notes = COALESCE(%s, user_notes)
+            WHERE id = %s::uuid
+            RETURNING *
+        """
+        with self.pool.connection() as conn:
+            with conn.transaction():
+                row = conn.execute(sql, (feedback, notes, opportunity_id)).fetchone()
+        return _normalize_pg_row(row) if row else None
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def update_opportunity_workflow_stage(
+        self, opportunity_id: str, stage: str
+    ) -> dict[str, Any] | None:
+        sql = """
+            UPDATE public.opportunities
+            SET workflow_stage = %s
+            WHERE id = %s::uuid
+            RETURNING *
+        """
+        with self.pool.connection() as conn:
+            with conn.transaction():
+                row = conn.execute(sql, (stage, opportunity_id)).fetchone()
+        return _normalize_pg_row(row) if row else None
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def set_opportunity_telegram_message_id(
+        self, opportunity_id: str, message_id: int
+    ) -> None:
+        sql = "UPDATE public.opportunities SET telegram_message_id = %s WHERE id = %s::uuid"
+        with self.pool.connection() as conn:
+            with conn.transaction():
+                conn.execute(sql, (int(message_id), opportunity_id))
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def add_blacklist_rule(self, keyword: str, reason: str | None = None) -> dict[str, Any]:
+        clean_kw = keyword.strip()
+        sql = """
+            INSERT INTO public.blacklist_rules (keyword, reason, active)
+            VALUES (%s, %s, true)
+            ON CONFLICT (keyword) DO UPDATE SET
+                active = true,
+                reason = COALESCE(EXCLUDED.reason, public.blacklist_rules.reason)
+            RETURNING *
+        """
+        with self.pool.connection() as conn:
+            with conn.transaction():
+                row = conn.execute(sql, (clean_kw, reason)).fetchone()
+        return _normalize_pg_row(row)
+
 
 class SupabaseRepository(BaseRepository):
     """基于 Supabase (PostgreSQL + pgvector) 的持久化仓库。"""
@@ -1104,6 +1213,94 @@ class SupabaseRepository(BaseRepository):
             "id", opportunity_ids
         ).execute()
 
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def get_opportunity_by_id(self, opportunity_id: str) -> dict[str, Any] | None:
+        resp = (
+            self.client.table("opportunities")
+            .select("*")
+            .eq("id", opportunity_id)
+            .limit(1)
+            .execute()
+        )
+        rows = resp.data or []
+        return rows[0] if rows else None
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def update_opportunity_feedback(
+        self, opportunity_id: str, feedback: str, notes: str | None = None
+    ) -> dict[str, Any] | None:
+        payload: dict[str, Any] = {"user_feedback": feedback}
+        if notes is not None:
+            payload["user_notes"] = notes
+        resp = (
+            self.client.table("opportunities")
+            .update(payload)
+            .eq("id", opportunity_id)
+            .execute()
+        )
+        rows = resp.data or []
+        return rows[0] if rows else None
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def update_opportunity_workflow_stage(
+        self, opportunity_id: str, stage: str
+    ) -> dict[str, Any] | None:
+        resp = (
+            self.client.table("opportunities")
+            .update({"workflow_stage": stage})
+            .eq("id", opportunity_id)
+            .execute()
+        )
+        rows = resp.data or []
+        return rows[0] if rows else None
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def set_opportunity_telegram_message_id(
+        self, opportunity_id: str, message_id: int
+    ) -> None:
+        self.client.table("opportunities").update({"telegram_message_id": int(message_id)}).eq(
+            "id", opportunity_id
+        ).execute()
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def add_blacklist_rule(self, keyword: str, reason: str | None = None) -> dict[str, Any]:
+        clean_kw = keyword.strip()
+        payload: dict[str, Any] = {"keyword": clean_kw, "active": True}
+        if reason is not None:
+            payload["reason"] = reason
+        resp = (
+            self.client.table("blacklist_rules")
+            .upsert(payload, on_conflict="keyword")
+            .execute()
+        )
+        rows = resp.data or []
+        return rows[0] if rows else payload
+
 
 class InMemoryRepository(BaseRepository):
     """内存仓库：用于 --dry-run 本地调试与单元测试，无需外部数据库。"""
@@ -1373,6 +1570,42 @@ class InMemoryRepository(BaseRepository):
         for opp_id in opportunity_ids:
             if opp_id in self.opportunities:
                 self.opportunities[opp_id]["pushed_at"] = now
+
+    def get_opportunity_by_id(self, opportunity_id: str) -> dict[str, Any] | None:
+        return self.opportunities.get(opportunity_id)
+
+    def update_opportunity_feedback(
+        self, opportunity_id: str, feedback: str, notes: str | None = None
+    ) -> dict[str, Any] | None:
+        opp = self.opportunities.get(opportunity_id)
+        if not opp:
+            return None
+        opp["user_feedback"] = feedback
+        if notes is not None:
+            opp["user_notes"] = notes
+        return opp
+
+    def update_opportunity_workflow_stage(
+        self, opportunity_id: str, stage: str
+    ) -> dict[str, Any] | None:
+        opp = self.opportunities.get(opportunity_id)
+        if not opp:
+            return None
+        opp["workflow_stage"] = stage
+        return opp
+
+    def set_opportunity_telegram_message_id(
+        self, opportunity_id: str, message_id: int
+    ) -> None:
+        opp = self.opportunities.get(opportunity_id)
+        if opp:
+            opp["telegram_message_id"] = int(message_id)
+
+    def add_blacklist_rule(self, keyword: str, reason: str | None = None) -> dict[str, Any]:
+        clean_kw = keyword.strip()
+        if clean_kw and clean_kw not in self.blacklist:
+            self.blacklist.append(clean_kw)
+        return {"keyword": clean_kw, "reason": reason, "active": True}
 
 
 def create_repository(settings: Settings, dry_run: bool = False) -> BaseRepository:

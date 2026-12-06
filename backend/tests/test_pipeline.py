@@ -5,6 +5,7 @@ from typing import Any
 
 import pytest
 
+from bot.telegram_bot import TelegramFeedbackBot
 from collectors.apify_collector import ApifyCollector
 from collectors.reddit_collector import GitHubTrendingCollector, RedditCollector
 from collectors.web_collector import WebCollector
@@ -27,7 +28,10 @@ from pipeline.llm_client import (
 )
 from pipeline.notifier import (
     build_feishu_card,
+    build_telegram_inline_keyboard,
     build_telegram_message,
+    build_telegram_opportunity_card,
+    build_telegram_summary_message,
     is_cross_platform_resonance,
     render_markdown_digest,
 )
@@ -777,3 +781,202 @@ def test_source_triage_pass_rate_stats() -> None:
     assert merged["reddit_pain_points"]["triage_rejected"] == 2
     assert merged["reddit_pain_points"]["pass_rate"] == 33.3
     assert merged["github_trending_ai_tools"]["pass_rate"] == 0.0
+
+
+def test_apify_chrome_review_body_normalization() -> None:
+    src = SourceConfig(
+        name="chrome_web_store_low_ratings",
+        platform="chrome_web_store",
+        collector="apify",
+        params={
+            "apify_actor": "automation-lab/chrome-web-store-reviews-scraper",
+            "hard_max_items": 30,
+            "max_star_rating": 3,
+            "min_review_chars": 40,
+        },
+    )
+    collector = ApifyCollector(src, GlobalSourceConfig(max_items_per_source=40), Settings())
+    sample = {
+        "extensionId": "kbfnbcaeplbcioakkpcpgfkobkghlhen",
+        "extensionName": "Grammarly",
+        "extensionUrl": "https://chromewebstore.google.com/detail/grammarly/kbfnbcaeplbcioakkpcpgfkobkghlhen",
+        "reviewId": "cws-rev-001",
+        "reviewerName": "Alex Chen",
+        "rating": 2,
+        "reviewTitle": "Too expensive and slows down Google Docs",
+        "reviewBody": "They paywalled basic tone suggestions and the popup blocks my cursor constantly.",
+        "reviewDate": "2026-12-04T11:12:52.000Z",
+        "helpfulCount": 14,
+        "extensionVersion": "14.1200.0",
+        "developerResponse": "Thanks for your feedback, please check our Pro plan.",
+    }
+    sig = collector._normalize_item(sample)
+    assert sig is not None
+    assert sig.author == "Alex Chen"
+    assert "review_id=cws-rev-001" in str(sig.url)
+    assert "[chrome_web_store 2★] Grammarly" in sig.title
+    assert "Version: 14.1200.0" in sig.raw_content
+    assert "Developer Reply: Thanks for your feedback" in sig.raw_content
+    assert sig.engagement_meta["helpfulCount"] == 14
+
+
+def test_telegram_independent_card_and_inline_keyboard() -> None:
+    opp = {
+        "id": "550e8400-e29b-41d4-a716-446655440000",
+        "title": "Klaviyo 账单防护插件",
+        "category": "浏览器/电商插件",
+        "total_score": 88,
+        "scores": {
+            "willingness_to_pay": 27,
+            "mvp_feasibility": 23,
+            "competition_gap": 17,
+            "acquisition_clarity": 13,
+            "retention_compounding": 8,
+        },
+        "target_audience": "Shopify 中小卖家",
+        "pain_point_summary": "bots 激增导致账单暴涨至 $900+",
+        "monetization_model": "$19/月",
+        "mvp_action": "API 监控 + 阈值预警",
+        "acquisition_channel": "Shopify App Store",
+        "risks_and_traps": "官方可能上线类似功能",
+        "source_platforms": ["shopify_app_store", "reddit"],
+        "mention_count": 3,
+        "user_feedback": "starred",
+        "workflow_stage": "researching",
+        "evidence_urls": [{"platform": "shopify_app_store", "url": "https://apps.shopify.com/klaviyo"}],
+    }
+    summary = build_telegram_summary_message([opp], {"collected": 7, "scored": 1})
+    assert "每日雷达简报" in summary
+    assert "[88分]" in summary
+
+    card = build_telegram_opportunity_card(opp, index=1)
+    assert "跨平台共振" in card
+    assert "已收藏" in card
+    assert "待深挖" in card
+
+    kb = build_telegram_inline_keyboard(opp)
+    buttons = [btn for row in kb["inline_keyboard"] for btn in row]
+    assert len(buttons) == 4
+    for btn in buttons:
+        assert len(btn["callback_data"].encode("utf-8")) <= 64
+    assert buttons[0]["text"] == "⭐ 已收藏"
+    assert buttons[2]["text"] == "🔍 已标深挖"
+
+
+@pytest.mark.asyncio
+async def test_telegram_bot_callback_and_blacklist_flow() -> None:
+    repo = InMemoryRepository()
+    opp = repo.create_opportunity(
+        {
+            "title": "Chrome 批量导出评论插件",
+            "category": "浏览器/电商插件",
+            "total_score": 84,
+            "scores": {
+                "willingness_to_pay": 26,
+                "mvp_feasibility": 22,
+                "competition_gap": 16,
+                "acquisition_clarity": 12,
+                "retention_compounding": 8,
+            },
+            "target_audience": "亚马逊卖家",
+            "pain_point_summary": "现有导出插件经常失效且月费高",
+            "monetization_model": "$15/月",
+            "mvp_action": "Manifest V3 插件 MVP",
+            "acquisition_channel": "Chrome Web Store",
+            "risks_and_traps": "DOM 结构变化",
+            "core_evidence": "Need reliable review exporter",
+            "evidence_urls": [{"platform": "chrome_web_store", "url": "https://chromewebstore.google.com/detail/x"}],
+            "source_platforms": ["chrome_web_store"],
+        }
+    )
+    opp_id = opp["id"]
+    calls: list[tuple[str, dict[str, Any]]] = []
+
+    async def fake_api(method: str, payload: dict[str, Any]) -> dict[str, Any]:
+        calls.append((method, payload))
+        return {"ok": True, "result": {}}
+
+    settings = Settings(telegram_bot_token="bot-token", telegram_chat_id="123456")
+    bot = TelegramFeedbackBot(settings=settings, repository=repo, api_caller=fake_api)
+
+    # 1. 未授权 chat_id 应被拦截
+    await bot.process_update(
+        {
+            "callback_query": {
+                "id": "cb-unauth",
+                "data": f"fb:star:{opp_id}",
+                "message": {"message_id": 1, "chat": {"id": 999999}},
+            }
+        }
+    )
+    assert repo.get_opportunity_by_id(opp_id)["user_feedback"] == "unreviewed"
+    assert calls == []
+
+    # 2. 点击收藏
+    await bot.process_update(
+        {
+            "callback_query": {
+                "id": "cb-1",
+                "data": f"fb:star:{opp_id}",
+                "message": {"message_id": 10, "chat": {"id": 123456}},
+            }
+        }
+    )
+    assert repo.get_opportunity_by_id(opp_id)["user_feedback"] == "starred"
+    assert any(m == "editMessageText" and "已收藏" in p["text"] for m, p in calls)
+
+    # 3. 点击标记深挖
+    await bot.process_update(
+        {
+            "callback_query": {
+                "id": "cb-2",
+                "data": f"wf:dive:{opp_id}",
+                "message": {"message_id": 10, "chat": {"id": 123456}},
+            }
+        }
+    )
+    assert repo.get_opportunity_by_id(opp_id)["workflow_stage"] == "researching"
+
+    # 4. 点击毙掉 -> 立即可在负样本池检索到
+    await bot.process_update(
+        {
+            "callback_query": {
+                "id": "cb-3",
+                "data": f"fb:drop:{opp_id}",
+                "message": {"message_id": 10, "chat": {"id": 123456}},
+            }
+        }
+    )
+    assert repo.get_opportunity_by_id(opp_id)["user_feedback"] == "dismissed"
+    neg_samples = repo.get_recent_negative_samples(min_score=75)
+    assert len(neg_samples) == 1
+    assert neg_samples[0]["id"] == opp_id
+
+    # 5. 点击拉黑此类并回复关键词
+    await bot.process_update(
+        {
+            "callback_query": {
+                "id": "cb-4",
+                "data": f"bl:ask:{opp_id}",
+                "message": {"message_id": 10, "chat": {"id": 123456}},
+            }
+        }
+    )
+    await bot.process_update(
+        {
+            "message": {
+                "chat": {"id": 123456},
+                "text": "纯爬虫脚本,高封号风险",
+            }
+        }
+    )
+    bl = repo.get_active_blacklist()
+    assert "纯爬虫脚本" in bl and "高封号风险" in bl
+
+    # 6. /ban 与 /blacklist 指令
+    await bot.process_update({"message": {"chat": {"id": 123456}, "text": "/ban 卖课引流"}})
+    assert "卖课引流" in repo.get_active_blacklist()
+
+    calls.clear()
+    await bot.process_update({"message": {"chat": {"id": 123456}, "text": "/blacklist"}})
+    assert any(m == "sendMessage" and "卖课引流" in p["text"] for m, p in calls)
