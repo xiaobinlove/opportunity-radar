@@ -1,0 +1,16 @@
+{$SITE_ADDRESS::80} {
+	encode gzip
+
+	# 若绑定自有域名且需要全站基础密码保护，可取消以下注释并用 `docker exec opportunity_radar_caddy caddy hash-password` 生成哈希：
+	# basic_auth /* {
+	#     admin $2a$14$REPLACE_WITH_HASHED_PASSWORD
+	# }
+
+	handle /health {
+		reverse_proxy api:8000
+	}
+
+	handle {
+		reverse_proxy web:3000
+	}
+}

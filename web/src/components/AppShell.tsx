@@ -1,0 +1,212 @@
+"use client";
+
+import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
+import Link from "next/link";
+import { usePathname } from "next/navigation";
+import {
+  Activity,
+  Compass,
+  Database,
+  ExternalLink,
+  Radar,
+  SlidersHorizontal,
+} from "lucide-react";
+import { fetchHealth } from "@/lib/api";
+import type { HealthResponse } from "@/lib/types";
+
+type ToastTone = "info" | "success" | "error";
+
+interface ToastItem {
+  id: number;
+  message: string;
+  tone: ToastTone;
+}
+
+interface ToastContextValue {
+  pushToast: (message: string, tone?: ToastTone) => void;
+}
+
+const ToastContext = createContext<ToastContextValue>({
+  pushToast: () => {},
+});
+
+export function useToast() {
+  return useContext(ToastContext);
+}
+
+const NAV_ITEMS = [
+  { href: "/", label: "雷达总览", icon: Activity },
+  { href: "/opportunities", label: "机会探索器", icon: Compass },
+  { href: "/sources", label: "源健康与调优", icon: SlidersHorizontal },
+];
+
+export function AppShell({ children }: { children: React.ReactNode }) {
+  const pathname = usePathname();
+  const [health, setHealth] = useState<HealthResponse | null>(null);
+  const [healthError, setHealthError] = useState(false);
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+
+  const pushToast = useCallback((message: string, tone: ToastTone = "info") => {
+    const id = Date.now() + Math.floor(Math.random() * 1000);
+    setToasts((prev) => [...prev, { id, message, tone }]);
+    setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 3600);
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    fetchHealth()
+      .then((res) => {
+        if (active) {
+          setHealth(res);
+          setHealthError(false);
+        }
+      })
+      .catch(() => {
+        if (active) setHealthError(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  return (
+    <ToastContext.Provider value={{ pushToast }}>
+      <div className="min-h-screen bg-[#090D16] text-slate-100 flex flex-col lg:flex-row">
+        {/* Sidebar */}
+        <aside className="w-full lg:w-64 lg:min-h-screen bg-[#0B111E] border-b lg:border-b-0 lg:border-r border-slate-800/80 flex flex-col justify-between shrink-0">
+          <div>
+            <div className="px-5 py-5 border-b border-slate-800/80 flex items-center justify-between lg:justify-start gap-3">
+              <Link href="/" className="flex items-center gap-3 group">
+                <div className="w-9 h-9 rounded-xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400 shadow-inner">
+                  <Radar className="w-5 h-5" />
+                </div>
+                <div>
+                  <div className="text-sm font-semibold tracking-tight text-white group-hover:text-emerald-300 transition-colors">
+                    Opportunity Radar
+                  </div>
+                  <div className="text-[11px] text-slate-400">
+                    微工具 · SaaS · 插件情报台
+                  </div>
+                </div>
+              </Link>
+            </div>
+
+            <nav className="p-3 flex lg:flex-col gap-1.5 overflow-x-auto">
+              {NAV_ITEMS.map((item) => {
+                const Icon = item.icon;
+                const isActive =
+                  item.href === "/"
+                    ? pathname === "/"
+                    : pathname.startsWith(item.href);
+                return (
+                  <Link
+                    key={item.href}
+                    href={item.href}
+                    className={`flex items-center gap-2.5 px-3.5 py-2.5 rounded-lg text-sm font-medium transition-all whitespace-nowrap ${
+                      isActive
+                        ? "bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 shadow-sm"
+                        : "text-slate-400 hover:text-slate-100 hover:bg-slate-800/50 border border-transparent"
+                    }`}
+                  >
+                    <Icon className="w-4 h-4 shrink-0" />
+                    <span>{item.label}</span>
+                  </Link>
+                );
+              })}
+              <a
+                href="/api/backend/docs"
+                target="_blank"
+                rel="noreferrer"
+                className="flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-lg text-sm font-medium text-slate-400 hover:text-slate-100 hover:bg-slate-800/50 transition-all whitespace-nowrap"
+              >
+                <span className="flex items-center gap-2.5">
+                  <Database className="w-4 h-4 shrink-0" />
+                  <span>API 文档</span>
+                </span>
+                <ExternalLink className="w-3.5 h-3.5 opacity-60" />
+              </a>
+            </nav>
+          </div>
+
+          <div className="hidden lg:block p-4 border-t border-slate-800/80 space-y-2.5 text-xs">
+            <div className="flex items-center justify-between">
+              <span className="text-slate-400">后端 API</span>
+              {healthError ? (
+                <span className="inline-flex items-center gap-1.5 text-rose-400 font-medium">
+                  <span className="w-2 h-2 rounded-full bg-rose-500" />
+                  未连接
+                </span>
+              ) : health ? (
+                <span className="inline-flex items-center gap-1.5 text-emerald-400 font-medium">
+                  <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+                  在线
+                </span>
+              ) : (
+                <span className="text-slate-500">检测中...</span>
+              )}
+            </div>
+            {health && (
+              <>
+                <div className="flex items-center justify-between text-slate-400">
+                  <span>存储底座</span>
+                  <span className="font-mono text-[11px] text-slate-300">
+                    {health.repository_type.replace("Repository", "")}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between text-slate-400">
+                  <span>定时调度</span>
+                  <span
+                    className={`font-medium ${
+                      health.scheduler.is_running
+                        ? "text-amber-300"
+                        : health.scheduler.enabled
+                        ? "text-cyan-300"
+                        : "text-slate-500"
+                    }`}
+                  >
+                    {health.scheduler.is_running
+                      ? "采集中..."
+                      : health.scheduler.enabled
+                      ? health.scheduler.cron
+                      : "已暂停"}
+                  </span>
+                </div>
+              </>
+            )}
+          </div>
+        </aside>
+
+        {/* Main Content */}
+        <main className="flex-1 min-w-0">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 lg:py-8">
+            {children}
+          </div>
+        </main>
+      </div>
+
+      {/* Toast Stack */}
+      {toasts.length > 0 && (
+        <div className="fixed bottom-5 right-5 z-50 flex flex-col gap-2 max-w-sm">
+          {toasts.map((t) => {
+            const toneCls =
+              t.tone === "success"
+                ? "bg-emerald-950/95 border-emerald-500/40 text-emerald-200"
+                : t.tone === "error"
+                ? "bg-rose-950/95 border-rose-500/40 text-rose-200"
+                : "bg-slate-900/95 border-slate-700 text-slate-100";
+            return (
+              <div
+                key={t.id}
+                className={`px-4 py-2.5 rounded-xl border shadow-xl text-sm backdrop-blur ${toneCls}`}
+              >
+                {t.message}
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </ToastContext.Provider>
+  );
+}

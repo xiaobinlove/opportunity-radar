@@ -1,0 +1,160 @@
+export type UserFeedback = "unreviewed" | "starred" | "archived" | "dismissed";
+export type WorkflowStage =
+  | "inbox"
+  | "researching"
+  | "validating"
+  | "launched"
+  | "archived";
+
+export interface OpportunityScores {
+  willingness_to_pay: number;
+  mvp_feasibility?: number;
+  competition_gap: number;
+  acquisition_clarity: number;
+  retention_compounding?: number;
+  // Backward compatibility with v0.1 scores
+  ai_leverage?: number;
+  validation_speed?: number;
+}
+
+export interface EvidenceUrlItem {
+  platform?: string;
+  url: string;
+  title?: string;
+  seen_at?: string;
+}
+
+export interface Opportunity {
+  id: string;
+  title: string;
+  category: string;
+  total_score: number;
+  scores: OpportunityScores;
+  target_audience: string;
+  pain_point_summary: string;
+  monetization_model: string;
+  mvp_action: string;
+  acquisition_channel: string;
+  risks_and_traps: string;
+  tags: string[];
+  core_evidence: string;
+  evidence_urls: EvidenceUrlItem[];
+  source_platforms: string[];
+  mention_count: number;
+  pushed_at: string | null;
+  user_feedback: UserFeedback;
+  user_notes: string | null;
+  first_seen_at: string;
+  last_seen_at: string;
+  workflow_stage: WorkflowStage;
+  deep_dive_status: string;
+  is_public: boolean;
+  telegram_message_id?: number | null;
+  similarity?: number;
+}
+
+export interface LinkedSignal {
+  id: string;
+  source_platform: string;
+  source_name: string;
+  url: string;
+  title: string;
+  triage_signal_type: string | null;
+  triage_core_evidence: string | null;
+  fetched_at: string;
+  published_at: string | null;
+}
+
+export interface OpportunityDetail extends Opportunity {
+  linked_signals: LinkedSignal[];
+}
+
+export interface SchedulerStatus {
+  enabled: boolean;
+  started: boolean;
+  cron: string;
+  timezone: string;
+  is_running: boolean;
+  next_run_time: string | null;
+  last_trigger_at: string | null;
+  last_finished_at: string | null;
+  last_error: string | null;
+}
+
+export interface HealthResponse {
+  status: string;
+  repository_type: string;
+  scheduler: SchedulerStatus;
+}
+
+export interface SourceRunMetric {
+  platform?: string;
+  collected?: number;
+  inserted?: number;
+  triage_total?: number;
+  triage_passed?: number;
+  triage_rejected?: number;
+  pass_rate?: number;
+  error?: string | null;
+}
+
+export interface PipelineRun {
+  id: string;
+  started_at: string;
+  finished_at: string | null;
+  status: "running" | "completed" | "failed";
+  source_stats_json: Record<string, SourceRunMetric>;
+  funnel_stats_json: Record<string, number>;
+  estimated_cost_usd: number;
+  error_summary: string | null;
+}
+
+export interface DashboardSummary {
+  total_opportunities: number;
+  high_score_count: number;
+  today_new_count: number;
+  starred_count: number;
+  dismissed_count: number;
+  researching_count: number;
+  resonance_count: number;
+  star_rate: number;
+  category_distribution: Record<string, number>;
+  recent_runs: PipelineRun[];
+  estimated_cost_7d_usd: number;
+  scheduler: SchedulerStatus;
+}
+
+export interface SourceHealth {
+  id?: string;
+  source_name: string;
+  source_platform: string;
+  collector_type: string;
+  enabled: boolean;
+  last_run_at: string | null;
+  last_error: string | null;
+  metrics: {
+    runs_count: number;
+    collected_7d: number;
+    inserted_7d: number;
+    triage_total_7d: number;
+    triage_passed_7d: number;
+    avg_pass_rate: number;
+  };
+}
+
+export interface BlacklistRule {
+  id?: string;
+  keyword: string;
+  reason: string | null;
+  active: boolean;
+  created_at?: string;
+}
+
+export interface NegativeSample {
+  id: string;
+  title: string;
+  category: string;
+  total_score: number;
+  pain_point_summary: string;
+  user_notes: string | null;
+}

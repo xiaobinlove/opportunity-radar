@@ -1,0 +1,370 @@
+"use client";
+
+import { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
+import { useParams } from "next/navigation";
+import {
+  ArrowLeft,
+  ExternalLink,
+  Globe,
+  Lock,
+  Save,
+  Star,
+  ThumbsDown,
+} from "lucide-react";
+import { useToast } from "@/components/AppShell";
+import {
+  FeedbackBadge,
+  isResonance,
+  ResonanceBadge,
+  ScoreBadge,
+  WORKFLOW_STAGE_LABELS,
+} from "@/components/ScoreBadge";
+import { ScoreRadarChart } from "@/components/ScoreRadarChart";
+import {
+  fetchOpportunityDetail,
+  formatRelativeTime,
+  patchOpportunity,
+} from "@/lib/api";
+import type { OpportunityDetail, UserFeedback, WorkflowStage } from "@/lib/types";
+
+const STAGE_ORDER: WorkflowStage[] = [
+  "inbox",
+  "researching",
+  "validating",
+  "launched",
+  "archived",
+];
+
+export default function OpportunityDetailPage() {
+  const params = useParams<{ id: string }>();
+  const oppId = params?.id;
+  const { pushToast } = useToast();
+
+  const [opp, setOpp] = useState<OpportunityDetail | null>(null);
+  const [notes, setNotes] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [savingNotes, setSavingNotes] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const loadDetail = useCallback(async () => {
+    if (!oppId) return;
+    setLoading(true);
+    setError(null);
+    try {
+      const detail = await fetchOpportunityDetail(oppId);
+      setOpp(detail);
+      setNotes(detail.user_notes || "");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "加载机会详情失败");
+    } finally {
+      setLoading(false);
+    }
+  }, [oppId]);
+
+  useEffect(() => {
+    loadDetail();
+  }, [loadDetail]);
+
+  const handlePatch = async (payload: {
+    user_feedback?: UserFeedback;
+    workflow_stage?: WorkflowStage;
+    user_notes?: string;
+    is_public?: boolean;
+  }) => {
+    if (!opp) return;
+    try {
+      const updated = await patchOpportunity(opp.id, payload);
+      setOpp((prev) => (prev ? { ...prev, ...updated } : null));
+      if (payload.user_feedback === "starred") pushToast("⭐ 已收藏", "success");
+      else if (payload.user_feedback === "dismissed")
+        pushToast("👎 已毙掉，将纳入后续负样本反例池", "success");
+      else if (payload.workflow_stage)
+        pushToast(`工作流阶段已切换为：${WORKFLOW_STAGE_LABELS[payload.workflow_stage]}`, "success");
+      else if (payload.is_public !== undefined)
+        pushToast(payload.is_public ? "已标记为可对外公开案例" : "已设为仅内部私有", "info");
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : "保存失败", "error");
+    }
+  };
+
+  const handleSaveNotes = async () => {
+    if (!opp) return;
+    setSavingNotes(true);
+    try {
+      const updated = await patchOpportunity(opp.id, { user_notes: notes });
+      setOpp((prev) => (prev ? { ...prev, ...updated } : null));
+      pushToast("个人研判笔记已保存", "success");
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : "保存笔记失败", "error");
+    } finally {
+      setSavingNotes(false);
+    }
+  };
+
+  if (loading) {
+    return <div className="py-20 text-center text-sm text-slate-400">加载机会详情中...</div>;
+  }
+
+  if (error || !opp) {
+    return (
+      <div className="space-y-4">
+        <Link
+          href="/opportunities"
+          className="inline-flex items-center gap-1.5 text-sm text-slate-400 hover:text-white"
+        >
+          <ArrowLeft className="w-4 h-4" /> 返回机会探索器
+        </Link>
+        <div className="p-6 rounded-2xl bg-rose-500/10 border border-rose-500/30 text-rose-200 text-sm">
+          {error || "未找到该机会记录"}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-6">
+      {/* Top Bar */}
+      <div className="flex flex-col gap-4">
+        <Link
+          href="/opportunities"
+          className="inline-flex items-center gap-1.5 text-xs text-slate-400 hover:text-emerald-300 self-start"
+        >
+          <ArrowLeft className="w-3.5 h-3.5" /> 返回机会探索器
+        </Link>
+
+        <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
+          <div className="space-y-2.5">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <ScoreBadge score={opp.total_score} size="lg" />
+              <span className="px-2.5 py-1 rounded-lg text-xs font-medium bg-slate-800 text-slate-200 border border-slate-700">
+                {opp.category}
+              </span>
+              {isResonance(opp.mention_count, opp.source_platforms) && <ResonanceBadge />}
+              <FeedbackBadge feedback={opp.user_feedback} />
+            </div>
+            <h1 className="text-2xl font-bold text-white tracking-tight">{opp.title}</h1>
+            <div className="text-xs text-slate-400 flex flex-wrap gap-3">
+              <span>首次发现：{formatRelativeTime(opp.first_seen_at)}</span>
+              <span>最近活跃：{formatRelativeTime(opp.last_seen_at)}</span>
+              <span>
+                覆盖平台：{opp.source_platforms.join(", ")}（提及 {opp.mention_count} 次）
+              </span>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              onClick={() => handlePatch({ user_feedback: "starred" })}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold border transition-colors ${
+                opp.user_feedback === "starred"
+                  ? "bg-emerald-500/20 text-emerald-300 border-emerald-500/40"
+                  : "bg-[#0F1623] hover:bg-slate-800 text-slate-200 border-slate-700"
+              }`}
+            >
+              <Star className="w-4 h-4" />
+              {opp.user_feedback === "starred" ? "已收藏" : "收藏机会"}
+            </button>
+            <button
+              onClick={() => handlePatch({ user_feedback: "dismissed" })}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold border transition-colors ${
+                opp.user_feedback === "dismissed"
+                  ? "bg-rose-500/20 text-rose-300 border-rose-500/40"
+                  : "bg-[#0F1623] hover:bg-slate-800 text-slate-300 border-slate-700"
+              }`}
+            >
+              <ThumbsDown className="w-4 h-4" />
+              {opp.user_feedback === "dismissed" ? "已毙掉" : "毙掉"}
+            </button>
+            <button
+              onClick={() => handlePatch({ is_public: !opp.is_public })}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium border transition-colors ${
+                opp.is_public
+                  ? "bg-cyan-500/15 text-cyan-300 border-cyan-500/40"
+                  : "bg-[#0F1623] hover:bg-slate-800 text-slate-400 border-slate-700"
+              }`}
+            >
+              {opp.is_public ? <Globe className="w-4 h-4" /> : <Lock className="w-4 h-4" />}
+              {opp.is_public ? "公开情报：是" : "仅内部私有"}
+            </button>
+          </div>
+        </div>
+
+        {/* Workflow Stepper */}
+        <div className="rounded-xl bg-[#0F1623] border border-slate-800/80 p-3 flex flex-wrap items-center gap-2">
+          <span className="text-xs text-slate-400 mr-1">跟进阶段：</span>
+          {STAGE_ORDER.map((stage) => {
+            const active = opp.workflow_stage === stage;
+            return (
+              <button
+                key={stage}
+                onClick={() => handlePatch({ workflow_stage: stage })}
+                className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
+                  active
+                    ? "bg-emerald-500 text-slate-950 border-emerald-400 font-semibold"
+                    : "bg-[#090D16] text-slate-400 border-slate-800 hover:text-slate-100 hover:border-slate-700"
+                }`}
+              >
+                {WORKFLOW_STAGE_LABELS[stage]}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Main Grid */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        {/* Left: Business Breakdown */}
+        <div className="lg:col-span-7 space-y-5">
+          {opp.core_evidence && (
+            <div className="rounded-2xl bg-emerald-500/5 border border-emerald-500/25 p-4">
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-emerald-400 mb-1.5">
+                原文核心付费证据（Core Evidence）
+              </div>
+              <p className="text-sm text-emerald-100 leading-relaxed">
+                “{opp.core_evidence}”
+              </p>
+            </div>
+          )}
+
+          <div className="rounded-2xl bg-[#0F1623] border border-slate-800/80 p-5 space-y-5">
+            <DetailSection label="目标用户画像" content={opp.target_audience} />
+            <DetailSection label="核心痛点与缝隙" content={opp.pain_point_summary} />
+            <DetailSection label="变现模式与定价区间" content={opp.monetization_model} accent="emerald" />
+            <DetailSection label="1–2 周 MVP 验证行动" content={opp.mvp_action} />
+            <DetailSection label="冷启动获客渠道" content={opp.acquisition_channel} />
+            <DetailSection label="主要风险与暗坑" content={opp.risks_and_traps} accent="rose" />
+
+            {opp.tags && opp.tags.length > 0 && (
+              <div className="pt-2 border-t border-slate-800/80 flex flex-wrap gap-2">
+                {opp.tags.map((tag) => (
+                  <span
+                    key={tag}
+                    className="px-2.5 py-1 rounded-md bg-slate-800/90 text-xs text-slate-300"
+                  >
+                    #{tag}
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Evidence & Linked Signals */}
+          <div className="rounded-2xl bg-[#0F1623] border border-slate-800/80 p-5 space-y-4">
+            <h2 className="text-sm font-semibold text-white">
+              多源共振溯源时间线（{opp.evidence_urls.length} 条）
+            </h2>
+            <div className="space-y-2.5">
+              {opp.evidence_urls.map((ev, idx) => (
+                <a
+                  key={`${ev.url}-${idx}`}
+                  href={ev.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="block p-3 rounded-xl bg-[#090D16] hover:bg-slate-900 border border-slate-800 hover:border-slate-700 transition-colors"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-slate-800 text-cyan-300">
+                      {ev.platform || "source"}
+                    </span>
+                    <span className="text-[11px] text-slate-500 flex items-center gap-1">
+                      {formatRelativeTime(ev.seen_at)}
+                      <ExternalLink className="w-3 h-3" />
+                    </span>
+                  </div>
+                  <div className="text-xs text-slate-200 mt-1.5 line-clamp-2">
+                    {ev.title || ev.url}
+                  </div>
+                </a>
+              ))}
+            </div>
+
+            {opp.linked_signals && opp.linked_signals.length > 0 && (
+              <div className="pt-3 border-t border-slate-800/80 space-y-2">
+                <div className="text-xs font-medium text-slate-400">
+                  关联原始入库信号（{opp.linked_signals.length}）
+                </div>
+                {opp.linked_signals.map((sig) => (
+                  <div
+                    key={sig.id}
+                    className="p-2.5 rounded-lg bg-[#090D16]/70 border border-slate-800/70 text-xs space-y-1"
+                  >
+                    <div className="flex items-center justify-between text-slate-400">
+                      <span>
+                        {sig.source_name} · {sig.triage_signal_type || "已入库"}
+                      </span>
+                      <span>{formatRelativeTime(sig.fetched_at)}</span>
+                    </div>
+                    <a
+                      href={sig.url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="text-cyan-400 hover:underline block truncate"
+                    >
+                      {sig.title}
+                    </a>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Right: Radar Chart & Notes */}
+        <div className="lg:col-span-5 space-y-5">
+          <div className="rounded-2xl bg-[#0F1623] border border-slate-800/80 p-5">
+            <h2 className="text-sm font-semibold text-white mb-3">五维评分雷达图</h2>
+            <ScoreRadarChart scores={opp.scores} />
+          </div>
+
+          <div className="rounded-2xl bg-[#0F1623] border border-slate-800/80 p-5 space-y-3">
+            <div className="flex items-center justify-between">
+              <h2 className="text-sm font-semibold text-white">个人研判与验证笔记</h2>
+              <span className="text-[11px] text-slate-500">支持 Markdown</span>
+            </div>
+            <textarea
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+              rows={8}
+              placeholder="记录你的调研判断、竞品定价对比、为什么做或为什么毙掉..."
+              className="w-full rounded-xl bg-[#090D16] border border-slate-800 p-3 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-emerald-500/50 leading-relaxed"
+            />
+            <button
+              onClick={handleSaveNotes}
+              disabled={savingNotes}
+              className="w-full inline-flex items-center justify-center gap-2 py-2.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 font-semibold text-xs transition-colors"
+            >
+              <Save className="w-4 h-4" />
+              {savingNotes ? "保存中..." : "保存研判笔记"}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function DetailSection({
+  label,
+  content,
+  accent,
+}: {
+  label: string;
+  content: string;
+  accent?: "emerald" | "rose";
+}) {
+  const textCls =
+    accent === "emerald"
+      ? "text-emerald-300"
+      : accent === "rose"
+      ? "text-rose-300"
+      : "text-slate-200";
+  return (
+    <div className="space-y-1">
+      <div className="text-xs font-medium text-slate-400">{label}</div>
+      <div className={`text-sm leading-relaxed whitespace-pre-wrap ${textCls}`}>
+        {content || "—"}
+      </div>
+    </div>
+  );
+}
