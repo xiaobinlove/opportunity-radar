@@ -19,7 +19,7 @@ INTERNAL_PARAM_KEYS = {
     "max_star_rating",
     "min_review_chars",
 }
-LIMIT_KEYS = ("maxItems", "maxReviewsPerApp", "maxReviewsPerExtension")
+LIMIT_KEYS = ("maxItems", "maxReviews", "maxReviewsPerApp", "maxReviewsPerExtension")
 
 
 def _append_query_param(url: str, key: str, value: str) -> str:
