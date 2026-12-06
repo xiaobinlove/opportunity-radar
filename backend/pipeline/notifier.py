@@ -161,6 +161,11 @@ def _telegram_status_badges(opp: dict[str, Any]) -> str:
         badges.append("👎 <b>已毙掉</b>")
     if opp.get("workflow_stage") == "researching":
         badges.append("🔍 <b>待深挖</b>")
+    dive_status = opp.get("deep_dive_status")
+    if dive_status in ("queued", "running"):
+        badges.append("⏳ <b>深挖中</b>")
+    elif dive_status == "done":
+        badges.append("📄 <b>已出研报</b>")
     return (" " + " ".join(badges)) if badges else ""
 
 
@@ -228,7 +233,15 @@ def build_telegram_inline_keyboard(opp: dict[str, Any]) -> dict[str, Any]:
 
     star_label = "⭐ 已收藏" if feedback == "starred" else "⭐ 收藏"
     drop_label = "👎 已毙掉" if feedback == "dismissed" else "👎 毙掉"
-    dive_label = "🔍 已标深挖" if stage == "researching" else "🔍 标记深挖"
+    dive_status = opp.get("deep_dive_status")
+    if dive_status in ("queued", "running"):
+        dive_label = "⏳ 深挖中..."
+    elif dive_status == "done":
+        dive_label = "📄 重新深挖"
+    elif stage == "researching":
+        dive_label = "🔍 一键深挖"
+    else:
+        dive_label = "🔍 一键深挖"
 
     return {
         "inline_keyboard": [
@@ -242,6 +255,45 @@ def build_telegram_inline_keyboard(opp: dict[str, Any]) -> dict[str, Any]:
             ],
         ]
     }
+
+
+def build_telegram_deep_dive_summary(
+    opp: dict[str, Any],
+    report: dict[str, Any],
+    web_public_url: str = "",
+) -> str:
+    """构建 Deep Dive 研报完成后的 Telegram 精炼摘要卡片。"""
+    e = html.escape
+    opp_id = str(opp.get("id") or report.get("opportunity_id") or "")
+    title = str(opp.get("title") or "未知机会")
+    verdict = str(report.get("verdict") or "谨慎试水")
+    version = int(report.get("version") or 1)
+    summary = str(report.get("executive_summary") or "")
+    competitors = report.get("competitors_json") or []
+    citations = report.get("citations_json") or []
+    cost = float(report.get("estimated_cost_usd") or 0.0)
+
+    verdict_icon = (
+        "🟢" if verdict == "强烈建议验证" else "🔴" if verdict == "建议放弃" else "🟡"
+    )
+    lines = [
+        f"<b>📄 Deep Dive 深度研报已就绪 (v{version})</b>",
+        f"<b>机会：</b>{e(title)}",
+        f"<b>立项建议：</b>{verdict_icon} <b>{e(verdict)}</b>",
+        f"<b>核心结论：</b>{e(summary)}",
+        f"<b>竞品扫描：</b>{len(competitors)} 个竞品 · {len(citations)} 条联网引用 · 估算费用 ${cost:.2f}",
+    ]
+    base_url = web_public_url.strip().rstrip("/")
+    if base_url and opp_id:
+        detail_url = f"{base_url}/opportunities/{opp_id}"
+        lines.append(f'👉 <a href="{e(detail_url, quote=True)}">在 Web 工作台查看完整 MVP 蓝图与冷启动文案</a>')
+    else:
+        lines.append("<i>可在 Web 工作台机会详情页查看完整竞品矩阵、7 天 MVP 蓝图与一键复制冷启动文案。</i>")
+
+    msg = "\n".join(lines)
+    if len(msg) > 4000:
+        msg = msg[:3980] + "\n\n<i>...(内容过长已截断)</i>"
+    return msg
 
 
 def build_telegram_message(
@@ -363,3 +415,20 @@ class Notifier:
                 )
         except Exception as exc:
             logger.error("发送告警通知失败: %s", exc)
+
+    async def send_deep_dive_report_summary(
+        self, opp: dict[str, Any], report: dict[str, Any]
+    ) -> None:
+        """推送 Deep Dive 研报精炼摘要到 Telegram。"""
+        if not self.settings.has_telegram:
+            return
+        tg_url = f"https://api.telegram.org/bot{self.settings.telegram_bot_token}/sendMessage"
+        payload = {
+            "chat_id": self.settings.telegram_chat_id,
+            "text": build_telegram_deep_dive_summary(
+                opp, report, web_public_url=self.settings.web_public_url
+            ),
+            "parse_mode": "HTML",
+            "disable_web_page_preview": True,
+        }
+        await self._post_json(tg_url, payload)

@@ -5,6 +5,7 @@ import type {
   NegativeSample,
   Opportunity,
   OpportunityDetail,
+  OpportunityReport,
   PipelineRun,
   SchedulerStatus,
   SourceHealth,
@@ -109,6 +110,24 @@ export function semanticSearchOpportunities(q: string, threshold = 0.65) {
 
 export function fetchOpportunityDetail(id: string) {
   return requestJson<OpportunityDetail>(`/api/opportunities/${encodeURIComponent(id)}`);
+}
+
+export function fetchOpportunityReports(id: string) {
+  return requestJson<{
+    opportunity_id: string;
+    deep_dive_status: string;
+    items: OpportunityReport[];
+  }>(`/api/opportunities/${encodeURIComponent(id)}/reports`);
+}
+
+export function triggerDeepDive(id: string) {
+  return requestJson<{
+    accepted: boolean;
+    opportunity_id: string;
+    deep_dive_status: string;
+  }>(`/api/opportunities/${encodeURIComponent(id)}/deep-dive`, {
+    method: "POST",
+  });
 }
 
 export function patchOpportunity(

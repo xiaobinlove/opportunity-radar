@@ -65,8 +65,60 @@ export interface LinkedSignal {
   published_at: string | null;
 }
 
+export interface CompetitorItem {
+  name: string;
+  url: string;
+  pricing: string;
+  core_features: string;
+  key_weaknesses: string;
+  differentiation_angle: string;
+}
+
+export interface LandingPageCopy {
+  headline: string;
+  subheadline: string;
+  bullet_points: string[];
+  cta: string;
+}
+
+export interface CommunityPostDraft {
+  channel: string;
+  title: string;
+  body: string;
+}
+
+export interface GtmAssets {
+  landing_page_zh?: LandingPageCopy;
+  landing_page_en?: LandingPageCopy;
+  community_posts?: CommunityPostDraft[];
+  seo_keywords?: string[];
+}
+
+export interface ReportCitation {
+  title: string;
+  url: string;
+  query: string;
+  provider?: string;
+}
+
+export interface OpportunityReport {
+  id: string;
+  opportunity_id: string;
+  version: number;
+  verdict: string;
+  executive_summary: string;
+  competitors_json: CompetitorItem[];
+  positioning_md: string;
+  mvp_blueprint_md: string;
+  gtm_assets_json: GtmAssets;
+  citations_json: ReportCitation[];
+  estimated_cost_usd: number;
+  created_at: string;
+}
+
 export interface OpportunityDetail extends Opportunity {
   linked_signals: LinkedSignal[];
+  latest_report?: OpportunityReport | null;
 }
 
 export interface SchedulerStatus {

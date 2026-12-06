@@ -7,12 +7,15 @@ import {
   ArrowLeft,
   ExternalLink,
   Globe,
+  Loader2,
   Lock,
   Save,
+  Search,
   Star,
   ThumbsDown,
 } from "lucide-react";
 import { useToast } from "@/components/AppShell";
+import { DeepDiveReportPanel } from "@/components/DeepDiveReportPanel";
 import {
   FeedbackBadge,
   isResonance,
@@ -22,11 +25,19 @@ import {
 } from "@/components/ScoreBadge";
 import { ScoreRadarChart } from "@/components/ScoreRadarChart";
 import {
+  ApiError,
   fetchOpportunityDetail,
+  fetchOpportunityReports,
   formatRelativeTime,
   patchOpportunity,
+  triggerDeepDive,
 } from "@/lib/api";
-import type { OpportunityDetail, UserFeedback, WorkflowStage } from "@/lib/types";
+import type {
+  OpportunityDetail,
+  OpportunityReport,
+  UserFeedback,
+  WorkflowStage,
+} from "@/lib/types";
 
 const STAGE_ORDER: WorkflowStage[] = [
   "inbox",
@@ -42,9 +53,11 @@ export default function OpportunityDetailPage() {
   const { pushToast } = useToast();
 
   const [opp, setOpp] = useState<OpportunityDetail | null>(null);
+  const [reports, setReports] = useState<OpportunityReport[]>([]);
   const [notes, setNotes] = useState("");
   const [loading, setLoading] = useState(true);
   const [savingNotes, setSavingNotes] = useState(false);
+  const [triggeringDive, setTriggeringDive] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const loadDetail = useCallback(async () => {
@@ -52,8 +65,12 @@ export default function OpportunityDetailPage() {
     setLoading(true);
     setError(null);
     try {
-      const detail = await fetchOpportunityDetail(oppId);
+      const [detail, reportsRes] = await Promise.all([
+        fetchOpportunityDetail(oppId),
+        fetchOpportunityReports(oppId),
+      ]);
       setOpp(detail);
+      setReports(reportsRes.items);
       setNotes(detail.user_notes || "");
     } catch (err) {
       setError(err instanceof Error ? err.message : "加载机会详情失败");
@@ -65,6 +82,50 @@ export default function OpportunityDetailPage() {
   useEffect(() => {
     loadDetail();
   }, [loadDetail]);
+
+  useEffect(() => {
+    if (!oppId || !opp) return;
+    if (opp.deep_dive_status !== "queued" && opp.deep_dive_status !== "running") {
+      return;
+    }
+    const timer = setInterval(async () => {
+      try {
+        const res = await fetchOpportunityReports(oppId);
+        setOpp((prev) =>
+          prev ? { ...prev, deep_dive_status: res.deep_dive_status } : null
+        );
+        if (res.deep_dive_status === "done") {
+          setReports(res.items);
+          pushToast("📄 Deep Dive 深度研报已生成！", "success");
+        } else if (res.deep_dive_status === "failed") {
+          pushToast("Deep Dive 深挖失败，请检查后端日志或重试", "error");
+        }
+      } catch {
+        // ignore transient poll error
+      }
+    }, 4000);
+    return () => clearInterval(timer);
+  }, [oppId, opp?.deep_dive_status, pushToast]);
+
+  const handleTriggerDeepDive = async () => {
+    if (!opp) return;
+    setTriggeringDive(true);
+    try {
+      await triggerDeepDive(opp.id);
+      setOpp((prev) =>
+        prev ? { ...prev, deep_dive_status: "queued" } : null
+      );
+      pushToast("🔍 已启动 Deep Dive 联网深挖，正在扫描竞品与生成方案...", "success");
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 409) {
+        pushToast("该机会正在深挖中，请稍候", "info");
+      } else {
+        pushToast(err instanceof Error ? err.message : "启动深挖失败", "error");
+      }
+    } finally {
+      setTriggeringDive(false);
+    }
+  };
 
   const handlePatch = async (payload: {
     user_feedback?: UserFeedback;
@@ -155,6 +216,29 @@ export default function OpportunityDetailPage() {
 
           <div className="flex flex-wrap items-center gap-2">
             <button
+              onClick={handleTriggerDeepDive}
+              disabled={
+                triggeringDive ||
+                opp.deep_dive_status === "queued" ||
+                opp.deep_dive_status === "running"
+              }
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold bg-cyan-500 hover:bg-cyan-400 disabled:opacity-60 text-slate-950 transition-colors"
+            >
+              {triggeringDive ||
+              opp.deep_dive_status === "queued" ||
+              opp.deep_dive_status === "running" ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  深挖中...
+                </>
+              ) : (
+                <>
+                  <Search className="w-4 h-4" />
+                  {reports.length > 0 ? "重新深挖" : "一键深挖"}
+                </>
+              )}
+            </button>
+            <button
               onClick={() => handlePatch({ user_feedback: "starred" })}
               className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold border transition-colors ${
                 opp.user_feedback === "starred"
@@ -210,6 +294,14 @@ export default function OpportunityDetailPage() {
             );
           })}
         </div>
+
+        {/* Deep Dive Report Panel */}
+        <DeepDiveReportPanel
+          reports={reports}
+          deepDiveStatus={opp.deep_dive_status}
+          onTrigger={handleTriggerDeepDive}
+          triggering={triggeringDive}
+        />
       </div>
 
       {/* Main Grid */}

@@ -91,6 +91,11 @@ class Settings(BaseSettings):
     scheduler_cron: str = "30 7 * * *"
     scheduler_timezone: str = "Asia/Shanghai"
 
+    # Deep Dive Agent & Web Public URL (v0.4)
+    web_public_url: str = ""
+    deep_dive_max_queries: int = 3
+    deep_dive_max_sources: int = 6
+
     @property
     def has_postgres(self) -> bool:
         return bool(self.database_url.strip())

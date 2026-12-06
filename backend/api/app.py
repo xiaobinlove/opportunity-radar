@@ -1,12 +1,15 @@
 from __future__ import annotations
 
+import asyncio
 import logging
+from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 from typing import Any
 
 from fastapi import Depends, FastAPI, HTTPException, Query, status
 from fastapi.middleware.cors import CORSMiddleware
 
+from agents.deep_dive import DeepDiveAgent
 from api.deps import get_app_settings, get_repository, get_scheduler, verify_api_token
 from api.scheduler import PipelineRunner, RadarScheduler
 from api.schemas import (
@@ -84,6 +87,7 @@ def create_app(
     repository: BaseRepository | None = None,
     enable_scheduler: bool | None = None,
     pipeline_runner: PipelineRunner | None = None,
+    deep_dive_runner: Callable[[str], Awaitable[dict[str, Any]]] | None = None,
 ) -> FastAPI:
     resolved_settings = settings or get_settings()
     should_start_scheduler = (
@@ -97,6 +101,7 @@ def create_app(
         app_instance.state.settings = resolved_settings
         app_instance.state.repository = repo
         app_instance.state.owns_repository = owns_repo
+        app_instance.state.deep_dive_tasks = set()
 
         try:
             cfg = load_sources_config()
@@ -230,7 +235,77 @@ def create_app(
                 detail="Opportunity not found",
             )
         linked_signals = repo.get_linked_raw_signals(opportunity_id)
-        return {**opp, "linked_signals": linked_signals}
+        latest_report = repo.get_latest_opportunity_report(opportunity_id)
+        return {
+            **opp,
+            "linked_signals": linked_signals,
+            "latest_report": latest_report,
+        }
+
+    @application.get(
+        "/api/opportunities/{opportunity_id}/reports",
+        dependencies=[Depends(verify_api_token)],
+    )
+    def list_opportunity_reports(
+        opportunity_id: str,
+        repo: BaseRepository = Depends(get_repository),
+    ) -> dict[str, Any]:
+        opp = repo.get_opportunity_by_id(opportunity_id)
+        if not opp:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Opportunity not found",
+            )
+        items = repo.list_opportunity_reports(opportunity_id)
+        return {
+            "opportunity_id": opportunity_id,
+            "deep_dive_status": opp.get("deep_dive_status") or "none",
+            "items": items,
+        }
+
+    @application.post(
+        "/api/opportunities/{opportunity_id}/deep-dive",
+        status_code=status.HTTP_202_ACCEPTED,
+        dependencies=[Depends(verify_api_token)],
+    )
+    async def trigger_opportunity_deep_dive(
+        opportunity_id: str,
+        repo: BaseRepository = Depends(get_repository),
+        cfg: Settings = Depends(get_app_settings),
+    ) -> dict[str, Any]:
+        opp = repo.get_opportunity_by_id(opportunity_id)
+        if not opp:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Opportunity not found",
+            )
+        if opp.get("deep_dive_status") in ("queued", "running"):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Deep dive is already queued or running",
+            )
+
+        repo.update_opportunity_deep_dive_status(opportunity_id, "queued")
+
+        async def _run_job() -> None:
+            try:
+                if deep_dive_runner is not None:
+                    await deep_dive_runner(opportunity_id)
+                else:
+                    agent = DeepDiveAgent(cfg, repo)
+                    await agent.run(opportunity_id, notify_telegram=True)
+            except Exception as exc:
+                logger.exception("API 触发 Deep Dive 失败 (opp=%s): %s", opportunity_id, exc)
+
+        task = asyncio.create_task(_run_job())
+        application.state.deep_dive_tasks.add(task)
+        task.add_done_callback(application.state.deep_dive_tasks.discard)
+
+        return {
+            "accepted": True,
+            "opportunity_id": opportunity_id,
+            "deep_dive_status": "queued",
+        }
 
     @application.patch(
         "/api/opportunities/{opportunity_id}",

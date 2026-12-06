@@ -18,6 +18,7 @@
 ```text
 opportunity-radar/
 ├── backend/                     # Python 后端、采集管道与测试（完全自包含）
+│   ├── agents/                  # Deep Dive 联网竞品检索与 4 步深挖 Agent (v0.4)
 │   ├── api/                     # FastAPI REST 服务、鉴权与 APScheduler 调度器 (v0.3)
 │   ├── bot/
 │   │   └── telegram_bot.py      # Telegram Long-Polling 交互 Bot（按钮回调与动态黑名单）
@@ -128,7 +129,9 @@ docker compose --profile app --profile prod up -d --build
 - **v0.3（已完成）**：
   - **Milestone 1**：FastAPI 统一后端、APScheduler 定时调度、Token 鉴权与全量 API 自动化测试；
   - **Milestone 2**：Next.js 15 机会工作台（雷达总览、多维过滤与语义检索探索器、五维 SVG 雷达图详情页、源健康与黑名单/负样本调优台）+ Caddy 反向代理与全栈 Docker Compose 编排。
-- **v0.4（Week 5–6 · 下一步）**：Deep Dive 一键深挖 Agent（联网竞品矩阵 + 7 天 MVP 蓝图 + 冷启动资产包）。
+- **v0.4（已完成）**：
+  - **Deep Dive 联网深挖 Agent（`backend/agents/`）**：强制联网竞品扫描（Firecrawl Search + DDG/Jina 降级）→ 差异化定位与 7 天 MVP 蓝图 → 中英双语冷启动文案与 SEO 词包 → 研报版本化落库（`opportunity_reports`）+ Telegram 摘要直达推送 + Web 详情页一键复制执行包。
+- **v1.0（Week 7–8 · 下一步）**：周度趋势聚类周报 + 多渠道情报出版器（Telegram 私域 / 小红书 / 公众号 / 知识星球）+ 对外展示墙。
 - **v0.4（Week 5–6）**：Deep Dive 一键深挖 Agent（联网竞品矩阵 + 7 天 MVP 蓝图 + 冷启动资产包）。
 - **v1.0（Week 7–8）**：周度趋势聚类周报 + 多渠道情报出版器（Telegram 私域 / 小红书 / 公众号 / 知识星球）+ 对外展示墙。
 

@@ -860,7 +860,7 @@ def test_telegram_independent_card_and_inline_keyboard() -> None:
     for btn in buttons:
         assert len(btn["callback_data"].encode("utf-8")) <= 64
     assert buttons[0]["text"] == "⭐ 已收藏"
-    assert buttons[2]["text"] == "🔍 已标深挖"
+    assert buttons[2]["text"] == "🔍 一键深挖"
 
 
 @pytest.mark.asyncio
@@ -896,8 +896,17 @@ async def test_telegram_bot_callback_and_blacklist_flow() -> None:
         calls.append((method, payload))
         return {"ok": True, "result": {}}
 
+    async def fake_dive_runner(target_opp_id: str) -> dict[str, Any]:
+        repo.update_opportunity_deep_dive_status(target_opp_id, "done")
+        return {"id": "rep-1", "opportunity_id": target_opp_id, "version": 1}
+
     settings = Settings(telegram_bot_token="bot-token", telegram_chat_id="123456")
-    bot = TelegramFeedbackBot(settings=settings, repository=repo, api_caller=fake_api)
+    bot = TelegramFeedbackBot(
+        settings=settings,
+        repository=repo,
+        api_caller=fake_api,
+        deep_dive_runner=fake_dive_runner,
+    )
 
     # 1. 未授权 chat_id 应被拦截
     await bot.process_update(

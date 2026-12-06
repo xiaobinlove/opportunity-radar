@@ -11,6 +11,7 @@ from typing import Any
 
 import httpx
 
+from agents.deep_dive import DeepDiveAgent
 from config.settings import Settings, get_settings
 from db.repository import BaseRepository, create_repository
 from pipeline.notifier import build_telegram_inline_keyboard, build_telegram_opportunity_card
@@ -18,6 +19,7 @@ from pipeline.notifier import build_telegram_inline_keyboard, build_telegram_opp
 logger = logging.getLogger("opportunity_radar.bot")
 
 ApiCaller = Callable[[str, dict[str, Any]], Awaitable[dict[str, Any]]]
+DeepDiveRunner = Callable[[str], Awaitable[dict[str, Any]]]
 KEYWORD_SPLIT_RE = re.compile(r"[,，、;\n]+")
 
 
@@ -29,15 +31,18 @@ class TelegramFeedbackBot:
         settings: Settings,
         repository: BaseRepository,
         api_caller: ApiCaller | None = None,
+        deep_dive_runner: DeepDiveRunner | None = None,
         poll_timeout: int = 30,
     ) -> None:
         self.settings = settings
         self.repository = repository
         self.poll_timeout = poll_timeout
         self._api_caller = api_caller
+        self._deep_dive_runner = deep_dive_runner
         self._offset: int | None = None
         self._stop_event = asyncio.Event()
         self._pending_blacklist: dict[str, dict[str, Any]] = {}
+        self._bg_tasks: set[asyncio.Task[Any]] = set()
 
     def request_stop(self) -> None:
         self._stop_event.set()
@@ -145,12 +150,39 @@ class TelegramFeedbackBot:
             return
 
         if action == "wf" and sub_action == "dive":
-            updated = self.repository.update_opportunity_workflow_stage(opp_id, "researching")
-            if not updated:
+            existing = self.repository.get_opportunity_by_id(opp_id)
+            if not existing:
                 await self._answer_callback(callback_id, "未找到对应机会记录", show_alert=True)
                 return
-            await self._refresh_card_message(chat_id, message_id, updated)
-            await self._answer_callback(callback_id, "🔍 已标记为待深挖 (researching)")
+            if existing.get("deep_dive_status") in ("queued", "running"):
+                await self._answer_callback(callback_id, "⏳ 该机会正在深挖中，请稍候")
+                return
+
+            self.repository.update_opportunity_workflow_stage(opp_id, "researching")
+            updated = self.repository.update_opportunity_deep_dive_status(opp_id, "running")
+            if updated:
+                await self._refresh_card_message(chat_id, message_id, updated)
+
+            async def _execute_dive() -> None:
+                try:
+                    if self._deep_dive_runner is not None:
+                        await self._deep_dive_runner(opp_id)
+                    else:
+                        agent = DeepDiveAgent(self.settings, self.repository)
+                        await agent.run(opp_id, notify_telegram=True)
+                except Exception as exc:
+                    logger.exception("Telegram 触发 Deep Dive 失败 (opp=%s): %s", opp_id, exc)
+                finally:
+                    latest_opp = self.repository.get_opportunity_by_id(opp_id)
+                    if latest_opp:
+                        await self._refresh_card_message(chat_id, message_id, latest_opp)
+
+            task = asyncio.create_task(_execute_dive())
+            self._bg_tasks.add(task)
+            task.add_done_callback(self._bg_tasks.discard)
+            await self._answer_callback(
+                callback_id, "🔍 已启动 Deep Dive 联网深挖，约 1 分钟后推送研报"
+            )
             return
 
         if action == "bl" and sub_action == "ask":

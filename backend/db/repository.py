@@ -435,6 +435,22 @@ class BaseRepository(ABC):
     @abstractmethod
     def list_pipeline_runs(self, limit: int = 20) -> list[dict[str, Any]]: ...
 
+    @abstractmethod
+    def update_opportunity_deep_dive_status(
+        self, opportunity_id: str, status: str
+    ) -> dict[str, Any] | None: ...
+
+    @abstractmethod
+    def create_opportunity_report(self, report_data: dict[str, Any]) -> dict[str, Any]: ...
+
+    @abstractmethod
+    def list_opportunity_reports(self, opportunity_id: str) -> list[dict[str, Any]]: ...
+
+    @abstractmethod
+    def get_latest_opportunity_report(
+        self, opportunity_id: str
+    ) -> dict[str, Any] | None: ...
+
 
 class PostgresRepository(BaseRepository):
     """基于直连 PostgreSQL + pgvector 的自托管持久化仓库（VPS 推荐主方案）。"""
@@ -1237,6 +1253,106 @@ class PostgresRepository(BaseRepository):
             rows = conn.execute(sql, (limit,)).fetchall()
         return [_normalize_pg_row(r) for r in rows]
 
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def update_opportunity_deep_dive_status(
+        self, opportunity_id: str, status: str
+    ) -> dict[str, Any] | None:
+        sql = """
+            UPDATE public.opportunities
+            SET deep_dive_status = %s
+            WHERE id = %s::uuid
+            RETURNING *
+        """
+        with self.pool.connection() as conn:
+            with conn.transaction():
+                row = conn.execute(sql, (status, opportunity_id)).fetchone()
+        return _normalize_pg_row(row) if row else None
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def create_opportunity_report(self, report_data: dict[str, Any]) -> dict[str, Any]:
+        from psycopg.types.json import Jsonb
+
+        opp_id = report_data["opportunity_id"]
+        ver_sql = """
+            SELECT COALESCE(MAX(version), 0) + 1 AS next_ver
+            FROM public.opportunity_reports
+            WHERE opportunity_id = %s::uuid
+        """
+        ins_sql = """
+            INSERT INTO public.opportunity_reports (
+                opportunity_id, version, verdict, executive_summary,
+                competitors_json, positioning_md, mvp_blueprint_md,
+                gtm_assets_json, citations_json, estimated_cost_usd
+            )
+            VALUES (%s::uuid, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            RETURNING *
+        """
+        with self.pool.connection() as conn:
+            with conn.transaction():
+                ver_row = conn.execute(ver_sql, (opp_id,)).fetchone()
+                next_ver = int((ver_row or {}).get("next_ver") or 1)
+                row = conn.execute(
+                    ins_sql,
+                    (
+                        opp_id,
+                        next_ver,
+                        report_data["verdict"],
+                        report_data["executive_summary"],
+                        Jsonb(report_data.get("competitors_json") or []),
+                        report_data["positioning_md"],
+                        report_data["mvp_blueprint_md"],
+                        Jsonb(report_data.get("gtm_assets_json") or {}),
+                        Jsonb(report_data.get("citations_json") or []),
+                        float(report_data.get("estimated_cost_usd") or 0.0),
+                    ),
+                ).fetchone()
+        return _normalize_pg_row(row)
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def list_opportunity_reports(self, opportunity_id: str) -> list[dict[str, Any]]:
+        sql = """
+            SELECT * FROM public.opportunity_reports
+            WHERE opportunity_id = %s::uuid
+            ORDER BY version DESC
+        """
+        with self.pool.connection() as conn:
+            rows = conn.execute(sql, (opportunity_id,)).fetchall()
+        return [_normalize_pg_row(r) for r in rows]
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def get_latest_opportunity_report(
+        self, opportunity_id: str
+    ) -> dict[str, Any] | None:
+        sql = """
+            SELECT * FROM public.opportunity_reports
+            WHERE opportunity_id = %s::uuid
+            ORDER BY version DESC
+            LIMIT 1
+        """
+        with self.pool.connection() as conn:
+            row = conn.execute(sql, (opportunity_id,)).fetchone()
+        return _normalize_pg_row(row) if row else None
+
 
 class SupabaseRepository(BaseRepository):
     """基于 Supabase (PostgreSQL + pgvector) 的持久化仓库。"""
@@ -1326,6 +1442,94 @@ class SupabaseRepository(BaseRepository):
         retry=retry_if_exception_type(Exception),
         reraise=True,
     )
+    def update_opportunity_deep_dive_status(
+        self, opportunity_id: str, status: str
+    ) -> dict[str, Any] | None:
+        resp = (
+            self.client.table("opportunities")
+            .update({"deep_dive_status": status})
+            .eq("id", opportunity_id)
+            .execute()
+        )
+        rows = resp.data or []
+        return _strip_embedding(rows[0]) if rows else None
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def create_opportunity_report(self, report_data: dict[str, Any]) -> dict[str, Any]:
+        opp_id = report_data["opportunity_id"]
+        existing = (
+            self.client.table("opportunity_reports")
+            .select("version")
+            .eq("opportunity_id", opp_id)
+            .order("version", desc=True)
+            .limit(1)
+            .execute()
+            .data
+            or []
+        )
+        next_ver = int(existing[0]["version"]) + 1 if existing else 1
+        payload = {
+            "opportunity_id": opp_id,
+            "version": next_ver,
+            "verdict": report_data["verdict"],
+            "executive_summary": report_data["executive_summary"],
+            "competitors_json": report_data.get("competitors_json") or [],
+            "positioning_md": report_data["positioning_md"],
+            "mvp_blueprint_md": report_data["mvp_blueprint_md"],
+            "gtm_assets_json": report_data.get("gtm_assets_json") or {},
+            "citations_json": report_data.get("citations_json") or [],
+            "estimated_cost_usd": float(report_data.get("estimated_cost_usd") or 0.0),
+        }
+        resp = self.client.table("opportunity_reports").insert(payload).execute()
+        return (resp.data or [payload])[0]
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def list_opportunity_reports(self, opportunity_id: str) -> list[dict[str, Any]]:
+        resp = (
+            self.client.table("opportunity_reports")
+            .select("*")
+            .eq("opportunity_id", opportunity_id)
+            .order("version", desc=True)
+            .execute()
+        )
+        return resp.data or []
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def get_latest_opportunity_report(
+        self, opportunity_id: str
+    ) -> dict[str, Any] | None:
+        resp = (
+            self.client.table("opportunity_reports")
+            .select("*")
+            .eq("opportunity_id", opportunity_id)
+            .order("version", desc=True)
+            .limit(1)
+            .execute()
+        )
+        rows = resp.data or []
+        return rows[0] if rows else None
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
     def get_existing_url_hashes(self, url_hashes: list[str]) -> set[str]:
         clean_hashes = [h for h in dict.fromkeys(url_hashes) if h]
         if not clean_hashes:
@@ -1366,6 +1570,94 @@ class SupabaseRepository(BaseRepository):
         retry=retry_if_exception_type(Exception),
         reraise=True,
     )
+    def update_opportunity_deep_dive_status(
+        self, opportunity_id: str, status: str
+    ) -> dict[str, Any] | None:
+        resp = (
+            self.client.table("opportunities")
+            .update({"deep_dive_status": status})
+            .eq("id", opportunity_id)
+            .execute()
+        )
+        rows = resp.data or []
+        return _strip_embedding(rows[0]) if rows else None
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def create_opportunity_report(self, report_data: dict[str, Any]) -> dict[str, Any]:
+        opp_id = report_data["opportunity_id"]
+        existing = (
+            self.client.table("opportunity_reports")
+            .select("version")
+            .eq("opportunity_id", opp_id)
+            .order("version", desc=True)
+            .limit(1)
+            .execute()
+            .data
+            or []
+        )
+        next_ver = int(existing[0]["version"]) + 1 if existing else 1
+        payload = {
+            "opportunity_id": opp_id,
+            "version": next_ver,
+            "verdict": report_data["verdict"],
+            "executive_summary": report_data["executive_summary"],
+            "competitors_json": report_data.get("competitors_json") or [],
+            "positioning_md": report_data["positioning_md"],
+            "mvp_blueprint_md": report_data["mvp_blueprint_md"],
+            "gtm_assets_json": report_data.get("gtm_assets_json") or {},
+            "citations_json": report_data.get("citations_json") or [],
+            "estimated_cost_usd": float(report_data.get("estimated_cost_usd") or 0.0),
+        }
+        resp = self.client.table("opportunity_reports").insert(payload).execute()
+        return (resp.data or [payload])[0]
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def list_opportunity_reports(self, opportunity_id: str) -> list[dict[str, Any]]:
+        resp = (
+            self.client.table("opportunity_reports")
+            .select("*")
+            .eq("opportunity_id", opportunity_id)
+            .order("version", desc=True)
+            .execute()
+        )
+        return resp.data or []
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def get_latest_opportunity_report(
+        self, opportunity_id: str
+    ) -> dict[str, Any] | None:
+        resp = (
+            self.client.table("opportunity_reports")
+            .select("*")
+            .eq("opportunity_id", opportunity_id)
+            .order("version", desc=True)
+            .limit(1)
+            .execute()
+        )
+        rows = resp.data or []
+        return rows[0] if rows else None
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
     def get_active_blacklist(self) -> list[str]:
         resp = (
             self.client.table("blacklist_rules")
@@ -1396,6 +1688,94 @@ class SupabaseRepository(BaseRepository):
             .execute()
         )
         return resp.data or []
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def update_opportunity_deep_dive_status(
+        self, opportunity_id: str, status: str
+    ) -> dict[str, Any] | None:
+        resp = (
+            self.client.table("opportunities")
+            .update({"deep_dive_status": status})
+            .eq("id", opportunity_id)
+            .execute()
+        )
+        rows = resp.data or []
+        return _strip_embedding(rows[0]) if rows else None
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def create_opportunity_report(self, report_data: dict[str, Any]) -> dict[str, Any]:
+        opp_id = report_data["opportunity_id"]
+        existing = (
+            self.client.table("opportunity_reports")
+            .select("version")
+            .eq("opportunity_id", opp_id)
+            .order("version", desc=True)
+            .limit(1)
+            .execute()
+            .data
+            or []
+        )
+        next_ver = int(existing[0]["version"]) + 1 if existing else 1
+        payload = {
+            "opportunity_id": opp_id,
+            "version": next_ver,
+            "verdict": report_data["verdict"],
+            "executive_summary": report_data["executive_summary"],
+            "competitors_json": report_data.get("competitors_json") or [],
+            "positioning_md": report_data["positioning_md"],
+            "mvp_blueprint_md": report_data["mvp_blueprint_md"],
+            "gtm_assets_json": report_data.get("gtm_assets_json") or {},
+            "citations_json": report_data.get("citations_json") or [],
+            "estimated_cost_usd": float(report_data.get("estimated_cost_usd") or 0.0),
+        }
+        resp = self.client.table("opportunity_reports").insert(payload).execute()
+        return (resp.data or [payload])[0]
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def list_opportunity_reports(self, opportunity_id: str) -> list[dict[str, Any]]:
+        resp = (
+            self.client.table("opportunity_reports")
+            .select("*")
+            .eq("opportunity_id", opportunity_id)
+            .order("version", desc=True)
+            .execute()
+        )
+        return resp.data or []
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def get_latest_opportunity_report(
+        self, opportunity_id: str
+    ) -> dict[str, Any] | None:
+        resp = (
+            self.client.table("opportunity_reports")
+            .select("*")
+            .eq("opportunity_id", opportunity_id)
+            .order("version", desc=True)
+            .limit(1)
+            .execute()
+        )
+        rows = resp.data or []
+        return rows[0] if rows else None
 
     @retry(
         stop=stop_after_attempt(3),
@@ -1531,6 +1911,94 @@ class SupabaseRepository(BaseRepository):
             },
         ).execute()
         return resp.data or []
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def update_opportunity_deep_dive_status(
+        self, opportunity_id: str, status: str
+    ) -> dict[str, Any] | None:
+        resp = (
+            self.client.table("opportunities")
+            .update({"deep_dive_status": status})
+            .eq("id", opportunity_id)
+            .execute()
+        )
+        rows = resp.data or []
+        return _strip_embedding(rows[0]) if rows else None
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def create_opportunity_report(self, report_data: dict[str, Any]) -> dict[str, Any]:
+        opp_id = report_data["opportunity_id"]
+        existing = (
+            self.client.table("opportunity_reports")
+            .select("version")
+            .eq("opportunity_id", opp_id)
+            .order("version", desc=True)
+            .limit(1)
+            .execute()
+            .data
+            or []
+        )
+        next_ver = int(existing[0]["version"]) + 1 if existing else 1
+        payload = {
+            "opportunity_id": opp_id,
+            "version": next_ver,
+            "verdict": report_data["verdict"],
+            "executive_summary": report_data["executive_summary"],
+            "competitors_json": report_data.get("competitors_json") or [],
+            "positioning_md": report_data["positioning_md"],
+            "mvp_blueprint_md": report_data["mvp_blueprint_md"],
+            "gtm_assets_json": report_data.get("gtm_assets_json") or {},
+            "citations_json": report_data.get("citations_json") or [],
+            "estimated_cost_usd": float(report_data.get("estimated_cost_usd") or 0.0),
+        }
+        resp = self.client.table("opportunity_reports").insert(payload).execute()
+        return (resp.data or [payload])[0]
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def list_opportunity_reports(self, opportunity_id: str) -> list[dict[str, Any]]:
+        resp = (
+            self.client.table("opportunity_reports")
+            .select("*")
+            .eq("opportunity_id", opportunity_id)
+            .order("version", desc=True)
+            .execute()
+        )
+        return resp.data or []
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def get_latest_opportunity_report(
+        self, opportunity_id: str
+    ) -> dict[str, Any] | None:
+        resp = (
+            self.client.table("opportunity_reports")
+            .select("*")
+            .eq("opportunity_id", opportunity_id)
+            .order("version", desc=True)
+            .limit(1)
+            .execute()
+        )
+        rows = resp.data or []
+        return rows[0] if rows else None
 
     @retry(
         stop=stop_after_attempt(3),
@@ -1828,6 +2296,94 @@ class SupabaseRepository(BaseRepository):
         retry=retry_if_exception_type(Exception),
         reraise=True,
     )
+    def update_opportunity_deep_dive_status(
+        self, opportunity_id: str, status: str
+    ) -> dict[str, Any] | None:
+        resp = (
+            self.client.table("opportunities")
+            .update({"deep_dive_status": status})
+            .eq("id", opportunity_id)
+            .execute()
+        )
+        rows = resp.data or []
+        return _strip_embedding(rows[0]) if rows else None
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def create_opportunity_report(self, report_data: dict[str, Any]) -> dict[str, Any]:
+        opp_id = report_data["opportunity_id"]
+        existing = (
+            self.client.table("opportunity_reports")
+            .select("version")
+            .eq("opportunity_id", opp_id)
+            .order("version", desc=True)
+            .limit(1)
+            .execute()
+            .data
+            or []
+        )
+        next_ver = int(existing[0]["version"]) + 1 if existing else 1
+        payload = {
+            "opportunity_id": opp_id,
+            "version": next_ver,
+            "verdict": report_data["verdict"],
+            "executive_summary": report_data["executive_summary"],
+            "competitors_json": report_data.get("competitors_json") or [],
+            "positioning_md": report_data["positioning_md"],
+            "mvp_blueprint_md": report_data["mvp_blueprint_md"],
+            "gtm_assets_json": report_data.get("gtm_assets_json") or {},
+            "citations_json": report_data.get("citations_json") or [],
+            "estimated_cost_usd": float(report_data.get("estimated_cost_usd") or 0.0),
+        }
+        resp = self.client.table("opportunity_reports").insert(payload).execute()
+        return (resp.data or [payload])[0]
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def list_opportunity_reports(self, opportunity_id: str) -> list[dict[str, Any]]:
+        resp = (
+            self.client.table("opportunity_reports")
+            .select("*")
+            .eq("opportunity_id", opportunity_id)
+            .order("version", desc=True)
+            .execute()
+        )
+        return resp.data or []
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def get_latest_opportunity_report(
+        self, opportunity_id: str
+    ) -> dict[str, Any] | None:
+        resp = (
+            self.client.table("opportunity_reports")
+            .select("*")
+            .eq("opportunity_id", opportunity_id)
+            .order("version", desc=True)
+            .limit(1)
+            .execute()
+        )
+        rows = resp.data or []
+        return rows[0] if rows else None
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
     def get_dashboard_summary(self, days: int = 7) -> dict[str, Any]:
         opp_rows = (
             self.client.table("opportunities")
@@ -1873,6 +2429,94 @@ class SupabaseRepository(BaseRepository):
         retry=retry_if_exception_type(Exception),
         reraise=True,
     )
+    def update_opportunity_deep_dive_status(
+        self, opportunity_id: str, status: str
+    ) -> dict[str, Any] | None:
+        resp = (
+            self.client.table("opportunities")
+            .update({"deep_dive_status": status})
+            .eq("id", opportunity_id)
+            .execute()
+        )
+        rows = resp.data or []
+        return _strip_embedding(rows[0]) if rows else None
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def create_opportunity_report(self, report_data: dict[str, Any]) -> dict[str, Any]:
+        opp_id = report_data["opportunity_id"]
+        existing = (
+            self.client.table("opportunity_reports")
+            .select("version")
+            .eq("opportunity_id", opp_id)
+            .order("version", desc=True)
+            .limit(1)
+            .execute()
+            .data
+            or []
+        )
+        next_ver = int(existing[0]["version"]) + 1 if existing else 1
+        payload = {
+            "opportunity_id": opp_id,
+            "version": next_ver,
+            "verdict": report_data["verdict"],
+            "executive_summary": report_data["executive_summary"],
+            "competitors_json": report_data.get("competitors_json") or [],
+            "positioning_md": report_data["positioning_md"],
+            "mvp_blueprint_md": report_data["mvp_blueprint_md"],
+            "gtm_assets_json": report_data.get("gtm_assets_json") or {},
+            "citations_json": report_data.get("citations_json") or [],
+            "estimated_cost_usd": float(report_data.get("estimated_cost_usd") or 0.0),
+        }
+        resp = self.client.table("opportunity_reports").insert(payload).execute()
+        return (resp.data or [payload])[0]
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def list_opportunity_reports(self, opportunity_id: str) -> list[dict[str, Any]]:
+        resp = (
+            self.client.table("opportunity_reports")
+            .select("*")
+            .eq("opportunity_id", opportunity_id)
+            .order("version", desc=True)
+            .execute()
+        )
+        return resp.data or []
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def get_latest_opportunity_report(
+        self, opportunity_id: str
+    ) -> dict[str, Any] | None:
+        resp = (
+            self.client.table("opportunity_reports")
+            .select("*")
+            .eq("opportunity_id", opportunity_id)
+            .order("version", desc=True)
+            .limit(1)
+            .execute()
+        )
+        rows = resp.data or []
+        return rows[0] if rows else None
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
     def set_source_enabled(
         self, source_name: str, enabled: bool
     ) -> dict[str, Any] | None:
@@ -1906,6 +2550,94 @@ class SupabaseRepository(BaseRepository):
         retry=retry_if_exception_type(Exception),
         reraise=True,
     )
+    def update_opportunity_deep_dive_status(
+        self, opportunity_id: str, status: str
+    ) -> dict[str, Any] | None:
+        resp = (
+            self.client.table("opportunities")
+            .update({"deep_dive_status": status})
+            .eq("id", opportunity_id)
+            .execute()
+        )
+        rows = resp.data or []
+        return _strip_embedding(rows[0]) if rows else None
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def create_opportunity_report(self, report_data: dict[str, Any]) -> dict[str, Any]:
+        opp_id = report_data["opportunity_id"]
+        existing = (
+            self.client.table("opportunity_reports")
+            .select("version")
+            .eq("opportunity_id", opp_id)
+            .order("version", desc=True)
+            .limit(1)
+            .execute()
+            .data
+            or []
+        )
+        next_ver = int(existing[0]["version"]) + 1 if existing else 1
+        payload = {
+            "opportunity_id": opp_id,
+            "version": next_ver,
+            "verdict": report_data["verdict"],
+            "executive_summary": report_data["executive_summary"],
+            "competitors_json": report_data.get("competitors_json") or [],
+            "positioning_md": report_data["positioning_md"],
+            "mvp_blueprint_md": report_data["mvp_blueprint_md"],
+            "gtm_assets_json": report_data.get("gtm_assets_json") or {},
+            "citations_json": report_data.get("citations_json") or [],
+            "estimated_cost_usd": float(report_data.get("estimated_cost_usd") or 0.0),
+        }
+        resp = self.client.table("opportunity_reports").insert(payload).execute()
+        return (resp.data or [payload])[0]
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def list_opportunity_reports(self, opportunity_id: str) -> list[dict[str, Any]]:
+        resp = (
+            self.client.table("opportunity_reports")
+            .select("*")
+            .eq("opportunity_id", opportunity_id)
+            .order("version", desc=True)
+            .execute()
+        )
+        return resp.data or []
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def get_latest_opportunity_report(
+        self, opportunity_id: str
+    ) -> dict[str, Any] | None:
+        resp = (
+            self.client.table("opportunity_reports")
+            .select("*")
+            .eq("opportunity_id", opportunity_id)
+            .order("version", desc=True)
+            .limit(1)
+            .execute()
+        )
+        rows = resp.data or []
+        return rows[0] if rows else None
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
     def delete_blacklist_rule(self, keyword: str) -> bool:
         clean_kw = keyword.strip()
         resp = (
@@ -1932,6 +2664,94 @@ class SupabaseRepository(BaseRepository):
         )
         return resp.data or []
 
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def update_opportunity_deep_dive_status(
+        self, opportunity_id: str, status: str
+    ) -> dict[str, Any] | None:
+        resp = (
+            self.client.table("opportunities")
+            .update({"deep_dive_status": status})
+            .eq("id", opportunity_id)
+            .execute()
+        )
+        rows = resp.data or []
+        return _strip_embedding(rows[0]) if rows else None
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def create_opportunity_report(self, report_data: dict[str, Any]) -> dict[str, Any]:
+        opp_id = report_data["opportunity_id"]
+        existing = (
+            self.client.table("opportunity_reports")
+            .select("version")
+            .eq("opportunity_id", opp_id)
+            .order("version", desc=True)
+            .limit(1)
+            .execute()
+            .data
+            or []
+        )
+        next_ver = int(existing[0]["version"]) + 1 if existing else 1
+        payload = {
+            "opportunity_id": opp_id,
+            "version": next_ver,
+            "verdict": report_data["verdict"],
+            "executive_summary": report_data["executive_summary"],
+            "competitors_json": report_data.get("competitors_json") or [],
+            "positioning_md": report_data["positioning_md"],
+            "mvp_blueprint_md": report_data["mvp_blueprint_md"],
+            "gtm_assets_json": report_data.get("gtm_assets_json") or {},
+            "citations_json": report_data.get("citations_json") or [],
+            "estimated_cost_usd": float(report_data.get("estimated_cost_usd") or 0.0),
+        }
+        resp = self.client.table("opportunity_reports").insert(payload).execute()
+        return (resp.data or [payload])[0]
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def list_opportunity_reports(self, opportunity_id: str) -> list[dict[str, Any]]:
+        resp = (
+            self.client.table("opportunity_reports")
+            .select("*")
+            .eq("opportunity_id", opportunity_id)
+            .order("version", desc=True)
+            .execute()
+        )
+        return resp.data or []
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def get_latest_opportunity_report(
+        self, opportunity_id: str
+    ) -> dict[str, Any] | None:
+        resp = (
+            self.client.table("opportunity_reports")
+            .select("*")
+            .eq("opportunity_id", opportunity_id)
+            .order("version", desc=True)
+            .limit(1)
+            .execute()
+        )
+        rows = resp.data or []
+        return rows[0] if rows else None
+
 
 class InMemoryRepository(BaseRepository):
     """内存仓库：用于 --dry-run 本地调试与单元测试，无需外部数据库。"""
@@ -1941,6 +2761,7 @@ class InMemoryRepository(BaseRepository):
         self.raw_signals: dict[str, dict[str, Any]] = {}
         self.raw_signals_by_hash: dict[str, str] = {}
         self.opportunities: dict[str, dict[str, Any]] = {}
+        self.opportunity_reports: dict[str, list[dict[str, Any]]] = {}
         self.pipeline_runs: dict[str, dict[str, Any]] = {}
         self.blacklist: list[str] = list(
             initial_blacklist
@@ -2392,6 +3213,47 @@ class InMemoryRepository(BaseRepository):
         runs = [dict(r) for r in self.pipeline_runs.values()]
         runs.sort(key=lambda r: str(r.get("started_at") or ""), reverse=True)
         return runs[:limit]
+
+    def update_opportunity_deep_dive_status(
+        self, opportunity_id: str, status: str
+    ) -> dict[str, Any] | None:
+        opp = self.opportunities.get(opportunity_id)
+        if not opp:
+            return None
+        opp["deep_dive_status"] = status
+        return _strip_embedding(opp)
+
+    def create_opportunity_report(self, report_data: dict[str, Any]) -> dict[str, Any]:
+        opp_id = report_data["opportunity_id"]
+        existing = self.opportunity_reports.setdefault(opp_id, [])
+        next_ver = max((int(r.get("version") or 0) for r in existing), default=0) + 1
+        row = {
+            "id": str(uuid.uuid4()),
+            "opportunity_id": opp_id,
+            "version": next_ver,
+            "verdict": report_data["verdict"],
+            "executive_summary": report_data["executive_summary"],
+            "competitors_json": report_data.get("competitors_json") or [],
+            "positioning_md": report_data["positioning_md"],
+            "mvp_blueprint_md": report_data["mvp_blueprint_md"],
+            "gtm_assets_json": report_data.get("gtm_assets_json") or {},
+            "citations_json": report_data.get("citations_json") or [],
+            "estimated_cost_usd": float(report_data.get("estimated_cost_usd") or 0.0),
+            "created_at": _iso_now(),
+        }
+        existing.append(row)
+        return dict(row)
+
+    def list_opportunity_reports(self, opportunity_id: str) -> list[dict[str, Any]]:
+        reports = list(self.opportunity_reports.get(opportunity_id) or [])
+        reports.sort(key=lambda r: int(r.get("version") or 0), reverse=True)
+        return [dict(r) for r in reports]
+
+    def get_latest_opportunity_report(
+        self, opportunity_id: str
+    ) -> dict[str, Any] | None:
+        reports = self.list_opportunity_reports(opportunity_id)
+        return reports[0] if reports else None
 
 
 def create_repository(settings: Settings, dry_run: bool = False) -> BaseRepository:
