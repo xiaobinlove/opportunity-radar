@@ -143,6 +143,56 @@ def _strip_embedding(row: dict[str, Any] | None) -> dict[str, Any]:
     return {k: v for k, v in row.items() if k != "embedding"}
 
 
+def _parse_pgvector_text(val: Any) -> list[float] | None:
+    if val is None:
+        return None
+    if isinstance(val, (list, tuple)):
+        try:
+            return [float(x) for x in val]
+        except (TypeError, ValueError):
+            return None
+    if isinstance(val, str):
+        stripped = val.strip()
+        if stripped.startswith("[") and stripped.endswith("]"):
+            stripped = stripped[1:-1].strip()
+        if not stripped:
+            return None
+        try:
+            return [float(part.strip()) for part in stripped.split(",") if part.strip()]
+        except ValueError:
+            return None
+    return None
+
+
+PUBLIC_OPPORTUNITY_FIELDS = {
+    "id",
+    "title",
+    "category",
+    "total_score",
+    "scores",
+    "target_audience",
+    "pain_point_summary",
+    "monetization_model",
+    "mvp_action",
+    "acquisition_channel",
+    "risks_and_traps",
+    "tags",
+    "source_platforms",
+    "mention_count",
+    "first_seen_at",
+    "last_seen_at",
+    "workflow_stage",
+    "is_public",
+}
+
+
+def _to_public_opportunity(row: dict[str, Any] | None) -> dict[str, Any]:
+    """严格按白名单脱敏机会字段，剥离 user_notes / embedding / evidence_urls 等私有数据。"""
+    if not row:
+        return {}
+    return {k: v for k, v in row.items() if k in PUBLIC_OPPORTUNITY_FIELDS}
+
+
 ALLOWED_OPPORTUNITY_SORT_FIELDS = {
     "last_seen_at",
     "total_score",
@@ -450,6 +500,39 @@ class BaseRepository(ABC):
     def get_latest_opportunity_report(
         self, opportunity_id: str
     ) -> dict[str, Any] | None: ...
+
+    @abstractmethod
+    def list_recent_opportunities_with_embeddings(
+        self,
+        *,
+        days: int = 7,
+        limit: int = 80,
+        opportunity_ids: list[str] | None = None,
+    ) -> list[dict[str, Any]]: ...
+
+    @abstractmethod
+    def create_digest_edition(self, edition_data: dict[str, Any]) -> dict[str, Any]: ...
+
+    @abstractmethod
+    def list_digest_editions(
+        self, *, limit: int = 20, public_only: bool = False
+    ) -> list[dict[str, Any]]: ...
+
+    @abstractmethod
+    def get_digest_edition_by_id(self, edition_id: str) -> dict[str, Any] | None: ...
+
+    @abstractmethod
+    def update_digest_edition(
+        self, edition_id: str, patch: dict[str, Any]
+    ) -> dict[str, Any] | None: ...
+
+    @abstractmethod
+    def list_public_opportunities(
+        self,
+        *,
+        limit: int = 30,
+        opportunity_ids: list[str] | None = None,
+    ) -> list[dict[str, Any]]: ...
 
 
 class PostgresRepository(BaseRepository):
@@ -1352,6 +1435,202 @@ class PostgresRepository(BaseRepository):
         with self.pool.connection() as conn:
             row = conn.execute(sql, (opportunity_id,)).fetchone()
         return _normalize_pg_row(row) if row else None
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def list_recent_opportunities_with_embeddings(
+        self,
+        *,
+        days: int = 7,
+        limit: int = 80,
+        opportunity_ids: list[str] | None = None,
+    ) -> list[dict[str, Any]]:
+        if opportunity_ids:
+            sql = """
+                SELECT *, embedding::text AS embedding_text
+                FROM public.opportunities
+                WHERE id = ANY(%s::uuid[])
+                ORDER BY
+                    CASE WHEN user_feedback = 'starred' THEN 0 ELSE 1 END,
+                    total_score DESC,
+                    last_seen_at DESC
+                LIMIT %s
+            """
+            params: tuple[Any, ...] = (list(opportunity_ids), limit)
+        else:
+            sql = """
+                SELECT *, embedding::text AS embedding_text
+                FROM public.opportunities
+                WHERE last_seen_at >= now() - make_interval(days => %s)
+                  AND coalesce(user_feedback, 'unreviewed') <> 'dismissed'
+                ORDER BY
+                    CASE WHEN user_feedback = 'starred' THEN 0 ELSE 1 END,
+                    total_score DESC,
+                    last_seen_at DESC
+                LIMIT %s
+            """
+            params = (max(1, int(days)), limit)
+
+        with self.pool.connection() as conn:
+            rows = conn.execute(sql, params).fetchall()
+        results: list[dict[str, Any]] = []
+        for raw in rows:
+            norm = _normalize_pg_row(raw)
+            emb_text = norm.pop("embedding_text", None)
+            norm["embedding"] = _parse_pgvector_text(emb_text)
+            results.append(norm)
+        return results
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def create_digest_edition(self, edition_data: dict[str, Any]) -> dict[str, Any]:
+        from psycopg.types.json import Jsonb
+
+        sql = """
+            INSERT INTO public.digest_editions (
+                edition_key, title, subtitle, period_days,
+                opportunity_ids, clusters_json, drafts_json,
+                is_public, estimated_cost_usd
+            )
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+            RETURNING *
+        """
+        params = (
+            str(edition_data["edition_key"]),
+            str(edition_data["title"]),
+            str(edition_data.get("subtitle") or ""),
+            int(edition_data.get("period_days") or 7),
+            Jsonb(list(edition_data.get("opportunity_ids") or [])),
+            Jsonb(list(edition_data.get("clusters_json") or [])),
+            Jsonb(dict(edition_data.get("drafts_json") or {})),
+            bool(edition_data.get("is_public", False)),
+            float(edition_data.get("estimated_cost_usd") or 0.0),
+        )
+        with self.pool.connection() as conn:
+            row = conn.execute(sql, params).fetchone()
+        return _normalize_pg_row(row)
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def list_digest_editions(
+        self, *, limit: int = 20, public_only: bool = False
+    ) -> list[dict[str, Any]]:
+        where_clause = "WHERE is_public = true" if public_only else ""
+        sql = f"""
+            SELECT * FROM public.digest_editions
+            {where_clause}
+            ORDER BY created_at DESC
+            LIMIT %s
+        """
+        with self.pool.connection() as conn:
+            rows = conn.execute(sql, (max(1, int(limit)),)).fetchall()
+        return [_normalize_pg_row(r) for r in rows]
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def get_digest_edition_by_id(self, edition_id: str) -> dict[str, Any] | None:
+        sql = "SELECT * FROM public.digest_editions WHERE id = %s::uuid LIMIT 1"
+        with self.pool.connection() as conn:
+            row = conn.execute(sql, (edition_id,)).fetchone()
+        return _normalize_pg_row(row) if row else None
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def update_digest_edition(
+        self, edition_id: str, patch: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        from psycopg.types.json import Jsonb
+
+        allowed_fields = {
+            "title",
+            "subtitle",
+            "drafts_json",
+            "clusters_json",
+            "is_public",
+            "published_telegram_at",
+            "telegram_message_id",
+        }
+        updates: list[str] = []
+        values: list[Any] = []
+        for key, val in patch.items():
+            if key not in allowed_fields:
+                continue
+            if key in {"drafts_json", "clusters_json"}:
+                updates.append(f"{key} = %s")
+                values.append(Jsonb(val))
+            elif key == "is_public":
+                updates.append("is_public = %s")
+                values.append(bool(val))
+            else:
+                updates.append(f"{key} = %s")
+                values.append(val)
+
+        if not updates:
+            return self.get_digest_edition_by_id(edition_id)
+
+        updates.append("updated_at = now()")
+        values.append(edition_id)
+        sql = f"""
+            UPDATE public.digest_editions
+            SET {', '.join(updates)}
+            WHERE id = %s::uuid
+            RETURNING *
+        """
+        with self.pool.connection() as conn:
+            row = conn.execute(sql, tuple(values)).fetchone()
+        return _normalize_pg_row(row) if row else None
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def list_public_opportunities(
+        self,
+        *,
+        limit: int = 30,
+        opportunity_ids: list[str] | None = None,
+    ) -> list[dict[str, Any]]:
+        if opportunity_ids:
+            sql = """
+                SELECT * FROM public.opportunities
+                WHERE is_public = true AND id = ANY(%s::uuid[])
+                ORDER BY total_score DESC, last_seen_at DESC
+                LIMIT %s
+            """
+            params: tuple[Any, ...] = (list(opportunity_ids), max(1, int(limit)))
+        else:
+            sql = """
+                SELECT * FROM public.opportunities
+                WHERE is_public = true
+                ORDER BY total_score DESC, last_seen_at DESC
+                LIMIT %s
+            """
+            params = (max(1, int(limit)),)
+        with self.pool.connection() as conn:
+            rows = conn.execute(sql, params).fetchall()
+        return [_to_public_opportunity(_normalize_pg_row(r)) for r in rows]
 
 
 class SupabaseRepository(BaseRepository):
@@ -2752,6 +3031,150 @@ class SupabaseRepository(BaseRepository):
         rows = resp.data or []
         return rows[0] if rows else None
 
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def list_recent_opportunities_with_embeddings(
+        self,
+        *,
+        days: int = 7,
+        limit: int = 80,
+        opportunity_ids: list[str] | None = None,
+    ) -> list[dict[str, Any]]:
+        query = self.client.table("opportunities").select("*")
+        if opportunity_ids:
+            query = query.in_("id", list(opportunity_ids))
+        else:
+            since_iso = (datetime.now(timezone.utc) - timedelta(days=max(1, int(days)))).isoformat()
+            query = query.gte("last_seen_at", since_iso)
+        resp = query.order("total_score", desc=True).limit(limit).execute()
+        rows = resp.data or []
+        results: list[dict[str, Any]] = []
+        for row in rows:
+            if not opportunity_ids and row.get("user_feedback") == "dismissed":
+                continue
+            item = dict(row)
+            item["embedding"] = _parse_pgvector_text(item.get("embedding"))
+            results.append(item)
+        results.sort(
+            key=lambda r: (
+                1 if r.get("user_feedback") == "starred" else 0,
+                int(r.get("total_score") or 0),
+                str(r.get("last_seen_at") or ""),
+            ),
+            reverse=True,
+        )
+        return results[:limit]
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def create_digest_edition(self, edition_data: dict[str, Any]) -> dict[str, Any]:
+        payload = {
+            "edition_key": str(edition_data["edition_key"]),
+            "title": str(edition_data["title"]),
+            "subtitle": str(edition_data.get("subtitle") or ""),
+            "period_days": int(edition_data.get("period_days") or 7),
+            "opportunity_ids": list(edition_data.get("opportunity_ids") or []),
+            "clusters_json": list(edition_data.get("clusters_json") or []),
+            "drafts_json": dict(edition_data.get("drafts_json") or {}),
+            "is_public": bool(edition_data.get("is_public", False)),
+            "estimated_cost_usd": float(edition_data.get("estimated_cost_usd") or 0.0),
+        }
+        resp = self.client.table("digest_editions").insert(payload).execute()
+        return (resp.data or [payload])[0]
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def list_digest_editions(
+        self, *, limit: int = 20, public_only: bool = False
+    ) -> list[dict[str, Any]]:
+        query = self.client.table("digest_editions").select("*")
+        if public_only:
+            query = query.eq("is_public", True)
+        resp = query.order("created_at", desc=True).limit(max(1, int(limit))).execute()
+        return resp.data or []
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def get_digest_edition_by_id(self, edition_id: str) -> dict[str, Any] | None:
+        resp = (
+            self.client.table("digest_editions")
+            .select("*")
+            .eq("id", edition_id)
+            .limit(1)
+            .execute()
+        )
+        rows = resp.data or []
+        return rows[0] if rows else None
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def update_digest_edition(
+        self, edition_id: str, patch: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        allowed_fields = {
+            "title",
+            "subtitle",
+            "drafts_json",
+            "clusters_json",
+            "is_public",
+            "published_telegram_at",
+            "telegram_message_id",
+        }
+        payload = {k: v for k, v in patch.items() if k in allowed_fields}
+        if not payload:
+            return self.get_digest_edition_by_id(edition_id)
+        payload["updated_at"] = _iso_now()
+        resp = (
+            self.client.table("digest_editions")
+            .update(payload)
+            .eq("id", edition_id)
+            .execute()
+        )
+        rows = resp.data or []
+        return rows[0] if rows else None
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def list_public_opportunities(
+        self,
+        *,
+        limit: int = 30,
+        opportunity_ids: list[str] | None = None,
+    ) -> list[dict[str, Any]]:
+        query = self.client.table("opportunities").select("*").eq("is_public", True)
+        if opportunity_ids:
+            query = query.in_("id", list(opportunity_ids))
+        resp = (
+            query.order("total_score", desc=True)
+            .limit(max(1, int(limit)))
+            .execute()
+        )
+        return [_to_public_opportunity(r) for r in (resp.data or [])]
+
 
 class InMemoryRepository(BaseRepository):
     """内存仓库：用于 --dry-run 本地调试与单元测试，无需外部数据库。"""
@@ -2762,6 +3185,7 @@ class InMemoryRepository(BaseRepository):
         self.raw_signals_by_hash: dict[str, str] = {}
         self.opportunities: dict[str, dict[str, Any]] = {}
         self.opportunity_reports: dict[str, list[dict[str, Any]]] = {}
+        self.digest_editions: dict[str, dict[str, Any]] = {}
         self.pipeline_runs: dict[str, dict[str, Any]] = {}
         self.blacklist: list[str] = list(
             initial_blacklist
@@ -3254,6 +3678,119 @@ class InMemoryRepository(BaseRepository):
     ) -> dict[str, Any] | None:
         reports = self.list_opportunity_reports(opportunity_id)
         return reports[0] if reports else None
+
+    def list_recent_opportunities_with_embeddings(
+        self,
+        *,
+        days: int = 7,
+        limit: int = 80,
+        opportunity_ids: list[str] | None = None,
+    ) -> list[dict[str, Any]]:
+        if opportunity_ids:
+            id_set = set(opportunity_ids)
+            candidates = [
+                dict(o) for oid, o in self.opportunities.items() if oid in id_set
+            ]
+        else:
+            cutoff = datetime.now(timezone.utc) - timedelta(days=max(1, int(days)))
+            candidates = []
+            for o in self.opportunities.values():
+                if o.get("user_feedback") == "dismissed":
+                    continue
+                dt = _parse_datetime(o.get("last_seen_at") or o.get("first_seen_at"))
+                if dt is None or dt >= cutoff:
+                    candidates.append(dict(o))
+        candidates.sort(
+            key=lambda r: (
+                1 if r.get("user_feedback") == "starred" else 0,
+                int(r.get("total_score") or 0),
+                str(r.get("last_seen_at") or ""),
+            ),
+            reverse=True,
+        )
+        return candidates[:limit]
+
+    def create_digest_edition(self, edition_data: dict[str, Any]) -> dict[str, Any]:
+        now = _iso_now()
+        edition_id = str(uuid.uuid4())
+        row = {
+            "id": edition_id,
+            "edition_key": str(edition_data["edition_key"]),
+            "title": str(edition_data["title"]),
+            "subtitle": str(edition_data.get("subtitle") or ""),
+            "period_days": int(edition_data.get("period_days") or 7),
+            "opportunity_ids": list(edition_data.get("opportunity_ids") or []),
+            "clusters_json": list(edition_data.get("clusters_json") or []),
+            "drafts_json": dict(edition_data.get("drafts_json") or {}),
+            "is_public": bool(edition_data.get("is_public", False)),
+            "published_telegram_at": None,
+            "telegram_message_id": None,
+            "estimated_cost_usd": float(edition_data.get("estimated_cost_usd") or 0.0),
+            "created_at": now,
+            "updated_at": now,
+        }
+        self.digest_editions[edition_id] = row
+        return dict(row)
+
+    def list_digest_editions(
+        self, *, limit: int = 20, public_only: bool = False
+    ) -> list[dict[str, Any]]:
+        rows = [
+            dict(ed)
+            for ed in self.digest_editions.values()
+            if not public_only or bool(ed.get("is_public"))
+        ]
+        rows.sort(key=lambda r: str(r.get("created_at") or ""), reverse=True)
+        return rows[: max(1, int(limit))]
+
+    def get_digest_edition_by_id(self, edition_id: str) -> dict[str, Any] | None:
+        ed = self.digest_editions.get(edition_id)
+        return dict(ed) if ed else None
+
+    def update_digest_edition(
+        self, edition_id: str, patch: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        ed = self.digest_editions.get(edition_id)
+        if not ed:
+            return None
+        allowed_fields = {
+            "title",
+            "subtitle",
+            "drafts_json",
+            "clusters_json",
+            "is_public",
+            "published_telegram_at",
+            "telegram_message_id",
+        }
+        changed = False
+        for key, val in patch.items():
+            if key in allowed_fields:
+                ed[key] = bool(val) if key == "is_public" else val
+                changed = True
+        if changed:
+            ed["updated_at"] = _iso_now()
+        return dict(ed)
+
+    def list_public_opportunities(
+        self,
+        *,
+        limit: int = 30,
+        opportunity_ids: list[str] | None = None,
+    ) -> list[dict[str, Any]]:
+        id_set = set(opportunity_ids) if opportunity_ids else None
+        rows = [
+            o
+            for oid, o in self.opportunities.items()
+            if bool(o.get("is_public")) and (id_set is None or oid in id_set)
+        ]
+        rows.sort(
+            key=lambda r: (
+                int(r.get("total_score") or 0),
+                str(r.get("last_seen_at") or ""),
+            ),
+            reverse=True,
+        )
+        return [_to_public_opportunity(r) for r in rows[: max(1, int(limit))]]
 
 
 def create_repository(settings: Settings, dry_run: bool = False) -> BaseRepository:

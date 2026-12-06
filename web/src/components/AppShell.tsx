@@ -8,6 +8,8 @@ import {
   Compass,
   Database,
   ExternalLink,
+  Globe,
+  Newspaper,
   Radar,
   SlidersHorizontal,
 } from "lucide-react";
@@ -37,11 +39,14 @@ export function useToast() {
 const NAV_ITEMS = [
   { href: "/", label: "雷达总览", icon: Activity },
   { href: "/opportunities", label: "机会探索器", icon: Compass },
+  { href: "/studio", label: "情报出版工坊", icon: Newspaper },
   { href: "/sources", label: "源健康与调优", icon: SlidersHorizontal },
+  { href: "/digest", label: "公开展示墙", icon: Globe },
 ];
 
 export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
+  const isPublicShowcase = pathname.startsWith("/digest");
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [healthError, setHealthError] = useState(false);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
@@ -55,6 +60,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   }, []);
 
   useEffect(() => {
+    if (isPublicShowcase) return;
     let active = true;
     fetchHealth()
       .then((res) => {
@@ -69,7 +75,17 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     return () => {
       active = false;
     };
-  }, []);
+  }, [isPublicShowcase]);
+
+  if (isPublicShowcase) {
+    return (
+      <ToastContext.Provider value={{ pushToast }}>
+        <div className="min-h-screen bg-[#070B12] text-slate-100">
+          {children}
+        </div>
+      </ToastContext.Provider>
+    );
+  }
 
   return (
     <ToastContext.Provider value={{ pushToast }}>

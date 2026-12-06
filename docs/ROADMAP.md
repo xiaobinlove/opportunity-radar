@@ -222,21 +222,19 @@ flowchart LR
 
 ---
 
-### 阶段四：v1.0「半产品化情报出版 & 私域变现版」（Week 7–8，约 10–14 天）
+### 阶段四：v1.0「半产品化情报出版 & 私域变现版」（已完成 · Week 7–8）
 
 > **核心目标**：在自用体系跑顺的基础上，把沉淀出的高质量洞察转化为“可对外交付的情报产品 / 内容 IP 资产”。
 
-#### 核心交付模块
-1. **周度趋势聚类与运营周报**：
-   - 每周日自动对本周高分机会做向量聚类，生成《本周微工具/插件机会周报》：包含本周 Top 3 升温赛道、跨平台共振榜单、3 条精选深度点评、各数据源 ROI 复盘。
-2. **多渠道内容出版工作台（Content Studio）**：
-   - 从 `⭐ 收藏` 池和已生成研报中勾选 3–5 条机会，一键生成并微调不同渠道格式：
-     - **Telegram 付费/私域频道版**：支持直接一键发布至指定 Channel ID；
-     - **小红书 / 公众号图文草稿**：自动转译为故事化痛点 + 数据佐证 + 结论卡片结构，输出标题备选与 Markdown；
-     - **知识星球 / Newsletter 版**：专业研报长文格式，一键复制。
-3. **对外只读情报展示墙（Public Digest Showcase）**：
-   - 在 Next.js 中新增 `/digest` 公开路由，仅展示你在后台主动勾选 `is_public = true` 的精选周报或案例摘要（严格隐藏原始抓取策略与私有笔记），可作为个人 IP 作品集或付费社群的转化预览页。
-4. **国内对照源补全**：按需开启小红书垂直求助源，服务“海外验证搬回国”及中文内容 IP 选题。
+#### 核心交付模块（已实现）
+1. **周度趋势聚类与出版引擎（`backend/agents/publisher.py`、`004_v10_digest_editions.sql`）**：
+   - 自动检索近 N 天或手选高潜商机，基于 `pgvector` Embedding 执行余弦聚类，提炼 Top 3 商业趋势并持久化到 `digest_editions`（默认 `is_public = false`，绝不自动群发）。
+2. **多渠道内容出版工作台（Content Studio · `/studio`）**：
+   - 支持手动挑选或一键选中星标商机，生成并编辑 4 个渠道草稿：
+     - **Telegram 公开/付费频道（HTML）**：独立使用 `TELEGRAM_CHANNEL_ID`（与内部 `TELEGRAM_CHAT_ID` 隔离），需人工弹窗确认后发布；
+     - **小红书图文 / 公众号深文 / 知识星球 Newsletter**：支持在线修订、保存、一键复制与开启公开开关。
+3. **对外只读情报展示墙（Public Digest Showcase · `/digest`）**：
+   - 独立公开路由（免鉴权接口 `GET /api/public/digest`），采用字段白名单脱敏展示 `is_public = true` 的精选周报与高潜商机卡片，严格隐藏 `user_notes`、`embedding`、`evidence_urls` 与 `telegram_message_id`。
 
 ---
 
@@ -249,7 +247,7 @@ flowchart LR
 | `pipeline_runs`（新增） | v0.2 | `id`, `started_at`, `finished_at`, `status`, `source_stats_json`（分源抓取/新增/通过率）, `funnel_stats_json`, `estimated_cost_usd`, `error_summary` |
 | `opportunities`（增量字段） | v0.2 / v0.3 | 新增 `workflow_stage`（`inbox/researching/validating/launched/archived`）、`deep_dive_status`（`none/queued/running/done/failed`）、`is_public`（默认 `false`）、`telegram_message_id`（用于更新按钮状态） |
 | `opportunity_reports`（新增） | v0.4 | `id`, `opportunity_id`, `version`, `competitors_json`, `positioning_md`, `mvp_blueprint_md`, `gtm_assets_json`, `citations_json`, `estimated_cost_usd`, `created_at` |
-| `digest_editions`（新增） | v1.0 | `id`, `edition_type`（`daily/weekly`）, `title`, `selected_opportunity_ids`, `channel_drafts_json`（TG/小红书/公众号多版草稿）, `published_channels`, `is_public`, `published_at` |
+| `digest_editions`（新增） | v1.0 | `id`, `edition_key`, `title`, `subtitle`, `period_days`, `opportunity_ids`, `clusters_json`, `drafts_json`, `is_public`, `published_telegram_at`, `telegram_message_id`, `estimated_cost_usd`, `created_at`, `updated_at` |
 
 ---
 

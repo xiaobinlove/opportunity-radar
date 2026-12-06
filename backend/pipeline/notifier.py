@@ -432,3 +432,39 @@ class Notifier:
             "disable_web_page_preview": True,
         }
         await self._post_json(tg_url, payload)
+
+    async def send_telegram_channel_post(self, html_text: str) -> dict[str, Any]:
+        """推送精选周报/情报帖到对外/付费会员 Telegram 频道（使用 TELEGRAM_CHANNEL_ID）。"""
+        if not self.settings.has_telegram_channel:
+            raise ValueError("未配置 TELEGRAM_BOT_TOKEN 或 TELEGRAM_CHANNEL_ID")
+
+        text = str(html_text or "").strip()
+        if not text:
+            raise ValueError("待发送的频道内容不能为空")
+
+        if len(text) > 4000:
+            truncated = text[:3950]
+            # 避免在标签中间或换行中间截断
+            last_nl = truncated.rfind("\n")
+            if last_nl > 2800:
+                truncated = truncated[:last_nl]
+            last_lt = truncated.rfind("<")
+            last_gt = truncated.rfind(">")
+            if last_lt > last_gt:
+                truncated = truncated[:last_lt]
+            text = truncated.rstrip() + "\n\n...（完整版请查看公开情报墙）"
+
+        tg_url = f"https://api.telegram.org/bot{self.settings.telegram_bot_token}/sendMessage"
+        payload = {
+            "chat_id": self.settings.telegram_channel_id,
+            "text": text,
+            "parse_mode": "HTML",
+            "disable_web_page_preview": True,
+        }
+        resp_data = await self._post_json(tg_url, payload)
+        msg_id = (resp_data.get("result") or {}).get("message_id")
+        return {
+            "ok": True,
+            "message_id": str(msg_id) if msg_id is not None else None,
+            "channel_id": self.settings.telegram_channel_id,
+        }

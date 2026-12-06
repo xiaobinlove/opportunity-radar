@@ -1,12 +1,15 @@
 import type {
   BlacklistRule,
   DashboardSummary,
+  DigestDrafts,
+  DigestEdition,
   HealthResponse,
   NegativeSample,
   Opportunity,
   OpportunityDetail,
   OpportunityReport,
   PipelineRun,
+  PublicDigestResponse,
   SchedulerStatus,
   SourceHealth,
   UserFeedback,
@@ -211,6 +214,65 @@ export function fetchNegativeSamples() {
   return requestJson<{ items: NegativeSample[]; total: number }>(
     "/api/negative-samples"
   );
+}
+
+export function fetchDigests(limit = 20) {
+  return requestJson<{
+    items: DigestEdition[];
+    total: number;
+    has_telegram_channel: boolean;
+  }>(`/api/digests?limit=${limit}`);
+}
+
+export function generateDigest(payload: {
+  days?: number;
+  opportunity_ids?: string[];
+  edition_key?: string;
+  topic?: string;
+  max_opportunities?: number;
+}) {
+  return requestJson<DigestEdition>("/api/digests/generate", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function patchDigest(
+  editionId: string,
+  payload: {
+    title?: string;
+    subtitle?: string;
+    drafts_json?: Partial<DigestDrafts>;
+    is_public?: boolean;
+  }
+) {
+  return requestJson<DigestEdition>(
+    `/api/digests/${encodeURIComponent(editionId)}`,
+    {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }
+  );
+}
+
+export function publishDigestTelegram(
+  editionId: string,
+  customHtml?: string
+) {
+  return requestJson<{
+    edition: DigestEdition;
+    delivery: { ok: boolean; message_id: string | null; channel_id: string };
+  }>(`/api/digests/${encodeURIComponent(editionId)}/publish/telegram`, {
+    method: "POST",
+    body: JSON.stringify(
+      customHtml !== undefined ? { custom_html: customHtml } : {}
+    ),
+  });
+}
+
+export function fetchPublicDigest(editionId?: string) {
+  const qs = editionId ? `?edition_id=${encodeURIComponent(editionId)}` : "";
+  return requestJson<PublicDigestResponse>(`/api/public/digest${qs}`);
 }
 
 export function formatRelativeTime(iso: string | null | undefined): string {

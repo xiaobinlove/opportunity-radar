@@ -18,14 +18,14 @@
 ```text
 opportunity-radar/
 ├── backend/                     # Python 后端、采集管道与测试（完全自包含）
-│   ├── agents/                  # Deep Dive 联网竞品检索与 4 步深挖 Agent (v0.4)
-│   ├── api/                     # FastAPI REST 服务、鉴权与 APScheduler 调度器 (v0.3)
+│   ├── agents/                  # Deep Dive 联网深挖 (v0.4) & 周度聚类多渠道出版引擎 (v1.0)
+│   ├── api/                     # FastAPI REST 服务、鉴权与 APScheduler 调度器 (v0.3–v1.0)
 │   ├── bot/
 │   │   └── telegram_bot.py      # Telegram Long-Polling 交互 Bot（按钮回调与动态黑名单）
 │   ├── collectors/              # 分级采集层（Tier A Reddit/GitHub · Tier B Firecrawl · Tier C Apify）
-│   ├── config/                  # settings.py（兼容根目录 .env）& sources.yaml
+│   ├── config/                  # settings.py（含 TELEGRAM_CHANNEL_ID）& sources.yaml
 │   ├── db/
-│   │   ├── migrations/          # 有序幂等 SQL 迁移（001_init.sql, 002_v02_runs_and_workflow.sql）
+│   │   ├── migrations/          # 有序幂等 SQL 迁移（001–004：runs / reports / digest_editions）
 │   │   ├── schema.sql           # PostgreSQL + pgvector 初始建表脚本
 │   │   └── repository.py        # PostgresRepository / SupabaseRepository / InMemoryRepository
 │   ├── pipeline/
@@ -33,16 +33,15 @@ opportunity-radar/
 │   │   ├── triage.py            # 阶段 1：SaaS/插件聚焦初筛
 │   │   ├── dedup.py             # 跨日 + 同批次向量语义去重
 │   │   ├── scorer.py            # 阶段 2：5 维产品化打分 + 历史高分负样本反例注入
-│   │   └── notifier.py          # Telegram / 飞书卡片渲染与每日 Top N 推送
-│   ├── tests/
-│   │   └── test_pipeline.py     # 离线单测与全漏斗集成测试
+│   │   └── notifier.py          # Telegram 私域卡片 / 频道出版推文 & 飞书告警渲染
+│   ├── tests/                   # 离线单测、API、Bot、Deep Dive 与 Content Publisher 集成测试
 │   ├── Dockerfile
 │   ├── main.py                  # CLI 管道编排入口
 │   ├── pyproject.toml
 │   └── requirements.txt
-├── web/                         # Next.js 15 + Tailwind 机会工作台 (v0.3)
+├── web/                         # Next.js 15 + Tailwind 机会工作台 (v0.3–v1.0)
 │   ├── src/
-│   │   ├── app/                 # 雷达总览 / 机会探索器 / 详情页 / 源健康台 / 服务端 API 代理
+│   │   ├── app/                 # 总览 / 探索器 / 详情页 / 出版工坊 (/studio) / 公开展示墙 (/digest) / 源健康台
 │   │   ├── components/          # AppShell / 五维 SVG 雷达图 / 评分与状态徽章
 │   │   └── lib/                 # TypeScript 类型与 API 客户端
 │   ├── Dockerfile
@@ -131,8 +130,8 @@ docker compose --profile app --profile prod up -d --build
   - **Milestone 2**：Next.js 15 机会工作台（雷达总览、多维过滤与语义检索探索器、五维 SVG 雷达图详情页、源健康与黑名单/负样本调优台）+ Caddy 反向代理与全栈 Docker Compose 编排。
 - **v0.4（已完成）**：
   - **Deep Dive 联网深挖 Agent（`backend/agents/`）**：强制联网竞品扫描（Firecrawl Search + DDG/Jina 降级）→ 差异化定位与 7 天 MVP 蓝图 → 中英双语冷启动文案与 SEO 词包 → 研报版本化落库（`opportunity_reports`）+ Telegram 摘要直达推送 + Web 详情页一键复制执行包。
-- **v1.0（Week 7–8 · 下一步）**：周度趋势聚类周报 + 多渠道情报出版器（Telegram 私域 / 小红书 / 公众号 / 知识星球）+ 对外展示墙。
-- **v0.4（Week 5–6）**：Deep Dive 一键深挖 Agent（联网竞品矩阵 + 7 天 MVP 蓝图 + 冷启动资产包）。
-- **v1.0（Week 7–8）**：周度趋势聚类周报 + 多渠道情报出版器（Telegram 私域 / 小红书 / 公众号 / 知识星球）+ 对外展示墙。
+- **v1.0（已完成）**：
+  - **周度向量聚类 & 多渠道情报出版工坊（`/studio`、`backend/agents/publisher.py`）**：基于 `embedding` 余弦相似度的 Top 3 趋势聚类、`004_v10_digest_editions.sql` 期刊落库，以及 Telegram 频道（`TELEGRAM_CHANNEL_ID` 严格与私域 `TELEGRAM_CHAT_ID` 隔离，需人工确认发布）/ 小红书 / 公众号 / 知识星球 4 渠道草稿编辑与复制；
+  - **公开商业情报展示墙（`/digest`、`GET /api/public/digest`）**：免鉴权只读页面，`is_public` 默认 `false` 且接口采用严格白名单脱敏（剥离 `user_notes` / `embedding` / `evidence_urls` / `telegram_message_id`）。
 
 详细设计与排期请查阅 [产品版本设计与项目规划（ROADMAP.md）](docs/ROADMAP.md)。

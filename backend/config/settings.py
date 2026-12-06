@@ -69,6 +69,7 @@ class Settings(BaseSettings):
     feishu_webhook_url: str = ""
     telegram_bot_token: str = ""
     telegram_chat_id: str = ""
+    telegram_channel_id: str = ""
 
     # Pipeline Guardrails
     max_deep_score_per_run: int = 50
@@ -111,6 +112,10 @@ class Settings(BaseSettings):
     @property
     def has_telegram(self) -> bool:
         return bool(self.telegram_bot_token and self.telegram_chat_id)
+
+    @property
+    def has_telegram_channel(self) -> bool:
+        return bool(self.telegram_bot_token and self.telegram_channel_id)
 
     @property
     def cors_origin_list(self) -> list[str]:

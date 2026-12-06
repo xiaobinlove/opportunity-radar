@@ -210,3 +210,80 @@ export interface NegativeSample {
   pain_point_summary: string;
   user_notes: string | null;
 }
+
+export interface DigestCluster {
+  cluster_index: number;
+  theme: string;
+  category: string;
+  avg_score: number;
+  opportunity_ids: string[];
+  opportunity_titles: string[];
+  summary: string;
+}
+
+export interface DigestDrafts {
+  telegram_html: string;
+  xiaohongshu_md: string;
+  wechat_md: string;
+  newsletter_md: string;
+}
+
+export interface DigestEdition {
+  id: string;
+  edition_key: string;
+  title: string;
+  subtitle: string;
+  period_days: number;
+  opportunity_ids: string[];
+  clusters_json: DigestCluster[];
+  drafts_json: DigestDrafts;
+  is_public: boolean;
+  published_telegram_at: string | null;
+  telegram_message_id: string | null;
+  estimated_cost_usd: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PublicOpportunity {
+  id: string;
+  title: string;
+  category: string;
+  total_score: number;
+  scores?: Record<string, number>;
+  target_audience: string;
+  pain_point_summary: string;
+  monetization_model: string;
+  mvp_action: string;
+  acquisition_channel?: string;
+  risks_and_traps?: string;
+  tags: string[];
+  source_platforms: string[];
+  mention_count: number;
+  first_seen_at: string;
+  last_seen_at: string;
+  workflow_stage: string;
+  is_public: boolean;
+}
+
+export interface PublicDigestEdition {
+  id: string;
+  edition_key: string;
+  title: string;
+  subtitle: string;
+  period_days: number;
+  clusters_json: DigestCluster[];
+  drafts_json: {
+    newsletter_md: string;
+  };
+  is_public: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PublicDigestResponse {
+  active_edition: PublicDigestEdition | null;
+  editions: PublicDigestEdition[];
+  opportunities: PublicOpportunity[];
+  total_opportunities: number;
+}

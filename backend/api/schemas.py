@@ -29,3 +29,23 @@ class ManualRunRequest(BaseModel):
     no_push: bool = False
     dry_run: bool = False
     max_pending: int = Field(default=200, ge=1, le=1000)
+
+
+class DigestGenerateRequest(BaseModel):
+    days: int = Field(default=7, ge=1, le=90)
+    opportunity_ids: list[str] | None = None
+    edition_key: str | None = Field(default=None, max_length=64)
+    topic: str | None = Field(default=None, max_length=120)
+    max_opportunities: int = Field(default=12, ge=1, le=30)
+
+
+class DigestPatchRequest(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=200)
+    subtitle: str | None = Field(default=None, max_length=500)
+    drafts_json: dict[str, str] | None = None
+    clusters_json: list[dict] | None = None
+    is_public: bool | None = None
+
+
+class DigestTelegramPublishRequest(BaseModel):
+    custom_html: str | None = Field(default=None, max_length=6000)

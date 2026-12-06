@@ -10,10 +10,14 @@ from fastapi import Depends, FastAPI, HTTPException, Query, status
 from fastapi.middleware.cors import CORSMiddleware
 
 from agents.deep_dive import DeepDiveAgent
+from agents.publisher import ContentPublisher
 from api.deps import get_app_settings, get_repository, get_scheduler, verify_api_token
 from api.scheduler import PipelineRunner, RadarScheduler
 from api.schemas import (
     BlacklistCreateRequest,
+    DigestGenerateRequest,
+    DigestPatchRequest,
+    DigestTelegramPublishRequest,
     ManualRunRequest,
     OpportunityPatchRequest,
     SourceToggleRequest,
@@ -88,6 +92,7 @@ def create_app(
     enable_scheduler: bool | None = None,
     pipeline_runner: PipelineRunner | None = None,
     deep_dive_runner: Callable[[str], Awaitable[dict[str, Any]]] | None = None,
+    publisher_factory: Callable[[Settings, BaseRepository], Any] | None = None,
 ) -> FastAPI:
     resolved_settings = settings or get_settings()
     should_start_scheduler = (
@@ -452,6 +457,168 @@ def create_app(
             limit=cfg.negative_sample_limit,
         )
         return {"items": items, "total": len(items)}
+
+    def _build_publisher(cfg: Settings, repo: BaseRepository) -> Any:
+        if publisher_factory is not None:
+            return publisher_factory(cfg, repo)
+        return ContentPublisher(cfg, repo)
+
+    def _sanitize_public_edition(edition: dict[str, Any]) -> dict[str, Any]:
+        drafts = edition.get("drafts_json") or {}
+        return {
+            "id": edition.get("id"),
+            "edition_key": edition.get("edition_key"),
+            "title": edition.get("title"),
+            "subtitle": edition.get("subtitle", ""),
+            "period_days": edition.get("period_days", 7),
+            "clusters_json": list(edition.get("clusters_json") or []),
+            "drafts_json": {
+                "newsletter_md": str(drafts.get("newsletter_md") or ""),
+            },
+            "is_public": bool(edition.get("is_public")),
+            "created_at": edition.get("created_at"),
+            "updated_at": edition.get("updated_at"),
+        }
+
+    @application.get("/api/digests", dependencies=[Depends(verify_api_token)])
+    def list_digests(
+        limit: int = Query(default=20, ge=1, le=50),
+        repo: BaseRepository = Depends(get_repository),
+        cfg: Settings = Depends(get_app_settings),
+    ) -> dict[str, Any]:
+        items = repo.list_digest_editions(limit=limit, public_only=False)
+        return {
+            "items": items,
+            "total": len(items),
+            "has_telegram_channel": cfg.has_telegram_channel,
+        }
+
+    @application.get("/api/digests/{edition_id}", dependencies=[Depends(verify_api_token)])
+    def get_digest_detail(
+        edition_id: str,
+        repo: BaseRepository = Depends(get_repository),
+    ) -> dict[str, Any]:
+        edition = repo.get_digest_edition_by_id(edition_id)
+        if not edition:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Digest edition not found",
+            )
+        return edition
+
+    @application.post(
+        "/api/digests/generate",
+        status_code=status.HTTP_201_CREATED,
+        dependencies=[Depends(verify_api_token)],
+    )
+    async def generate_digest_edition(
+        payload: DigestGenerateRequest,
+        repo: BaseRepository = Depends(get_repository),
+        cfg: Settings = Depends(get_app_settings),
+    ) -> dict[str, Any]:
+        publisher = _build_publisher(cfg, repo)
+        try:
+            edition = await publisher.generate_digest(
+                days=payload.days,
+                opportunity_ids=payload.opportunity_ids,
+                edition_key=payload.edition_key,
+                topic=payload.topic,
+                max_opportunities=payload.max_opportunities,
+            )
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=str(exc),
+            ) from exc
+        return edition
+
+    @application.patch("/api/digests/{edition_id}", dependencies=[Depends(verify_api_token)])
+    def patch_digest_edition(
+        edition_id: str,
+        payload: DigestPatchRequest,
+        repo: BaseRepository = Depends(get_repository),
+    ) -> dict[str, Any]:
+        updates = payload.model_dump(exclude_none=True)
+        if not updates:
+            existing = repo.get_digest_edition_by_id(edition_id)
+            if not existing:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Digest edition not found",
+                )
+            return existing
+        updated = repo.update_digest_edition(edition_id, updates)
+        if not updated:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Digest edition not found",
+            )
+        return updated
+
+    @application.post(
+        "/api/digests/{edition_id}/publish/telegram",
+        dependencies=[Depends(verify_api_token)],
+    )
+    async def publish_digest_to_telegram(
+        edition_id: str,
+        payload: DigestTelegramPublishRequest | None = None,
+        repo: BaseRepository = Depends(get_repository),
+        cfg: Settings = Depends(get_app_settings),
+    ) -> dict[str, Any]:
+        existing = repo.get_digest_edition_by_id(edition_id)
+        if not existing:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Digest edition not found",
+            )
+        publisher = _build_publisher(cfg, repo)
+        try:
+            return await publisher.publish_to_telegram_channel(
+                edition_id,
+                custom_html=payload.custom_html if payload else None,
+            )
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=str(exc),
+            ) from exc
+
+    @application.get("/api/public/digest")
+    def get_public_digest(
+        edition_id: str | None = Query(default=None),
+        limit: int = Query(default=20, ge=1, le=50),
+        repo: BaseRepository = Depends(get_repository),
+    ) -> dict[str, Any]:
+        """无需鉴权的公开周报与精选商机墙接口，严格返回脱敏字段。"""
+        public_editions = repo.list_digest_editions(limit=20, public_only=True)
+        sanitized_editions = [_sanitize_public_edition(ed) for ed in public_editions]
+
+        active_edition: dict[str, Any] | None = None
+        if edition_id:
+            matched = next(
+                (ed for ed in sanitized_editions if str(ed.get("id")) == edition_id),
+                None,
+            )
+            if not matched:
+                raw_ed = repo.get_digest_edition_by_id(edition_id)
+                if raw_ed and bool(raw_ed.get("is_public")):
+                    matched = _sanitize_public_edition(raw_ed)
+                else:
+                    raise HTTPException(
+                        status_code=status.HTTP_404_NOT_FOUND,
+                        detail="Public digest edition not found",
+                    )
+            active_edition = matched
+        elif sanitized_editions:
+            active_edition = sanitized_editions[0]
+
+        public_opportunities = repo.list_public_opportunities(limit=limit)
+        return {
+            "active_edition": active_edition,
+            "editions": sanitized_editions,
+            "opportunities": public_opportunities,
+            "total_opportunities": len(public_opportunities),
+        }
 
     return application
 
