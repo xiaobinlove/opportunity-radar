@@ -1,0 +1,101 @@
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import yaml
+from pydantic import BaseModel, Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+
+
+class GlobalSourceConfig(BaseModel):
+    lookback_hours: int = 24
+    max_items_per_source: int = 40
+    max_content_chars: int = 4000
+
+
+class SourceConfig(BaseModel):
+    name: str
+    platform: str
+    collector: str
+    enabled: bool = True
+    description: str = ""
+    params: dict[str, Any] = Field(default_factory=dict)
+
+
+class SourcesFileConfig(BaseModel):
+    global_config: GlobalSourceConfig = Field(default_factory=GlobalSourceConfig, alias="global")
+    sources: list[SourceConfig] = Field(default_factory=list)
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=str(BASE_DIR / ".env"),
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    # Supabase
+    supabase_url: str = ""
+    supabase_service_role_key: str = ""
+
+    # LLM & Embedding
+    llm_provider: str = "auto"  # auto | openai_compatible | gemini | deepseek
+    llm_triage_model: str = "deepseek-flash"
+    llm_scorer_model: str = "deepseek-v4-pro"
+    llm_triage_reasoning_effort: str = "none"  # none | low | high | max
+    llm_scorer_reasoning_effort: str = "high"  # none | low | high | max
+    embedding_model: str = "gemini-embedding-001"
+    embedding_dimensions: int = 1536
+    openai_api_key: str = ""
+    openai_base_url: str = ""
+    deepseek_api_key: str = ""
+    deepseek_base_url: str = "https://api.deepseek.com"
+    gemini_api_key: str = ""
+
+    # Collectors
+    apify_api_token: str = ""
+    firecrawl_api_key: str = ""
+    reddit_api_base_url: str = "https://arctic-shift.photon-reddit.com/api/posts/search"
+    reddit_user_agent: str = "opportunity-radar/0.1"
+
+    # Notifier
+    feishu_webhook_url: str = ""
+    telegram_bot_token: str = ""
+    telegram_chat_id: str = ""
+
+    # Pipeline Guardrails
+    max_deep_score_per_run: int = 50
+    min_push_score: int = 75
+    max_push_items: int = 5
+    similarity_threshold: float = 0.88
+    dedup_lookback_days: int = 14
+    triage_concurrency: int = 5
+    scorer_concurrency: int = 3
+    log_level: str = "INFO"
+
+    @property
+    def has_supabase(self) -> bool:
+        return bool(self.supabase_url and self.supabase_service_role_key)
+
+    @property
+    def has_feishu(self) -> bool:
+        return bool(self.feishu_webhook_url)
+
+    @property
+    def has_telegram(self) -> bool:
+        return bool(self.telegram_bot_token and self.telegram_chat_id)
+
+
+def load_sources_config(path: Path | None = None) -> SourcesFileConfig:
+    config_path = path or (BASE_DIR / "config" / "sources.yaml")
+    with config_path.open("r", encoding="utf-8") as f:
+        raw = yaml.safe_load(f) or {}
+    return SourcesFileConfig.model_validate(raw)
+
+
+def get_settings() -> Settings:
+    return Settings()

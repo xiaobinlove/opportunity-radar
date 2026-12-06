@@ -1,0 +1,382 @@
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import logging
+import math
+import re
+from typing import Any
+
+from tenacity import retry, retry_if_exception, retry_if_exception_type, stop_after_attempt, wait_exponential
+
+from config.settings import Settings
+
+logger = logging.getLogger(__name__)
+
+JSON_FENCE_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL)
+TOKEN_RE = re.compile(r"[a-z0-9]+|[\u4e00-\u9fff]", re.IGNORECASE)
+
+
+def normalize_openai_base_url(base_url: str) -> str:
+    """兼容仅填域名（如 https://cpa.883168.xyz）或已带 /v1 的代理地址。"""
+    cleaned = (base_url or "").strip().rstrip("/")
+    if not cleaned:
+        return ""
+    if cleaned.endswith("/v1"):
+        return cleaned
+    return f"{cleaned}/v1"
+
+
+def local_hash_embedding(text: str, dimensions: int = 1536) -> list[float]:
+    """确定性本地轻量文本向量（用于 DeepSeek / CLI Proxy 等无 /embeddings 端点时的无缝兜底）。"""
+    vec = [0.0] * dimensions
+    normalized = (text or "").strip().lower()
+    if not normalized:
+        return vec
+
+    tokens = TOKEN_RE.findall(normalized)
+    features: list[str] = list(tokens)
+    for i in range(len(tokens) - 1):
+        features.append(f"{tokens[i]}_{tokens[i + 1]}")
+    compact = re.sub(r"\s+", " ", normalized)
+    for i in range(max(0, len(compact) - 2)):
+        features.append(f"g3:{compact[i : i + 3]}")
+
+    for feat in features:
+        digest = hashlib.blake2b(feat.encode("utf-8"), digest_size=8).digest()
+        val = int.from_bytes(digest[:4], "little")
+        idx = val % dimensions
+        sign = 1.0 if (digest[4] & 1) == 0 else -1.0
+        vec[idx] += sign
+
+    norm = math.sqrt(sum(v * v for v in vec))
+    if norm > 0.0:
+        vec = [v / norm for v in vec]
+    return vec
+
+
+def extract_json_object(raw_text: str) -> dict[str, Any]:
+    """容错解析模型返回的 JSON 文本（支持剥离意外的 Markdown 代码块）。"""
+    text = (raw_text or "").strip()
+    if not text:
+        raise ValueError("模型返回空内容，无法解析 JSON")
+
+    try:
+        parsed = json.loads(text)
+        if isinstance(parsed, dict):
+            return parsed
+    except json.JSONDecodeError:
+        pass
+
+    fence_match = JSON_FENCE_RE.search(text)
+    if fence_match:
+        return json.loads(fence_match.group(1))
+
+    start = text.find("{")
+    end = text.rfind("}")
+    if start != -1 and end != -1 and end > start:
+        return json.loads(text[start : end + 1])
+
+    raise ValueError(f"无法从模型输出中提取合法 JSON: {text[:200]}")
+
+
+def _is_retryable_llm_error(exc: BaseException) -> bool:
+    """日配额耗尽、鉴权失败或模型不存在直接快速失败，仅对瞬时网络/503/分钟级限流重试。"""
+    msg = str(exc)
+    non_retryable_markers = (
+        "GenerateRequestsPerDay",
+        "requests per day limit exceeded",
+        "NOT_FOUND",
+        "PERMISSION_DENIED",
+        "INVALID_ARGUMENT",
+        "Authentication Fails",
+        "Insufficient Balance",
+    )
+    return not any(marker in msg for marker in non_retryable_markers)
+
+
+class LLMClient:
+    """统一的异步 LLM 与 Embedding 客户端。
+
+    Chat 路由规则：
+    - `deepseek`：当 `LLM_PROVIDER=deepseek`，或 `auto` 模式下模型名以 `deepseek` 开头（如 `deepseek-chat` / `deepseek-reasoner`）。
+    - `openai_compatible`：当 `LLM_PROVIDER=openai_compatible`，或 `auto` 模式下配了自定义 `OPENAI_BASE_URL`（如 CLI Proxy）。
+    - `gemini`：当 `LLM_PROVIDER=gemini`，或 `auto` 模式下模型名以 `gemini` 开头且配了 `GEMINI_API_KEY`。
+
+    Embedding 独立路由（支持「DeepSeek 负责聊天 + Gemini 负责向量」的黄金混搭）：
+    - `local` / `hash` / `none`：直接使用本地确定性轻量向量。
+    - `gemini-*` / `text-embedding-004` 且配了 `GEMINI_API_KEY`：走 Google GenAI SDK。
+    - 其他模型名且配了 `OPENAI_API_KEY`：走 OpenAI Embeddings 接口；若上游不支持（404/400/501）则自动降级本地向量。
+    """
+
+    def __init__(self, settings: Settings) -> None:
+        self.settings = settings
+        self._openai_client: Any = None
+        self._deepseek_client: Any = None
+        self._genai_client: Any = None
+        self._remote_embedding_unsupported: bool = False
+
+    def _get_openai_client(self) -> Any:
+        if self._openai_client is None:
+            if not self.settings.openai_api_key:
+                raise RuntimeError("缺少 OPENAI_API_KEY，无法调用 OpenAI / CLI Proxy 兼容模型")
+            from openai import AsyncOpenAI
+
+            kwargs: dict[str, Any] = {
+                "api_key": self.settings.openai_api_key,
+                "timeout": 120.0,
+            }
+            base_url = normalize_openai_base_url(self.settings.openai_base_url)
+            if base_url:
+                kwargs["base_url"] = base_url
+            self._openai_client = AsyncOpenAI(**kwargs)
+        return self._openai_client
+
+    def _get_deepseek_client(self) -> Any:
+        if self._deepseek_client is None:
+            api_key = self.settings.deepseek_api_key or self.settings.openai_api_key
+            if not api_key:
+                raise RuntimeError("缺少 DEEPSEEK_API_KEY，无法调用 DeepSeek API")
+            from openai import AsyncOpenAI
+
+            base_url = (self.settings.deepseek_base_url or "https://api.deepseek.com").strip().rstrip("/")
+            self._deepseek_client = AsyncOpenAI(
+                api_key=api_key,
+                base_url=base_url,
+                timeout=120.0,
+            )
+        return self._deepseek_client
+
+    def _get_genai_client(self) -> Any:
+        if self._genai_client is None:
+            if not self.settings.gemini_api_key:
+                raise RuntimeError("缺少 GEMINI_API_KEY，无法直连 Gemini 官方 SDK")
+            from google import genai
+            from google.genai import types
+
+            self._genai_client = genai.Client(
+                api_key=self.settings.gemini_api_key,
+                http_options=types.HttpOptions(timeout=60_000),
+            )
+        return self._genai_client
+
+    @staticmethod
+    def _is_gemini_model(model_name: str) -> bool:
+        lower = model_name.lower()
+        return lower.startswith("gemini") or lower.startswith("models/gemini") or "embedding-004" in lower
+
+    @staticmethod
+    def _is_deepseek_model(model_name: str) -> bool:
+        return model_name.lower().startswith("deepseek")
+
+    def _resolve_chat_backend(self, model_name: str) -> str:
+        """返回聊天调用后端：'deepseek' | 'openai_compatible' | 'gemini'。"""
+        provider = (self.settings.llm_provider or "auto").strip().lower()
+        if provider == "deepseek":
+            return "deepseek"
+        if provider in ("openai", "openai_compatible", "proxy", "cli_proxy"):
+            return "openai_compatible"
+        if provider == "gemini":
+            return "gemini"
+
+        # auto 模式
+        if self._is_deepseek_model(model_name):
+            if self.settings.deepseek_api_key or not self.settings.openai_base_url:
+                return "deepseek"
+            return "openai_compatible"
+        if self.settings.openai_base_url and self.settings.openai_api_key:
+            return "openai_compatible"
+        if self._is_gemini_model(model_name) and self.settings.gemini_api_key:
+            return "gemini"
+        if self.settings.deepseek_api_key and not self.settings.openai_api_key:
+            return "deepseek"
+        return "openai_compatible"
+
+    def _resolve_embedding_backend(self, model_name: str) -> str:
+        """返回向量调用后端：'local' | 'gemini' | 'openai_compatible'。"""
+        lower = (model_name or "").strip().lower()
+        if lower in ("local", "hash", "none", "") or self._remote_embedding_unsupported:
+            return "local"
+        if self._is_gemini_model(model_name) and self.settings.gemini_api_key:
+            return "gemini"
+        if self.settings.openai_api_key:
+            return "openai_compatible"
+        # DeepSeek 官方不提供 embedding 端点：若未配置 Gemini/OpenAI Key，无缝降级本地向量
+        return "local"
+
+    @retry(
+        stop=stop_after_attempt(4),
+        wait=wait_exponential(multiplier=2, min=3, max=20),
+        retry=retry_if_exception(_is_retryable_llm_error),
+        reraise=True,
+    )
+    async def chat_json(
+        self,
+        model: str,
+        system_prompt: str,
+        user_prompt: str,
+        temperature: float = 0.2,
+        reasoning_effort: str | None = None,
+    ) -> dict[str, Any]:
+        backend = self._resolve_chat_backend(model)
+        if backend == "gemini":
+            return await self._chat_json_gemini(model, system_prompt, user_prompt, temperature)
+        if backend == "deepseek":
+            return await self._chat_json_openai_client(
+                self._get_deepseek_client(),
+                model,
+                system_prompt,
+                user_prompt,
+                temperature,
+                reasoning_effort=reasoning_effort,
+                is_deepseek=True,
+            )
+        return await self._chat_json_openai_client(
+            self._get_openai_client(),
+            model,
+            system_prompt,
+            user_prompt,
+            temperature,
+            reasoning_effort=reasoning_effort,
+            is_deepseek=False,
+        )
+
+    async def _chat_json_gemini(
+        self,
+        model: str,
+        system_prompt: str,
+        user_prompt: str,
+        temperature: float,
+    ) -> dict[str, Any]:
+        from google.genai import types
+
+        client = self._get_genai_client()
+
+        def _invoke() -> str:
+            resp = client.models.generate_content(
+                model=model,
+                contents=user_prompt,
+                config=types.GenerateContentConfig(
+                    system_instruction=system_prompt,
+                    temperature=temperature,
+                    response_mime_type="application/json",
+                ),
+            )
+            return resp.text or ""
+
+        raw = await asyncio.to_thread(_invoke)
+        return extract_json_object(raw)
+
+    async def _chat_json_openai_client(
+        self,
+        client: Any,
+        model: str,
+        system_prompt: str,
+        user_prompt: str,
+        temperature: float,
+        reasoning_effort: str | None = None,
+        is_deepseek: bool = False,
+    ) -> dict[str, Any]:
+        messages = [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
+        ]
+        effort = (reasoning_effort or "").strip().lower()
+        is_reasoner = "reasoner" in model.lower() or "v4-pro" in model.lower()
+
+        req_kwargs: dict[str, Any] = {
+            "model": model,
+            "messages": messages,
+            "response_format": {"type": "json_object"},
+        }
+
+        if is_deepseek:
+            # 按 DeepSeek 官方 Thinking Mode 文档精确控制思考开关与推理力度
+            if effort == "none":
+                req_kwargs["extra_body"] = {"thinking": {"type": "disabled"}}
+                req_kwargs["temperature"] = temperature
+            elif effort in ("low", "high", "max"):
+                req_kwargs["reasoning_effort"] = effort
+            elif not is_reasoner:
+                req_kwargs["temperature"] = temperature
+        else:
+            if not is_reasoner:
+                req_kwargs["temperature"] = temperature
+
+        try:
+            resp = await client.chat.completions.create(**req_kwargs)
+        except Exception as exc:
+            err_lower = str(exc).lower()
+            if "response_format" in err_lower or "json_object" in err_lower:
+                logger.warning("模型 %s 不兼容 response_format 参数，降级为纯 Prompt JSON 提取。", model)
+                req_kwargs.pop("response_format", None)
+                resp = await client.chat.completions.create(**req_kwargs)
+            elif "reasoning_effort" in err_lower or "thinking" in err_lower:
+                logger.warning("模型 %s 不兼容 reasoning_effort/thinking 参数，移除后重试。", model)
+                req_kwargs.pop("reasoning_effort", None)
+                req_kwargs.pop("extra_body", None)
+                resp = await client.chat.completions.create(**req_kwargs)
+            else:
+                raise
+        raw = resp.choices[0].message.content or ""
+        return extract_json_object(raw)
+
+    async def embed(self, text: str) -> list[float]:
+        model = (self.settings.embedding_model or "local").strip()
+        backend = self._resolve_embedding_backend(model)
+        if backend == "local":
+            return local_hash_embedding(text, self.settings.embedding_dimensions)
+
+        try:
+            if backend == "gemini":
+                return await self._embed_gemini(model, text)
+            return await self._embed_openai(model, text)
+        except Exception as exc:
+            status = getattr(exc, "status_code", None)
+            if status in (400, 404, 405, 501) or "404" in str(exc) or "not found" in str(exc).lower():
+                logger.warning(
+                    "远端 Embedding 接口不可用 (%s)，自动降级为本地轻量向量以保证语义去重正常运行。",
+                    exc,
+                )
+                self._remote_embedding_unsupported = True
+                return local_hash_embedding(text, self.settings.embedding_dimensions)
+            raise
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    async def _embed_gemini(self, model: str, text: str) -> list[float]:
+        from google.genai import types
+
+        client = self._get_genai_client()
+
+        def _invoke() -> list[float]:
+            resp = client.models.embed_content(
+                model=model,
+                contents=text,
+                config=types.EmbedContentConfig(
+                    output_dimensionality=self.settings.embedding_dimensions
+                ),
+            )
+            return list(resp.embeddings[0].values)
+
+        return await asyncio.to_thread(_invoke)
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    async def _embed_openai(self, model: str, text: str) -> list[float]:
+        client = self._get_openai_client()
+        resp = await client.embeddings.create(
+            model=model,
+            input=text,
+            dimensions=self.settings.embedding_dimensions,
+        )
+        return list(resp.data[0].embedding)

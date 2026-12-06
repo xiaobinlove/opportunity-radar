@@ -1,0 +1,133 @@
+# Opportunity Radar 数据源配置文件
+# 说明：第一周默认仅开启 4 个高信噪比核心源（enabled: true），
+# 跑通两段式 Prompt 并调优 1 周后，再逐步开启第二周扩展源。
+
+global:
+  lookback_hours: 24
+  max_items_per_source: 40
+  max_content_chars: 4000
+
+sources:
+  # 第一周核心源（Phase 1：默认启用）
+  - name: reddit_pain_points
+    platform: reddit
+    collector: api_rss
+    enabled: true
+    description: "海外中小企业、电商与自动化板块的付费痛点与替代品求助（默认走免 Key 的 Arctic Shift 接口；如需实时点赞/评论可切为 collector: apify）"
+    params:
+      subreddits:
+        - smallbusiness
+        - shopify
+        - excel
+        - automation
+        - freelance
+      per_subreddit_limit: 100
+      query_keywords:
+        - "looking for"
+        - "alternative to"
+        - "too expensive"
+        - "manually"
+        - "automate"
+        - "is there a tool"
+      min_content_chars: 80
+
+  - name: github_trending_ai_tools
+    platform: github
+    collector: api_rss
+    enabled: true
+    description: "每日飙升的 AI 与效率开源项目，挖掘小白托管封装与代部署红利"
+    params:
+      since: daily
+      languages:
+        - python
+        - typescript
+        - ""
+      focus_topics:
+        - ai
+        - agent
+        - automation
+        - workflow
+      min_stars_today: 80
+
+  - name: indiehackers_revenue_cases
+    platform: indiehackers
+    collector: firecrawl
+    enabled: true
+    description: "海外带收入披露的小而美产品，捕捉海外已验证但国内空白的信息差"
+    params:
+      target_pages:
+        - "https://www.indiehackers.com/milestones"
+        - "https://www.starterstory.com/explore"
+      extract_mode: markdown
+      max_pages: 2
+
+  - name: upwork_ai_arbitrage_jobs
+    platform: upwork
+    collector: apify
+    enabled: true
+    description: "明确带预算的高频重复人工外包单，适合用 AI 工作流降维交付或提炼微工具"
+    params:
+      apify_actor: "<替换为你在 Apify Store 选用的 Upwork Actor ID>"
+      search_queries:
+        - "data entry automation"
+        - "lead generation"
+        - "AI workflow n8n make"
+        - "short form video repurposing"
+        - "product description bulk"
+      min_budget_usd: 100
+      posted_within_hours: 24
+
+  # 第二周扩展源（Phase 2：调优后按需开启）
+  - name: shopify_app_low_ratings
+    platform: shopify_app_store
+    collector: apify
+    enabled: false
+    description: "高收费 Shopify 插件的 1-3 星差评，直接提取微工具平替机会"
+    params:
+      apify_actor: "<替换为你在 Apify Store 选用的 Shopify App Store Actor ID>"
+      max_star_rating: 3
+      categories:
+        - marketing-and-conversion
+        - store-management
+        - orders-and-shipping
+
+  - name: g2_b2b_dislikes
+    platform: g2
+    collector: apify
+    enabled: false
+    description: "垂直传统行业 B2B 软件差评区，挖掘高客单价替代或插件机会"
+    params:
+      apify_actor: "<替换为你在 Apify Store 选用的 G2 Actor ID>"
+      categories:
+        - crm
+        - accounting
+        - real-estate
+        - legal-practice-management
+      focus_field: "what_do_you_dislike"
+
+  - name: etsy_trending_digital_products
+    platform: etsy
+    collector: apify
+    enabled: false
+    description: "海外热销虚拟模板与数字资料包，挖掘可汉化或用 AI 批量生成的产品"
+    params:
+      apify_actor: "<替换为你在 Apify Store 选用的 Etsy Actor ID>"
+      search_queries:
+        - "notion template business"
+        - "spreadsheet tracker"
+        - "ai prompt bundle"
+      sort_by: most_relevant
+
+  - name: xiaohongshu_info_gap
+    platform: xiaohongshu
+    collector: apify
+    enabled: false
+    description: "国内高赞求工具/副业痛点贴，与海外已验证方案做跨市场信息差对照"
+    params:
+      apify_actor: "<替换为你在 Apify Store 或第三方平台选用的小红书采集接口>"
+      keywords:
+        - "求一个好用的工具"
+        - "有没有平替"
+        - "AI接单"
+        - "自动化办公"
+      min_likes: 50

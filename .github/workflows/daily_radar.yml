@@ -1,0 +1,70 @@
+name: Daily Opportunity Radar
+
+on:
+  schedule:
+    # UTC 23:30 = 北京时间次日早 07:30
+    - cron: "30 23 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "仅试运行（不写库、不推送外部渠道）"
+        required: false
+        default: "false"
+        type: choice
+        options:
+          - "false"
+          - "true"
+      sources:
+        description: "可选：仅运行指定数据源（逗号分隔）"
+        required: false
+        default: ""
+        type: string
+
+jobs:
+  run-radar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run Opportunity Radar pipeline
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          LLM_PROVIDER: ${{ vars.LLM_PROVIDER || 'auto' }}
+          LLM_TRIAGE_MODEL: ${{ vars.LLM_TRIAGE_MODEL || 'deepseek-flash' }}
+          LLM_SCORER_MODEL: ${{ vars.LLM_SCORER_MODEL || 'deepseek-v4-pro' }}
+          LLM_TRIAGE_REASONING_EFFORT: ${{ vars.LLM_TRIAGE_REASONING_EFFORT || 'none' }}
+          LLM_SCORER_REASONING_EFFORT: ${{ vars.LLM_SCORER_REASONING_EFFORT || 'high' }}
+          EMBEDDING_MODEL: ${{ vars.EMBEDDING_MODEL || 'gemini-embedding-001' }}
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+          DEEPSEEK_BASE_URL: ${{ vars.DEEPSEEK_BASE_URL || 'https://api.deepseek.com' }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          OPENAI_BASE_URL: ${{ secrets.OPENAI_BASE_URL }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          APIFY_API_TOKEN: ${{ secrets.APIFY_API_TOKEN }}
+          FIRECRAWL_API_KEY: ${{ secrets.FIRECRAWL_API_KEY }}
+          FEISHU_WEBHOOK_URL: ${{ secrets.FEISHU_WEBHOOK_URL }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          ARGS=""
+          if [ "${{ github.event.inputs.dry_run }}" = "true" ]; then
+            ARGS="$ARGS --dry-run"
+          fi
+          if [ -n "${{ github.event.inputs.sources }}" ]; then
+            ARGS="$ARGS --sources ${{ github.event.inputs.sources }}"
+          fi
+          python main.py $ARGS
