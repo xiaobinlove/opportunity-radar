@@ -124,6 +124,8 @@ def _normalize_pg_row(row: dict[str, Any] | None) -> dict[str, Any]:
         return {}
     normalized: dict[str, Any] = {}
     for k, v in row.items():
+        if k == "embedding":
+            continue
         if isinstance(v, uuid.UUID):
             normalized[k] = str(v)
         elif isinstance(v, datetime):
@@ -133,6 +135,137 @@ def _normalize_pg_row(row: dict[str, Any] | None) -> dict[str, Any]:
         else:
             normalized[k] = v
     return normalized
+
+
+def _strip_embedding(row: dict[str, Any] | None) -> dict[str, Any]:
+    if not row:
+        return {}
+    return {k: v for k, v in row.items() if k != "embedding"}
+
+
+ALLOWED_OPPORTUNITY_SORT_FIELDS = {
+    "last_seen_at",
+    "total_score",
+    "mention_count",
+    "first_seen_at",
+}
+
+
+def _filter_and_sort_opportunities(
+    rows: list[dict[str, Any]],
+    *,
+    min_score: int | None = None,
+    category: str | None = None,
+    platform: str | None = None,
+    feedback: str | None = None,
+    workflow_stage: str | None = None,
+    resonance_only: bool = False,
+    query: str | None = None,
+    sort_by: str = "last_seen_at",
+    limit: int = 20,
+    offset: int = 0,
+) -> tuple[list[dict[str, Any]], int]:
+    q_lower = query.strip().lower() if query and query.strip() else None
+    filtered: list[dict[str, Any]] = []
+
+    for opp in rows:
+        if min_score is not None and int(opp.get("total_score") or 0) < min_score:
+            continue
+        if category and opp.get("category") != category:
+            continue
+        if platform and platform not in (opp.get("source_platforms") or []):
+            continue
+        if feedback and opp.get("user_feedback") != feedback:
+            continue
+        if workflow_stage and (opp.get("workflow_stage") or "inbox") != workflow_stage:
+            continue
+        if resonance_only and not _is_cross_platform_resonance(opp):
+            continue
+        if q_lower:
+            haystack = " ".join(
+                [
+                    str(opp.get("title") or ""),
+                    str(opp.get("pain_point_summary") or ""),
+                    str(opp.get("target_audience") or ""),
+                    " ".join(str(t) for t in (opp.get("tags") or [])),
+                ]
+            ).lower()
+            if q_lower not in haystack:
+                continue
+        filtered.append(_strip_embedding(opp))
+
+    safe_sort = sort_by if sort_by in ALLOWED_OPPORTUNITY_SORT_FIELDS else "last_seen_at"
+    if safe_sort in ("total_score", "mention_count"):
+        filtered.sort(
+            key=lambda o: (int(o.get(safe_sort) or 0), str(o.get("last_seen_at") or "")),
+            reverse=True,
+        )
+    else:
+        filtered.sort(key=lambda o: str(o.get(safe_sort) or ""), reverse=True)
+
+    total = len(filtered)
+    return filtered[offset : offset + limit], total
+
+
+def _build_dashboard_summary_from_rows(
+    opps: list[dict[str, Any]], runs: list[dict[str, Any]], days: int
+) -> dict[str, Any]:
+    now = _utc_now()
+    since_24h = now - timedelta(hours=24)
+    since_days = now - timedelta(days=days)
+
+    high_score_count = 0
+    today_new_count = 0
+    starred_count = 0
+    dismissed_count = 0
+    researching_count = 0
+    resonance_count = 0
+    category_distribution: dict[str, int] = {}
+
+    for opp in opps:
+        if int(opp.get("total_score") or 0) >= 75:
+            high_score_count += 1
+        first_seen = _parse_datetime(opp.get("first_seen_at")) or _parse_datetime(opp.get("last_seen_at"))
+        if first_seen and first_seen >= since_24h:
+            today_new_count += 1
+        fb = opp.get("user_feedback")
+        if fb == "starred":
+            starred_count += 1
+        elif fb == "dismissed":
+            dismissed_count += 1
+        if opp.get("workflow_stage") == "researching":
+            researching_count += 1
+        if _is_cross_platform_resonance(opp):
+            resonance_count += 1
+        cat = str(opp.get("category") or "未分类")
+        category_distribution[cat] = category_distribution.get(cat, 0) + 1
+
+    reviewed_total = starred_count + dismissed_count
+    star_rate = round((starred_count / reviewed_total) * 100, 1) if reviewed_total > 0 else 0.0
+
+    recent_runs: list[dict[str, Any]] = []
+    cost_sum = 0.0
+    for run in sorted(runs, key=lambda r: str(r.get("started_at") or ""), reverse=True):
+        started = _parse_datetime(run.get("started_at"))
+        if started and started < since_days:
+            continue
+        cost_sum += float(run.get("estimated_cost_usd") or 0.0)
+        if len(recent_runs) < 14:
+            recent_runs.append(run)
+
+    return {
+        "total_opportunities": len(opps),
+        "high_score_count": high_score_count,
+        "today_new_count": today_new_count,
+        "starred_count": starred_count,
+        "dismissed_count": dismissed_count,
+        "researching_count": researching_count,
+        "resonance_count": resonance_count,
+        "star_rate": star_rate,
+        "category_distribution": category_distribution,
+        "recent_runs": recent_runs,
+        "estimated_cost_7d_usd": round(cost_sum, 4),
+    }
 
 
 class BaseRepository(ABC):
@@ -247,6 +380,60 @@ class BaseRepository(ABC):
 
     @abstractmethod
     def add_blacklist_rule(self, keyword: str, reason: str | None = None) -> dict[str, Any]: ...
+
+    @abstractmethod
+    def list_opportunities(
+        self,
+        *,
+        min_score: int | None = None,
+        category: str | None = None,
+        platform: str | None = None,
+        feedback: str | None = None,
+        workflow_stage: str | None = None,
+        resonance_only: bool = False,
+        query: str | None = None,
+        sort_by: str = "last_seen_at",
+        limit: int = 20,
+        offset: int = 0,
+    ) -> tuple[list[dict[str, Any]], int]: ...
+
+    @abstractmethod
+    def update_opportunity_details(
+        self,
+        opportunity_id: str,
+        *,
+        user_feedback: str | None = None,
+        workflow_stage: str | None = None,
+        user_notes: str | None = None,
+        is_public: bool | None = None,
+    ) -> dict[str, Any] | None: ...
+
+    @abstractmethod
+    def get_linked_raw_signals(
+        self, opportunity_id: str, limit: int = 10
+    ) -> list[dict[str, Any]]: ...
+
+    @abstractmethod
+    def get_dashboard_summary(self, days: int = 7) -> dict[str, Any]: ...
+
+    @abstractmethod
+    def list_sources_status(self) -> list[dict[str, Any]]: ...
+
+    @abstractmethod
+    def set_source_enabled(
+        self, source_name: str, enabled: bool
+    ) -> dict[str, Any] | None: ...
+
+    @abstractmethod
+    def list_blacklist_rules(
+        self, include_inactive: bool = False
+    ) -> list[dict[str, Any]]: ...
+
+    @abstractmethod
+    def delete_blacklist_rule(self, keyword: str) -> bool: ...
+
+    @abstractmethod
+    def list_pipeline_runs(self, limit: int = 20) -> list[dict[str, Any]]: ...
 
 
 class PostgresRepository(BaseRepository):
@@ -825,6 +1012,231 @@ class PostgresRepository(BaseRepository):
                 row = conn.execute(sql, (clean_kw, reason)).fetchone()
         return _normalize_pg_row(row)
 
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def list_opportunities(
+        self,
+        *,
+        min_score: int | None = None,
+        category: str | None = None,
+        platform: str | None = None,
+        feedback: str | None = None,
+        workflow_stage: str | None = None,
+        resonance_only: bool = False,
+        query: str | None = None,
+        sort_by: str = "last_seen_at",
+        limit: int = 20,
+        offset: int = 0,
+    ) -> tuple[list[dict[str, Any]], int]:
+        conditions: list[str] = []
+        params: list[Any] = []
+
+        if min_score is not None:
+            conditions.append("total_score >= %s")
+            params.append(min_score)
+        if category:
+            conditions.append("category = %s")
+            params.append(category)
+        if platform:
+            conditions.append("%s = ANY(source_platforms)")
+            params.append(platform)
+        if feedback:
+            conditions.append("user_feedback = %s")
+            params.append(feedback)
+        if workflow_stage:
+            conditions.append("workflow_stage = %s")
+            params.append(workflow_stage)
+        if resonance_only:
+            conditions.append(
+                "mention_count >= 3 AND COALESCE(array_length(source_platforms, 1), 0) >= 2"
+            )
+        if query and query.strip():
+            like_kw = f"%{query.strip()}%"
+            conditions.append(
+                "(title ILIKE %s OR pain_point_summary ILIKE %s OR target_audience ILIKE %s OR array_to_string(tags, ' ') ILIKE %s)"
+            )
+            params.extend([like_kw, like_kw, like_kw, like_kw])
+
+        where_sql = ("WHERE " + " AND ".join(conditions)) if conditions else ""
+        safe_sort = sort_by if sort_by in ALLOWED_OPPORTUNITY_SORT_FIELDS else "last_seen_at"
+        order_sql = f"{safe_sort} DESC, last_seen_at DESC"
+
+        count_sql = f"SELECT COUNT(*) AS total FROM public.opportunities {where_sql}"
+        list_sql = f"""
+            SELECT * FROM public.opportunities
+            {where_sql}
+            ORDER BY {order_sql}
+            LIMIT %s OFFSET %s
+        """
+        with self.pool.connection() as conn:
+            total_row = conn.execute(count_sql, params).fetchone()
+            total = int((total_row or {}).get("total") or 0)
+            rows = conn.execute(list_sql, [*params, limit, offset]).fetchall()
+        return [_normalize_pg_row(r) for r in rows], total
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def update_opportunity_details(
+        self,
+        opportunity_id: str,
+        *,
+        user_feedback: str | None = None,
+        workflow_stage: str | None = None,
+        user_notes: str | None = None,
+        is_public: bool | None = None,
+    ) -> dict[str, Any] | None:
+        sets: list[str] = []
+        params: list[Any] = []
+        if user_feedback is not None:
+            sets.append("user_feedback = %s")
+            params.append(user_feedback)
+        if workflow_stage is not None:
+            sets.append("workflow_stage = %s")
+            params.append(workflow_stage)
+        if user_notes is not None:
+            sets.append("user_notes = %s")
+            params.append(user_notes)
+        if is_public is not None:
+            sets.append("is_public = %s")
+            params.append(is_public)
+
+        if not sets:
+            return self.get_opportunity_by_id(opportunity_id)
+
+        sql = f"UPDATE public.opportunities SET {', '.join(sets)} WHERE id = %s::uuid RETURNING *"
+        params.append(opportunity_id)
+        with self.pool.connection() as conn:
+            with conn.transaction():
+                row = conn.execute(sql, params).fetchone()
+        return _normalize_pg_row(row) if row else None
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def get_linked_raw_signals(
+        self, opportunity_id: str, limit: int = 10
+    ) -> list[dict[str, Any]]:
+        sql = """
+            SELECT id, source_platform, source_name, url, title,
+                   triage_signal_type, triage_core_evidence, fetched_at, published_at
+            FROM public.raw_signals
+            WHERE linked_opportunity_id = %s::uuid
+            ORDER BY fetched_at DESC
+            LIMIT %s
+        """
+        with self.pool.connection() as conn:
+            rows = conn.execute(sql, (opportunity_id, limit)).fetchall()
+        return [_normalize_pg_row(r) for r in rows]
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def get_dashboard_summary(self, days: int = 7) -> dict[str, Any]:
+        opp_sql = """
+            SELECT id, category, total_score, source_platforms, mention_count,
+                   user_feedback, workflow_stage, first_seen_at, last_seen_at
+            FROM public.opportunities
+        """
+        run_sql = """
+            SELECT * FROM public.pipeline_runs
+            WHERE started_at >= now() - make_interval(days => %s)
+            ORDER BY started_at DESC
+            LIMIT 14
+        """
+        with self.pool.connection() as conn:
+            opp_rows = [_normalize_pg_row(r) for r in conn.execute(opp_sql).fetchall()]
+            run_rows = [_normalize_pg_row(r) for r in conn.execute(run_sql, (days,)).fetchall()]
+        return _build_dashboard_summary_from_rows(opp_rows, run_rows, days)
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def list_sources_status(self) -> list[dict[str, Any]]:
+        sql = "SELECT * FROM public.sources_config ORDER BY source_name ASC"
+        with self.pool.connection() as conn:
+            rows = conn.execute(sql).fetchall()
+        return [_normalize_pg_row(r) for r in rows]
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def set_source_enabled(
+        self, source_name: str, enabled: bool
+    ) -> dict[str, Any] | None:
+        sql = """
+            UPDATE public.sources_config
+            SET enabled = %s, updated_at = now()
+            WHERE source_name = %s
+            RETURNING *
+        """
+        with self.pool.connection() as conn:
+            with conn.transaction():
+                row = conn.execute(sql, (enabled, source_name)).fetchone()
+        return _normalize_pg_row(row) if row else None
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def list_blacklist_rules(
+        self, include_inactive: bool = False
+    ) -> list[dict[str, Any]]:
+        if include_inactive:
+            sql = "SELECT * FROM public.blacklist_rules ORDER BY created_at DESC"
+        else:
+            sql = "SELECT * FROM public.blacklist_rules WHERE active = true ORDER BY created_at DESC"
+        with self.pool.connection() as conn:
+            rows = conn.execute(sql).fetchall()
+        return [_normalize_pg_row(r) for r in rows]
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def delete_blacklist_rule(self, keyword: str) -> bool:
+        clean_kw = keyword.strip()
+        sql = "UPDATE public.blacklist_rules SET active = false WHERE keyword = %s RETURNING id"
+        with self.pool.connection() as conn:
+            with conn.transaction():
+                row = conn.execute(sql, (clean_kw,)).fetchone()
+        return row is not None
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def list_pipeline_runs(self, limit: int = 20) -> list[dict[str, Any]]:
+        sql = "SELECT * FROM public.pipeline_runs ORDER BY started_at DESC LIMIT %s"
+        with self.pool.connection() as conn:
+            rows = conn.execute(sql, (limit,)).fetchall()
+        return [_normalize_pg_row(r) for r in rows]
+
 
 class SupabaseRepository(BaseRepository):
     """基于 Supabase (PostgreSQL + pgvector) 的持久化仓库。"""
@@ -1228,7 +1640,7 @@ class SupabaseRepository(BaseRepository):
             .execute()
         )
         rows = resp.data or []
-        return rows[0] if rows else None
+        return _strip_embedding(rows[0]) if rows else None
 
     @retry(
         stop=stop_after_attempt(3),
@@ -1249,7 +1661,7 @@ class SupabaseRepository(BaseRepository):
             .execute()
         )
         rows = resp.data or []
-        return rows[0] if rows else None
+        return _strip_embedding(rows[0]) if rows else None
 
     @retry(
         stop=stop_after_attempt(3),
@@ -1267,7 +1679,7 @@ class SupabaseRepository(BaseRepository):
             .execute()
         )
         rows = resp.data or []
-        return rows[0] if rows else None
+        return _strip_embedding(rows[0]) if rows else None
 
     @retry(
         stop=stop_after_attempt(3),
@@ -1301,6 +1713,225 @@ class SupabaseRepository(BaseRepository):
         rows = resp.data or []
         return rows[0] if rows else payload
 
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def list_opportunities(
+        self,
+        *,
+        min_score: int | None = None,
+        category: str | None = None,
+        platform: str | None = None,
+        feedback: str | None = None,
+        workflow_stage: str | None = None,
+        resonance_only: bool = False,
+        query: str | None = None,
+        sort_by: str = "last_seen_at",
+        limit: int = 20,
+        offset: int = 0,
+    ) -> tuple[list[dict[str, Any]], int]:
+        req = self.client.table("opportunities").select(
+            "id, title, category, total_score, scores, target_audience, "
+            "pain_point_summary, monetization_model, mvp_action, acquisition_channel, "
+            "risks_and_traps, tags, core_evidence, evidence_urls, source_platforms, "
+            "mention_count, pushed_at, user_feedback, user_notes, first_seen_at, "
+            "last_seen_at, workflow_stage, deep_dive_status, is_public, telegram_message_id"
+        )
+        if min_score is not None:
+            req = req.gte("total_score", min_score)
+        if category:
+            req = req.eq("category", category)
+        if feedback:
+            req = req.eq("user_feedback", feedback)
+        if workflow_stage:
+            req = req.eq("workflow_stage", workflow_stage)
+        if platform:
+            req = req.contains("source_platforms", [platform])
+        rows = req.limit(500).execute().data or []
+        return _filter_and_sort_opportunities(
+            rows,
+            min_score=min_score,
+            category=category,
+            platform=platform,
+            feedback=feedback,
+            workflow_stage=workflow_stage,
+            resonance_only=resonance_only,
+            query=query,
+            sort_by=sort_by,
+            limit=limit,
+            offset=offset,
+        )
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def update_opportunity_details(
+        self,
+        opportunity_id: str,
+        *,
+        user_feedback: str | None = None,
+        workflow_stage: str | None = None,
+        user_notes: str | None = None,
+        is_public: bool | None = None,
+    ) -> dict[str, Any] | None:
+        payload: dict[str, Any] = {}
+        if user_feedback is not None:
+            payload["user_feedback"] = user_feedback
+        if workflow_stage is not None:
+            payload["workflow_stage"] = workflow_stage
+        if user_notes is not None:
+            payload["user_notes"] = user_notes
+        if is_public is not None:
+            payload["is_public"] = is_public
+        if not payload:
+            return self.get_opportunity_by_id(opportunity_id)
+        resp = (
+            self.client.table("opportunities")
+            .update(payload)
+            .eq("id", opportunity_id)
+            .execute()
+        )
+        rows = resp.data or []
+        return _strip_embedding(rows[0]) if rows else None
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def get_linked_raw_signals(
+        self, opportunity_id: str, limit: int = 10
+    ) -> list[dict[str, Any]]:
+        resp = (
+            self.client.table("raw_signals")
+            .select(
+                "id, source_platform, source_name, url, title, "
+                "triage_signal_type, triage_core_evidence, fetched_at, published_at"
+            )
+            .eq("linked_opportunity_id", opportunity_id)
+            .order("fetched_at", desc=True)
+            .limit(limit)
+            .execute()
+        )
+        return resp.data or []
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def get_dashboard_summary(self, days: int = 7) -> dict[str, Any]:
+        opp_rows = (
+            self.client.table("opportunities")
+            .select(
+                "id, category, total_score, source_platforms, mention_count, "
+                "user_feedback, workflow_stage, first_seen_at, last_seen_at"
+            )
+            .execute()
+            .data
+            or []
+        )
+        since_iso = (_utc_now() - timedelta(days=days)).isoformat()
+        run_rows = (
+            self.client.table("pipeline_runs")
+            .select("*")
+            .gte("started_at", since_iso)
+            .order("started_at", desc=True)
+            .limit(14)
+            .execute()
+            .data
+            or []
+        )
+        return _build_dashboard_summary_from_rows(opp_rows, run_rows, days)
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def list_sources_status(self) -> list[dict[str, Any]]:
+        resp = (
+            self.client.table("sources_config")
+            .select("*")
+            .order("source_name")
+            .execute()
+        )
+        return resp.data or []
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def set_source_enabled(
+        self, source_name: str, enabled: bool
+    ) -> dict[str, Any] | None:
+        resp = (
+            self.client.table("sources_config")
+            .update({"enabled": enabled, "updated_at": _iso_now()})
+            .eq("source_name", source_name)
+            .execute()
+        )
+        rows = resp.data or []
+        return _strip_embedding(rows[0]) if rows else None
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def list_blacklist_rules(
+        self, include_inactive: bool = False
+    ) -> list[dict[str, Any]]:
+        req = self.client.table("blacklist_rules").select("*")
+        if not include_inactive:
+            req = req.eq("active", True)
+        resp = req.order("created_at", desc=True).execute()
+        return resp.data or []
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def delete_blacklist_rule(self, keyword: str) -> bool:
+        clean_kw = keyword.strip()
+        resp = (
+            self.client.table("blacklist_rules")
+            .update({"active": False})
+            .eq("keyword", clean_kw)
+            .execute()
+        )
+        return bool(resp.data)
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def list_pipeline_runs(self, limit: int = 20) -> list[dict[str, Any]]:
+        resp = (
+            self.client.table("pipeline_runs")
+            .select("*")
+            .order("started_at", desc=True)
+            .limit(limit)
+            .execute()
+        )
+        return resp.data or []
+
 
 class InMemoryRepository(BaseRepository):
     """内存仓库：用于 --dry-run 本地调试与单元测试，无需外部数据库。"""
@@ -1319,6 +1950,17 @@ class InMemoryRepository(BaseRepository):
                 "灰产/违规爬虫与黑帽SEO",
             ]
         )
+        now = _iso_now()
+        self.blacklist_rules: dict[str, dict[str, Any]] = {
+            kw: {
+                "id": str(uuid.uuid4()),
+                "keyword": kw,
+                "reason": "系统预置规则",
+                "active": True,
+                "created_at": now,
+            }
+            for kw in self.blacklist
+        }
 
     def sync_sources_config(self, sources: list[SourceConfig]) -> None:
         for src in sources:
@@ -1377,7 +2019,15 @@ class InMemoryRepository(BaseRepository):
         return pending[:limit]
 
     def get_active_blacklist(self) -> list[str]:
-        return list(self.blacklist)
+        active_kws = [
+            rule["keyword"]
+            for rule in self.blacklist_rules.values()
+            if rule.get("active", True)
+        ]
+        for kw in self.blacklist:
+            if kw not in active_kws:
+                active_kws.append(kw)
+        return active_kws
 
     def get_recent_negative_samples(
         self, min_score: int = 75, lookback_days: int = 30, limit: int = 5
@@ -1572,7 +2222,8 @@ class InMemoryRepository(BaseRepository):
                 self.opportunities[opp_id]["pushed_at"] = now
 
     def get_opportunity_by_id(self, opportunity_id: str) -> dict[str, Any] | None:
-        return self.opportunities.get(opportunity_id)
+        opp = self.opportunities.get(opportunity_id)
+        return _strip_embedding(opp) if opp else None
 
     def update_opportunity_feedback(
         self, opportunity_id: str, feedback: str, notes: str | None = None
@@ -1605,7 +2256,142 @@ class InMemoryRepository(BaseRepository):
         clean_kw = keyword.strip()
         if clean_kw and clean_kw not in self.blacklist:
             self.blacklist.append(clean_kw)
-        return {"keyword": clean_kw, "reason": reason, "active": True}
+        existing = self.blacklist_rules.get(clean_kw)
+        if existing:
+            existing["active"] = True
+            if reason is not None:
+                existing["reason"] = reason
+            return dict(existing)
+        rule = {
+            "id": str(uuid.uuid4()),
+            "keyword": clean_kw,
+            "reason": reason,
+            "active": True,
+            "created_at": _iso_now(),
+        }
+        if clean_kw:
+            self.blacklist_rules[clean_kw] = rule
+        return dict(rule)
+
+    def list_opportunities(
+        self,
+        *,
+        min_score: int | None = None,
+        category: str | None = None,
+        platform: str | None = None,
+        feedback: str | None = None,
+        workflow_stage: str | None = None,
+        resonance_only: bool = False,
+        query: str | None = None,
+        sort_by: str = "last_seen_at",
+        limit: int = 20,
+        offset: int = 0,
+    ) -> tuple[list[dict[str, Any]], int]:
+        return _filter_and_sort_opportunities(
+            list(self.opportunities.values()),
+            min_score=min_score,
+            category=category,
+            platform=platform,
+            feedback=feedback,
+            workflow_stage=workflow_stage,
+            resonance_only=resonance_only,
+            query=query,
+            sort_by=sort_by,
+            limit=limit,
+            offset=offset,
+        )
+
+    def update_opportunity_details(
+        self,
+        opportunity_id: str,
+        *,
+        user_feedback: str | None = None,
+        workflow_stage: str | None = None,
+        user_notes: str | None = None,
+        is_public: bool | None = None,
+    ) -> dict[str, Any] | None:
+        opp = self.opportunities.get(opportunity_id)
+        if not opp:
+            return None
+        if user_feedback is not None:
+            opp["user_feedback"] = user_feedback
+        if workflow_stage is not None:
+            opp["workflow_stage"] = workflow_stage
+        if user_notes is not None:
+            opp["user_notes"] = user_notes
+        if is_public is not None:
+            opp["is_public"] = is_public
+        return _strip_embedding(opp)
+
+    def get_linked_raw_signals(
+        self, opportunity_id: str, limit: int = 10
+    ) -> list[dict[str, Any]]:
+        linked = [
+            {
+                "id": sig["id"],
+                "source_platform": sig.get("source_platform"),
+                "source_name": sig.get("source_name"),
+                "url": sig.get("url"),
+                "title": sig.get("title"),
+                "triage_signal_type": sig.get("triage_signal_type"),
+                "triage_core_evidence": sig.get("triage_core_evidence"),
+                "fetched_at": sig.get("fetched_at"),
+                "published_at": sig.get("published_at"),
+            }
+            for sig in self.raw_signals.values()
+            if sig.get("linked_opportunity_id") == opportunity_id
+        ]
+        linked.sort(key=lambda r: str(r.get("fetched_at") or ""), reverse=True)
+        return linked[:limit]
+
+    def get_dashboard_summary(self, days: int = 7) -> dict[str, Any]:
+        return _build_dashboard_summary_from_rows(
+            list(self.opportunities.values()),
+            list(self.pipeline_runs.values()),
+            days,
+        )
+
+    def list_sources_status(self) -> list[dict[str, Any]]:
+        return sorted(
+            [dict(v) for v in self.sources_config.values()],
+            key=lambda s: str(s.get("source_name") or ""),
+        )
+
+    def set_source_enabled(
+        self, source_name: str, enabled: bool
+    ) -> dict[str, Any] | None:
+        src = self.sources_config.get(source_name)
+        if not src:
+            return None
+        src["enabled"] = enabled
+        src["updated_at"] = _iso_now()
+        return dict(src)
+
+    def list_blacklist_rules(
+        self, include_inactive: bool = False
+    ) -> list[dict[str, Any]]:
+        rules = [
+            dict(r)
+            for r in self.blacklist_rules.values()
+            if include_inactive or r.get("active", True)
+        ]
+        rules.sort(key=lambda r: str(r.get("created_at") or ""), reverse=True)
+        return rules
+
+    def delete_blacklist_rule(self, keyword: str) -> bool:
+        clean_kw = keyword.strip()
+        rule = self.blacklist_rules.get(clean_kw)
+        if not rule:
+            return False
+        rule["active"] = False
+        if clean_kw in self.blacklist:
+            self.blacklist.remove(clean_kw)
+        return True
+
+    def list_pipeline_runs(self, limit: int = 20) -> list[dict[str, Any]]:
+        runs = [dict(r) for r in self.pipeline_runs.values()]
+        runs.sort(key=lambda r: str(r.get("started_at") or ""), reverse=True)
+        return runs[:limit]
 
 
 def create_repository(settings: Settings, dry_run: bool = False) -> BaseRepository:

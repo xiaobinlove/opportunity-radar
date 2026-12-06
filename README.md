@@ -18,6 +18,7 @@
 ```text
 opportunity-radar/
 ├── backend/                     # Python 后端、采集管道与测试（完全自包含）
+│   ├── api/                     # FastAPI REST 服务、鉴权与 APScheduler 调度器 (v0.3)
 │   ├── bot/
 │   │   └── telegram_bot.py      # Telegram Long-Polling 交互 Bot（按钮回调与动态黑名单）
 │   ├── collectors/              # 分级采集层（Tier A Reddit/GitHub · Tier B Firecrawl · Tier C Apify）
@@ -96,8 +97,11 @@ cd backend && ../.venv/bin/python main.py --no-push
 # 启动 Telegram 交互 Bot（Long-Polling 常驻，支持按钮回调与 /ban /blacklist 指令）
 cd backend && ../.venv/bin/python -m bot.telegram_bot
 
-# 或在 VPS 使用 Docker Compose 一键常驻启动数据库与 Bot
-docker compose --profile app up -d postgres bot
+# 启动 FastAPI 后端与 APScheduler 定时调度（默认监听 http://0.0.0.0:8000）
+cd backend && ../.venv/bin/uvicorn api.app:app --host 0.0.0.0 --port 8000 --reload
+
+# 或在 VPS 使用 Docker Compose 一键常驻启动数据库、API 与 Bot
+docker compose --profile app up -d postgres api bot
 ```
 
 ## 版本演进里程碑
@@ -107,7 +111,9 @@ docker compose --profile app up -d postgres bot
   - **Milestone 0**：Monorepo 目录重组、VPS PostgreSQL + `pgvector` 底座、`pipeline_runs` 台账、同批去重修复与 SaaS/插件专属 Prompt + 负样本自动注入；
   - **Milestone 1**：Reddit Top 10 评论区下钻、GitHub README 摘要、WebCollector 去重后正文二级下钻、Apify 差评矿山（Shopify / Chrome）适配与硬上限护栏、分源初筛通过率统计；
   - **Milestone 2**：Telegram 漏斗总览 + 独立交互卡片推送、Inline Keyboard 回调（`⭐ 收藏 / 👎 毙掉 / 🔍 标记深挖 / 🚫 拉黑此类`）与 Long-Polling 常驻 Bot。
-- **v0.3（Week 3–4 · 下一步）**：FastAPI + Next.js 工作台上线，Docker Compose 常驻部署至 VPS。
+- **v0.3（进行中 · Milestone 1 已落地）**：
+  - **Milestone 1（已完成）**：FastAPI 统一后端（`/api/dashboard`、`/api/opportunities`、`/api/sources`、`/api/runs`、`/api/blacklist`、`/api/negative-samples`）、`APScheduler` 定时调度、Token 鉴权与全量 API 自动化测试；
+  - **Milestone 2（下一步）**：`web/` Next.js + Tailwind 机会工作台（看板总览、机会探索器、5 维雷达图详情页、源健康监控与调优台）。
 - **v0.4（Week 5–6）**：Deep Dive 一键深挖 Agent（联网竞品矩阵 + 7 天 MVP 蓝图 + 冷启动资产包）。
 - **v1.0（Week 7–8）**：周度趋势聚类周报 + 多渠道情报出版器（Telegram 私域 / 小红书 / 公众号 / 知识星球）+ 对外展示墙。
 

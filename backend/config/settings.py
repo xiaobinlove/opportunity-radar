@@ -82,6 +82,15 @@ class Settings(BaseSettings):
     negative_sample_limit: int = 5
     log_level: str = "INFO"
 
+    # API & Scheduler (v0.3)
+    api_host: str = "0.0.0.0"
+    api_port: int = 8000
+    api_token: str = ""
+    cors_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
+    scheduler_enabled: bool = True
+    scheduler_cron: str = "30 7 * * *"
+    scheduler_timezone: str = "Asia/Shanghai"
+
     @property
     def has_postgres(self) -> bool:
         return bool(self.database_url.strip())
@@ -97,6 +106,10 @@ class Settings(BaseSettings):
     @property
     def has_telegram(self) -> bool:
         return bool(self.telegram_bot_token and self.telegram_chat_id)
+
+    @property
+    def cors_origin_list(self) -> list[str]:
+        return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
 
 
 def load_sources_config(path: Path | None = None) -> SourcesFileConfig:

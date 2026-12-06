@@ -1,0 +1,384 @@
+from __future__ import annotations
+
+import logging
+from contextlib import asynccontextmanager
+from typing import Any
+
+from fastapi import Depends, FastAPI, HTTPException, Query, status
+from fastapi.middleware.cors import CORSMiddleware
+
+from api.deps import get_app_settings, get_repository, get_scheduler, verify_api_token
+from api.scheduler import PipelineRunner, RadarScheduler
+from api.schemas import (
+    BlacklistCreateRequest,
+    ManualRunRequest,
+    OpportunityPatchRequest,
+    SourceToggleRequest,
+)
+from config.settings import Settings, get_settings, load_sources_config
+from db.repository import BaseRepository, create_repository
+from pipeline.llm_client import LLMClient
+
+logger = logging.getLogger("opportunity_radar.api")
+
+
+def _aggregate_sources_with_runs(
+    sources: list[dict[str, Any]], runs: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """把 sources_config 与近 N 次 pipeline_runs 的分源统计合并，生成数据源健康视图。"""
+    agg: dict[str, dict[str, Any]] = {}
+    for run in runs:
+        src_stats = run.get("source_stats_json") or {}
+        if not isinstance(src_stats, dict):
+            continue
+        for src_name, info in src_stats.items():
+            if not isinstance(info, dict):
+                continue
+            bucket = agg.setdefault(
+                src_name,
+                {
+                    "runs_count": 0,
+                    "collected_7d": 0,
+                    "inserted_7d": 0,
+                    "triage_total_7d": 0,
+                    "triage_passed_7d": 0,
+                },
+            )
+            bucket["runs_count"] += 1
+            bucket["collected_7d"] += int(info.get("collected") or 0)
+            bucket["inserted_7d"] += int(info.get("inserted") or 0)
+            bucket["triage_total_7d"] += int(info.get("triage_total") or 0)
+            bucket["triage_passed_7d"] += int(info.get("triage_passed") or 0)
+
+    enriched: list[dict[str, Any]] = []
+    for src in sources:
+        name = str(src.get("source_name") or "")
+        metrics = agg.get(
+            name,
+            {
+                "runs_count": 0,
+                "collected_7d": 0,
+                "inserted_7d": 0,
+                "triage_total_7d": 0,
+                "triage_passed_7d": 0,
+            },
+        )
+        t_total = metrics["triage_total_7d"]
+        t_passed = metrics["triage_passed_7d"]
+        avg_pass_rate = round((t_passed / t_total) * 100, 1) if t_total > 0 else 0.0
+        enriched.append(
+            {
+                **src,
+                "metrics": {
+                    **metrics,
+                    "avg_pass_rate": avg_pass_rate,
+                },
+            }
+        )
+    return enriched
+
+
+def create_app(
+    *,
+    settings: Settings | None = None,
+    repository: BaseRepository | None = None,
+    enable_scheduler: bool | None = None,
+    pipeline_runner: PipelineRunner | None = None,
+) -> FastAPI:
+    resolved_settings = settings or get_settings()
+    should_start_scheduler = (
+        resolved_settings.scheduler_enabled if enable_scheduler is None else enable_scheduler
+    )
+
+    @asynccontextmanager
+    async def lifespan(app_instance: FastAPI):
+        owns_repo = repository is None
+        repo = repository or create_repository(resolved_settings, dry_run=False)
+        app_instance.state.settings = resolved_settings
+        app_instance.state.repository = repo
+        app_instance.state.owns_repository = owns_repo
+
+        try:
+            cfg = load_sources_config()
+            if not repo.list_sources_status():
+                repo.sync_sources_config(cfg.sources)
+        except Exception as exc:
+            logger.warning("初始化同步 sources_config 失败（忽略继续）: %s", exc)
+
+        scheduler = RadarScheduler(resolved_settings, pipeline_runner=pipeline_runner)
+        app_instance.state.scheduler = scheduler
+        if should_start_scheduler:
+            scheduler.start()
+
+        try:
+            yield
+        finally:
+            scheduler.shutdown()
+            if owns_repo:
+                close_fn = getattr(repo, "close", None)
+                if callable(close_fn):
+                    close_fn()
+
+    application = FastAPI(
+        title="Opportunity Radar API",
+        version="0.3.0",
+        description="微工具 / 垂直小 SaaS / 插件商业机会雷达后端服务",
+        lifespan=lifespan,
+    )
+
+    application.add_middleware(
+        CORSMiddleware,
+        allow_origins=resolved_settings.cors_origin_list or ["*"],
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    @application.get("/health")
+    def health_check(
+        repo: BaseRepository = Depends(get_repository),
+        scheduler: RadarScheduler = Depends(get_scheduler),
+    ) -> dict[str, Any]:
+        return {
+            "status": "ok",
+            "repository_type": type(repo).__name__,
+            "scheduler": scheduler.status(),
+        }
+
+    @application.get("/api/dashboard", dependencies=[Depends(verify_api_token)])
+    def get_dashboard(
+        days: int = Query(default=7, ge=1, le=90),
+        repo: BaseRepository = Depends(get_repository),
+        scheduler: RadarScheduler = Depends(get_scheduler),
+    ) -> dict[str, Any]:
+        summary = repo.get_dashboard_summary(days=days)
+        summary["scheduler"] = scheduler.status()
+        return summary
+
+    @application.get("/api/opportunities", dependencies=[Depends(verify_api_token)])
+    def list_opportunities(
+        min_score: int | None = Query(default=None, ge=0, le=100),
+        category: str | None = Query(default=None),
+        platform: str | None = Query(default=None),
+        feedback: str | None = Query(default=None),
+        workflow_stage: str | None = Query(default=None),
+        resonance_only: bool = Query(default=False),
+        q: str | None = Query(default=None),
+        sort_by: str = Query(default="last_seen_at"),
+        limit: int = Query(default=20, ge=1, le=100),
+        offset: int = Query(default=0, ge=0),
+        repo: BaseRepository = Depends(get_repository),
+    ) -> dict[str, Any]:
+        items, total = repo.list_opportunities(
+            min_score=min_score,
+            category=category,
+            platform=platform,
+            feedback=feedback,
+            workflow_stage=workflow_stage,
+            resonance_only=resonance_only,
+            query=q,
+            sort_by=sort_by,
+            limit=limit,
+            offset=offset,
+        )
+        return {
+            "items": items,
+            "total": total,
+            "limit": limit,
+            "offset": offset,
+        }
+
+    @application.get(
+        "/api/opportunities/semantic-search",
+        dependencies=[Depends(verify_api_token)],
+    )
+    async def semantic_search_opportunities(
+        q: str = Query(min_length=1, max_length=300),
+        threshold: float = Query(default=0.65, ge=0.1, le=0.99),
+        lookback_days: int = Query(default=30, ge=1, le=365),
+        limit: int = Query(default=10, ge=1, le=30),
+        repo: BaseRepository = Depends(get_repository),
+        cfg: Settings = Depends(get_app_settings),
+    ) -> dict[str, Any]:
+        llm = LLMClient(cfg)
+        embedding = await llm.embed(q.strip())
+        matches = repo.match_similar_opportunities(
+            query_embedding=embedding,
+            match_threshold=threshold,
+            lookback_days=lookback_days,
+            match_count=limit,
+        )
+        results: list[dict[str, Any]] = []
+        for m in matches:
+            opp = repo.get_opportunity_by_id(str(m["id"]))
+            if opp:
+                results.append({**opp, "similarity": float(m.get("similarity") or 0.0)})
+        return {"query": q, "items": results, "total": len(results)}
+
+    @application.get(
+        "/api/opportunities/{opportunity_id}",
+        dependencies=[Depends(verify_api_token)],
+    )
+    def get_opportunity_detail(
+        opportunity_id: str,
+        repo: BaseRepository = Depends(get_repository),
+    ) -> dict[str, Any]:
+        opp = repo.get_opportunity_by_id(opportunity_id)
+        if not opp:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Opportunity not found",
+            )
+        linked_signals = repo.get_linked_raw_signals(opportunity_id)
+        return {**opp, "linked_signals": linked_signals}
+
+    @application.patch(
+        "/api/opportunities/{opportunity_id}",
+        dependencies=[Depends(verify_api_token)],
+    )
+    def patch_opportunity(
+        opportunity_id: str,
+        payload: OpportunityPatchRequest,
+        repo: BaseRepository = Depends(get_repository),
+    ) -> dict[str, Any]:
+        updated = repo.update_opportunity_details(
+            opportunity_id,
+            user_feedback=payload.user_feedback,
+            workflow_stage=payload.workflow_stage,
+            user_notes=payload.user_notes,
+            is_public=payload.is_public,
+        )
+        if not updated:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Opportunity not found",
+            )
+        return updated
+
+    @application.get("/api/sources", dependencies=[Depends(verify_api_token)])
+    def list_sources(
+        repo: BaseRepository = Depends(get_repository),
+    ) -> dict[str, Any]:
+        sources = repo.list_sources_status()
+        if not sources:
+            try:
+                cfg = load_sources_config()
+                repo.sync_sources_config(cfg.sources)
+                sources = repo.list_sources_status()
+            except Exception as exc:
+                logger.warning("读取并同步 sources_config 失败: %s", exc)
+        runs = repo.list_pipeline_runs(limit=14)
+        return {"items": _aggregate_sources_with_runs(sources, runs)}
+
+    @application.patch(
+        "/api/sources/{source_name}",
+        dependencies=[Depends(verify_api_token)],
+    )
+    def toggle_source(
+        source_name: str,
+        payload: SourceToggleRequest,
+        repo: BaseRepository = Depends(get_repository),
+    ) -> dict[str, Any]:
+        updated = repo.set_source_enabled(source_name, payload.enabled)
+        if not updated:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Source not found",
+            )
+        return updated
+
+    @application.get("/api/runs", dependencies=[Depends(verify_api_token)])
+    def list_runs(
+        limit: int = Query(default=20, ge=1, le=100),
+        repo: BaseRepository = Depends(get_repository),
+        scheduler: RadarScheduler = Depends(get_scheduler),
+    ) -> dict[str, Any]:
+        return {
+            "items": repo.list_pipeline_runs(limit=limit),
+            "scheduler": scheduler.status(),
+        }
+
+    @application.post(
+        "/api/runs/trigger",
+        status_code=status.HTTP_202_ACCEPTED,
+        dependencies=[Depends(verify_api_token)],
+    )
+    async def trigger_manual_run(
+        payload: ManualRunRequest,
+        scheduler: RadarScheduler = Depends(get_scheduler),
+    ) -> dict[str, Any]:
+        started = scheduler.trigger_run(
+            sources=payload.sources,
+            skip_collect=payload.skip_collect,
+            no_push=payload.no_push,
+            dry_run=payload.dry_run,
+            max_pending=payload.max_pending,
+        )
+        if not started:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="A pipeline run is already in progress",
+            )
+        return {
+            "accepted": True,
+            "message": "Pipeline run started in background",
+            "scheduler": scheduler.status(),
+        }
+
+    @application.get("/api/blacklist", dependencies=[Depends(verify_api_token)])
+    def get_blacklist(
+        include_inactive: bool = Query(default=False),
+        repo: BaseRepository = Depends(get_repository),
+    ) -> dict[str, Any]:
+        items = repo.list_blacklist_rules(include_inactive=include_inactive)
+        return {"items": items, "total": len(items)}
+
+    @application.post(
+        "/api/blacklist",
+        status_code=status.HTTP_201_CREATED,
+        dependencies=[Depends(verify_api_token)],
+    )
+    def create_blacklist_rule(
+        payload: BlacklistCreateRequest,
+        repo: BaseRepository = Depends(get_repository),
+    ) -> dict[str, Any]:
+        clean_kw = payload.keyword.strip()
+        if not clean_kw:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Keyword cannot be blank",
+            )
+        return repo.add_blacklist_rule(clean_kw, reason=payload.reason)
+
+    @application.delete(
+        "/api/blacklist/{keyword:path}",
+        dependencies=[Depends(verify_api_token)],
+    )
+    def remove_blacklist_rule(
+        keyword: str,
+        repo: BaseRepository = Depends(get_repository),
+    ) -> dict[str, Any]:
+        deleted = repo.delete_blacklist_rule(keyword)
+        if not deleted:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Blacklist keyword not found",
+            )
+        return {"deleted": True, "keyword": keyword.strip()}
+
+    @application.get("/api/negative-samples", dependencies=[Depends(verify_api_token)])
+    def get_negative_samples(
+        repo: BaseRepository = Depends(get_repository),
+        cfg: Settings = Depends(get_app_settings),
+    ) -> dict[str, Any]:
+        items = repo.get_recent_negative_samples(
+            min_score=cfg.min_push_score,
+            lookback_days=cfg.negative_sample_days,
+            limit=cfg.negative_sample_limit,
+        )
+        return {"items": items, "total": len(items)}
+
+    return application
+
+
+app = create_app()

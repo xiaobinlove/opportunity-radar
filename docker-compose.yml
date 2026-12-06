@@ -18,18 +18,26 @@ services:
       timeout: 5s
       retries: 5
 
-  backend:
+  api:
     build:
       context: ./backend
-    container_name: opportunity_radar_backend
+    container_name: opportunity_radar_api
     profiles: ["app"]
+    command: ["uvicorn", "api.app:app", "--host", "0.0.0.0", "--port", "8000"]
     env_file:
       - .env
     environment:
       DATABASE_URL: postgresql://${POSTGRES_USER:-radar}:${POSTGRES_PASSWORD:-change_me_please}@postgres:5432/${POSTGRES_DB:-opportunity_radar}
+    ports:
+      - "${API_PORT:-8000}:8000"
     depends_on:
       postgres:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)\""]
+      interval: 15s
+      timeout: 5s
+      retries: 3
     restart: unless-stopped
 
   bot:
