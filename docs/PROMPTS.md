@@ -1,12 +1,15 @@
 # 两段式 LLM 提示词规范（PROMPTS）
 
 本项目采用**两段式漏斗提示词**，将“去噪过滤”与“商业拆解”解耦：
-- **阶段 1（`triage.py`）**：低成本高速模型，负责快速拦截 80%–90% 的水贴、广告、纯新闻。
-- **阶段 2（`scorer.py`）**：强推理模型，仅对通过初筛且未命中语义去重的信号进行 5 维打分与落地拆解。
+- **阶段 1（`pipeline/triage.py`）**：低成本高速模型，负责快速拦截 80%–90% 的水贴、广告、纯新闻。
+- **阶段 2（`pipeline/scorer.py`）**：强推理模型，仅对通过初筛且未命中语义去重的信号进行 5 维打分与落地拆解。
+
+> [!NOTE]
+> 第 1–2 节记录了早期 v0.1 通用版本 Prompt 作为基线归档；**第 4 节的 SaaS/插件专属校准与自动化负样本反例注入已在 v0.2 Milestone 0 正式落地到 `backend/pipeline/triage.py` 与 `backend/pipeline/scorer.py`。**
 
 ---
 
-## 1. 阶段 1：初筛去噪 Prompt（Triage）
+## 1. 阶段 1：初筛去噪 Prompt（Triage · 当前 v0.1 运行中）
 
 - **推荐参数**：`temperature = 0.1`，开启 JSON Mode / Structured Outputs。
 - **动态变量**：`{{source_platform}}`、`{{published_at}}`、`{{raw_content}}`、`{{user_blacklist}}`（从 `blacklist_rules` 表动态拉取拼接）。
@@ -51,7 +54,7 @@
 
 ---
 
-## 2. 阶段 2：深度拆解与 5 维评分 Prompt（Deep Scorer）
+## 2. 阶段 2：深度拆解与 5 维评分 Prompt（Deep Scorer · 当前 v0.1 运行中）
 
 - **推荐参数**：`temperature = 0.3`，开启 JSON Mode / Structured Outputs。
 - **动态变量**：`{{source_platform}}`、`{{source_url}}`、`{{raw_content}}`。
@@ -130,7 +133,29 @@
 
 ---
 
-## 3. Prompt 持续调优建议
+## 3. Prompt 持续调优原则
 
-1. **注入负样本（Few-shot 反例）**：运行 1 周后，从数据库中挑出 3 条“模型打了 80+ 分但你觉得是垃圾”的案例，摘要后放进阶段 2 System Prompt 的 `# 反例参考` 区块，能立刻压制模型的盲目乐观。
-2. **动态黑名单**：把不想看的领域（如纯币圈、重资产电商 ERP、重医疗合规）写入 `blacklist_rules` 表，程序每次运行自动拼入 `{{user_blacklist}}`，无需频繁改代码。
+1. **注入负样本（Few-shot 反例）**：从数据库中挑出“模型打了 75+ 分但人工标记 `dismissed`”的案例摘要，放入阶段 2 System Prompt 的 `# 历史高分误判反例` 区块，持续压制模型盲目乐观。
+2. **动态黑名单**：把不想看的领域写入 `blacklist_rules` 表，程序每次运行自动拼入 `{{user_blacklist}}`，无需修改代码。
+
+---
+
+## 4. v0.2 演进规范：微工具 / 小 SaaS / 插件专属校准（已在 `backend/pipeline/` 落地）
+
+### 4.1 阶段 1 初筛收紧策略
+- 优先放行明确指向**微工具、垂直 SaaS、浏览器/Shopify/B2B 插件痛点、具体软件差评、或可产品化封装的开源工具**。
+- 自动压制并拦截**一次性低价人工接单**（如纯数据录入/平面美工代做）、**无产品载体的纯卖资料包/模板**，除非其能转化为自动化订阅工具。
+
+### 4.2 阶段 2 五维评分模型重构（100 分制）
+
+| 评分维度 | 权重 | 核心评估依据 |
+| :--- | :---: | :--- |
+| **1. 付费刚需强度** (`willingness_to_pay`) | **0–30** | 原文是否存在明确竞品月费吐槽、插件订阅不满、预算披露或高频刚性工作流痛点 |
+| **2. MVP 产品化切入可行性** (`mvp_feasibility`) | **0–25** | 单人 + AI 能否在 1–2 周内构建最小可用微工具或插件（浏览器/Shopify/Web），无重运维与强牌照门槛 |
+| **3. 竞品缝隙与差异化** (`competition_gap`) | **0–20** | 现有竞品是否定价虚高、功能臃肿、年久失修、差评集中，或处于跨生态/细分利基空白 |
+| **4. 分发与获客清晰度** (`acquisition_clarity`) | **0–15** | 是否具备原生商店搜索意图（Chrome Web Store / Shopify App Store）、精准社区或长尾 SEO 入口 |
+| **5. 留存与复利潜力** (`retention_compounding`) | **0–10** | 是否具备高频复用与连续订阅制潜力（主动将一次性工具/纯接单项目压低至 3 分以下） |
+
+### 4.3 自动化负样本反例注入机制
+- `pipeline/scorer.py` 在每次执行深评前，从数据库查询近 30 天内 `user_feedback = 'dismissed'` 且 `total_score >= 75` 的最近 5 条机会记录（提取 `title`、`category`、`total_score` 与 `pain_point_summary` 摘要）。
+- 自动拼装为 `# 历史高分误判反例（以下类型人工已毙掉，遇到同类结构请严厉降分）` 区块注入阶段 2 System Prompt，形成“Telegram 一键毙掉 → 次日评分自动变严”的闭环进化。

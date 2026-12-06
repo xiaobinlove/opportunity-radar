@@ -20,6 +20,14 @@ def is_cross_platform_resonance(opp: dict[str, Any]) -> bool:
 
 
 def _format_score_breakdown(scores: dict[str, Any]) -> str:
+    if "mvp_feasibility" in scores or "retention_compounding" in scores:
+        return (
+            f"付费 {scores.get('willingness_to_pay', 0)}/30 · "
+            f"MVP可行性 {scores.get('mvp_feasibility', 0)}/25 · "
+            f"竞品缝隙 {scores.get('competition_gap', 0)}/20 · "
+            f"分发获客 {scores.get('acquisition_clarity', 0)}/15 · "
+            f"留存复利 {scores.get('retention_compounding', 0)}/10"
+        )
     return (
         f"付费 {scores.get('willingness_to_pay', 0)}/30 · "
         f"AI杠杆 {scores.get('ai_leverage', 0)}/25 · "
@@ -29,17 +37,23 @@ def _format_score_breakdown(scores: dict[str, Any]) -> str:
     )
 
 
+def _format_stats_summary(run_stats: dict[str, Any]) -> str:
+    batch_merged = int(run_stats.get("batch_merged") or 0)
+    batch_part = f" · 同批合并 {batch_merged} 条" if batch_merged > 0 else ""
+    return (
+        f"采集 {run_stats.get('collected', 0)} 条 · 新增 {run_stats.get('inserted', 0)} 条 · "
+        f"初筛通过 {run_stats.get('triage_passed', 0)} 条 · 归并 {run_stats.get('merged', 0)} 条"
+        f"{batch_part} · 新入库机会 {run_stats.get('scored', 0)} 条"
+    )
+
+
 def render_markdown_digest(opportunities: list[dict[str, Any]], run_stats: dict[str, Any] | None = None) -> str:
     """渲染终端/日志可读的 Markdown 日报。"""
     today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     lines = [f"# 📡 Opportunity Radar 每日高分机会 ({today})", ""]
 
     if run_stats:
-        lines.append(
-            f"> 采集 {run_stats.get('collected', 0)} 条 · 新增 {run_stats.get('inserted', 0)} 条 · "
-            f"初筛通过 {run_stats.get('triage_passed', 0)} 条 · 语义归并 {run_stats.get('merged', 0)} 条 · "
-            f"新入库机会 {run_stats.get('scored', 0)} 条"
-        )
+        lines.append(f"> {_format_stats_summary(run_stats)}")
         lines.append("")
 
     if not opportunities:
@@ -85,13 +99,7 @@ def build_feishu_card(opportunities: list[dict[str, Any]], run_stats: dict[str, 
                 "elements": [
                     {
                         "tag": "plain_text",
-                        "content": (
-                            f"漏斗统计：采集 {run_stats.get('collected', 0)} | "
-                            f"新增 {run_stats.get('inserted', 0)} | "
-                            f"初筛通过 {run_stats.get('triage_passed', 0)} | "
-                            f"归并 {run_stats.get('merged', 0)} | "
-                            f"新机会 {run_stats.get('scored', 0)}"
-                        ),
+                        "content": f"漏斗统计：{_format_stats_summary(run_stats)}",
                     }
                 ],
             }
@@ -151,11 +159,7 @@ def build_telegram_message(
     parts = [f"<b>📡 Opportunity Radar 每日高分机会 ({e(today)})</b>"]
 
     if run_stats:
-        parts.append(
-            f"<i>采集 {run_stats.get('collected', 0)} | 新增 {run_stats.get('inserted', 0)} | "
-            f"初筛 {run_stats.get('triage_passed', 0)} | 归并 {run_stats.get('merged', 0)} | "
-            f"新机会 {run_stats.get('scored', 0)}</i>"
-        )
+        parts.append(f"<i>{_format_stats_summary(run_stats)}</i>")
 
     for idx, opp in enumerate(opportunities, start=1):
         resonance = " 🔥 <b>跨平台共振</b>" if is_cross_platform_resonance(opp) else ""

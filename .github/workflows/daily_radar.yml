@@ -37,10 +37,11 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt
+          pip install -r backend/requirements.txt
 
       - name: Run Opportunity Radar pipeline
         env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
           LLM_PROVIDER: ${{ vars.LLM_PROVIDER || 'auto' }}
@@ -67,4 +68,4 @@ jobs:
           if [ -n "${{ github.event.inputs.sources }}" ]; then
             ARGS="$ARGS --sources ${{ github.event.inputs.sources }}"
           fi
-          python main.py $ARGS
+          cd backend && python main.py $ARGS

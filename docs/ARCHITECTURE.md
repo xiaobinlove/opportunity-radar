@@ -1,16 +1,20 @@
 # 技术架构与工程设计（ARCHITECTURE）
 
-## 1. 架构定位与设计原则
+## 1. 架构定位与演进原则
 
-本项目定位为**单人可维护的轻量级数据管道**，采用 Python 3.11+ 单体项目配合定时调度（GitHub Actions 或轻量 VPS Cron），不做微服务拆分，重点解决三个核心问题：
-1. **采集省心**：高反爬站点直接外包给 Apify / Firecrawl，不自建代理池与反爬对抗系统。
-2. **成本可控**：通过“轻量初筛 + 向量去重”拦截 85% 以上噪音，将强模型调用压到每天 30–50 条，整体月成本控制在 $8–$25。
-3. **高信噪比**：引入跨平台语义去重与“多源共振”加权，把单点吐槽升级为趋势信号。
+本项目采用渐进式单体演进路线，不做早期微服务过度拆分：
+- **v0.1 现状（已跑通）**：Python 3.11+ 单体管道脚本，支持 CLI 手动触发与 GitHub Actions 定时运行，内置 `InMemoryRepository` 试运行与 `SupabaseRepository` 持久化。
+- **v0.2–v1.0 演进（VPS 常驻化）**：面向自有 VPS 上的 **Docker Compose 常驻架构**（`postgres` + `api` + `web` + `caddy`），打通 Telegram 交互反馈、Web 机会工作台、Deep Dive 深挖 Agent 与半产品化情报出版。
+
+核心设计解决三个问题：
+1. **采集省心**：高反爬站点外包给 Apify / Firecrawl，不自建代理池与反爬对抗系统。
+2. **成本可控**：通过“轻量初筛 + 双层向量去重”拦截 85% 以上噪音，将强模型深评压到每天 30–50 条；同时为 Apify 和 Deep Dive Agent 设置硬性额度护栏。
+3. **高信噪比与可进化**：通过跨平台语义共振加权与 `dismissed` 高分负样本回流，把单点吐槽升级为趋势信号并持续校准评分模型。
 
 ## 2. 端到端数据流
 
 ```text
-[采集调度器] (Tier A API/RSS · Tier B Firecrawl · Tier C Apify)
+[采集调度器] (Tier A 免Key/直抓 · Tier B Firecrawl正文下钻 · Tier C Apify差评/定制)
       │
       ▼  URL 规范化 + SHA-256 硬去重 -> 写入 raw_signals (status=pending)
 [阶段 1：初筛去噪] (轻量模型 asyncio 并发 + 动态注入 blacklist_rules)
@@ -18,76 +22,105 @@
       ├─ pass=false -> 更新 raw_signals (status=rejected)
       │
       ▼  pass=true (提取 core_evidence)
-[向量语义去重] (Embedding -> Supabase pgvector 检索近 14 天余弦相似度 >= 0.88)
+[向量语义去重] (Embedding -> 批次内内存余弦去重 [v0.2] + 近 14 天数据库 pgvector 检索 >= 0.88)
       │
-      ├─ 命中已有机会 -> 原机会 mention_count + 1，追加 evidence_urls，跳过阶段 2
+      ├─ 命中已有/同批机会 -> mention_count + 1，追加 evidence_urls，跳过阶段 2
       │
       ▼  全新机会
-[阶段 2：深度评分] (强模型 5 维打分 + Pydantic 强校验 -> 写入 opportunities)
+[阶段 2：深度评分] (强模型 5 维打分 + 历史高分负样本校准 + Pydantic 强校验 -> 写入 opportunities)
       │
       ▼  筛选当日新增或共振升级且 total_score >= 75 的 Top 3-5
-[分发与反馈] (飞书 / Telegram 日报卡片 -> 人工标记有效或补充屏蔽词)
+[分发与闭环] (Telegram 独立交互卡片 / Web 工作台 -> 收藏/毙掉/拉黑 -> 触发 Deep Dive / 情报出版)
 ```
 
 ## 3. 核心模块设计
 
 ### 3.1 分级采集层（`collectors/`）
 
-所有采集器必须继承 `BaseCollector` 并输出统一的 `RawSignal` 模型，屏蔽不同平台的字段差异：
+所有采集器继承 `BaseCollector` 并输出统一的 `RawSignal` 模型（见 [backend/collectors/base.py](../backend/collectors/base.py)），屏蔽不同平台的字段差异：
 
 ```python
 from datetime import datetime
 from pydantic import BaseModel, HttpUrl
 
 class RawSignal(BaseModel):
-    source_platform: str        # 如 reddit / upwork / github / indiehackers
+    source_platform: str        # 如 reddit / upwork / github / indiehackers / shopify_app_store
     source_name: str            # 对应 sources.yaml 中的唯一名称
     url: HttpUrl                # 规范化后的原始链接
     title: str                  # 标题或摘要
-    raw_content: str            # 清洗后的纯文本/Markdown 正文（建议截断至 4000 字符）
+    raw_content: str            # 清洗后的纯文本/Markdown 正文（截断至 4000 字符）
     author: str | None = None
     engagement_meta: dict = {}  # 点赞、评论数、预算金额、Star 数等原始指标
     published_at: datetime | None = None
 ```
 
-按站点反爬难度分为三层：
-- **Tier A（免 Key 公开接口 / 直抓）**：Reddit（Arctic Shift 公开检索接口，无需旧版 OAuth Key；如需评论区/实时点赞可切至 Apify）、GitHub Trending。零成本、稳定。
-- **Tier B（网页正文提取）**：Firecrawl / Jina Reader。专门处理文章型站点（IndieHackers、Starter Story、垂直目录站），直接输出干净 Markdown。
-- **Tier C（托管爬虫服务）**：Apify Actors。专门处理强风控站点（Upwork、G2、Shopify 插件差评、Etsy、小红书、X），按量付费。
+按站点反爬难度与内容深度分为三层：
+- **Tier A（免 Key 公开接口 / 直抓）**：
+  - Reddit（Arctic Shift 公开检索接口；v0.2 增加命中主贴的 Top 10 评论区下钻）。
+  - GitHub Trending（网页直抓；v0.2 补抓仓库 `README.md` 摘要）。
+- **Tier B（网页正文提取）**：Firecrawl（已配置 Key，未配置时自动降级 Jina Reader）。v0.2 升级为“列表页发现 → URL 硬去重过滤 → 仅对新链接抓正文”的二级下钻模式，避免列表片段过浅。
+- **Tier C（托管爬虫服务）**：Apify Actors。专门处理强风控站点（Shopify App Store 差评、Chrome Web Store 差评、G2、Upwork、小红书），按量付费并强制设置单次 `maxItems` 上限。
 
-### 3.2 三层去重与“多源共振”机制（`pipeline/dedup.py`）
+### 3.2 数据持久化层（`db/`）—— VPS 自托管 PostgreSQL 为主
+
+- **推荐主方案（v0.2 落地）：VPS 自托管 PostgreSQL 16 + `pgvector`**
+  - 使用官方镜像 `pgvector/pgvector:pg16` 在 VPS Docker Compose 中运行，**零改造直接复用**现有 [backend/db/schema.sql](../backend/db/schema.sql) 的全部表结构、HNSW 向量索引与 `match_similar_opportunities` RPC/SQL 函数。
+  - 优势：无第三方 SaaS 行数/流量/休眠限制，容器内网毫秒级读写，商业情报与私有笔记完全自主可控。
+  - 在 `db/repository.py` 中新增 `PostgresRepository`（基于 `psycopg[binary,pool]` 通过 `DATABASE_URL` 直连），与现有 `SupabaseRepository`、`InMemoryRepository` 共享 `BaseRepository` 抽象接口。
+  - 运维护栏：VPS 宿主机/容器侧配置每日 `pg_dump` 压缩备份与 14 天轮转。
+- **备选兼容方案**：云托管 Supabase（配置 `SUPABASE_URL` / `SUPABASE_SERVICE_ROLE_KEY`）及本地调试内存模式（`--dry-run`）。
+
+### 3.3 三层去重与“多源共振”机制（`pipeline/dedup.py`）
 
 1. **第一层：URL 规范化与哈希硬去重**
    - 去除 `utm_*`、`ref`、`fbclid` 等追踪参数和末尾斜杠，计算 SHA-256 作为 `url_hash`。
    - 写入 `raw_signals` 表时使用 `ON CONFLICT (url_hash) DO NOTHING`。
-2. **第二层：向量语义去重**
-   - 仅对通过阶段 1 的信号，使用 `core_evidence`（而非整篇冗长原文）生成 `1536` 维 Embedding（如 `text-embedding-3-small` 或兼容维度）。
-   - 调用 Supabase RPC 函数 `match_similar_opportunities`，在过去 14 天入库的 `opportunities` 中检索余弦相似度 `>= 0.88` 的记录。
+2. **第二层：跨日 + 同批次向量语义去重**
+   - 仅对通过阶段 1 的信号，使用 `core_evidence` 生成 `1536` 维 Embedding。
+   - **跨日去重（v0.1 已实现）**：调用 `match_similar_opportunities`，在过去 14 天入库的 `opportunities` 中检索余弦相似度 `>= 0.88` 的记录。
+   - **同批次去重（v0.2 补齐）**：同一次运行中进入待深评的候选在落库前先做批次内内存余弦比对，相似度 `>= 0.88` 直接合并为多证据候选，彻底修复同日重复生成相似卡片的漏洞。
 3. **第三层：热度聚合与共振预警**
-   - 若命中已有机会：不调用阶段 2 强模型，直接将当前 URL 写入旧机会的 `evidence_urls` 数组，并将 `mention_count` 加 1、更新 `last_seen_at`。
+   - 若命中已有机会：不调用阶段 2 强模型，直接将当前 URL 追加到 `evidence_urls` 数组，并将 `mention_count` 加 1、更新 `last_seen_at`。
    - 当 `mention_count >= 3` 且涉及 2 个以上不同平台时，推送卡片自动标记为 **“🔥 跨平台共振”**，优先置顶展示。
 
-### 3.3 容错、限流与熔断策略
+### 3.4 容错、限流与熔断策略
 
-- **单源隔离**：`main.py` 遍历采集器时独立捕获异常并记录错误日志，单个数据源超时或反爬报错**不得中断**其他数据源及当日日报推送。
-- **指数退避重试**：所有外部 API（采集器、LLM、Supabase）统一使用 `tenacity` 重试 3 次（间隔 2s / 4s / 8s）。
-- **JSON 强校验**：阶段 1 与阶段 2 均开启模型原生的 Structured Outputs / JSON Mode，并用 `Pydantic` 做字段类型与分数范围校验（如 `total_score` 必须等于 5 个子分之和，防止大模型算术幻觉）。
-- **费用熔断**：单次运行硬编码 `MAX_DEEP_SCORE_PER_RUN = 50`，若某天出现异常流量爆发，按原始互动量或来源优先级截断，防止 API 账单失控。
+- **单源隔离**：`main.py` 遍历采集器时独立捕获异常并记录 `sources_config.last_error` 与 `pipeline_runs` 台账，单个数据源超时或报错**不得中断**其他源及当日日报推送。
+- **指数退避重试**：所有外部 API（采集器、LLM、数据库）统一使用 `tenacity` 重试 3 次（间隔 2s / 4s / 8s）。
+- **JSON 强校验**：阶段 1 与阶段 2 均开启 Structured Outputs / JSON Mode，并用 `Pydantic` 做字段类型与分数范围校验（强制用 5 维子分重新求和覆盖 `total_score`）。
+- **费用熔断**：硬编码 `MAX_DEEP_SCORE_PER_RUN = 50`，Apify 采集强制 `maxItems` 限制，v0.2 起 `pipeline_runs` 记录单次估算成本，超阈值触发告警。
 
-## 4. 定时调度与部署方案
+## 4. 定时调度与部署架构演进
 
-推荐使用 **GitHub Actions**（零服务器成本）：
-- Cron 表达式：`30 23 * * *`（UTC 23:30 = 北京时间次日早 07:30）。
-- 所有 API Key 存入 GitHub Repository Secrets。
-- 运行结束后，若 `main.py` 退出码非 0，通过飞书/Telegram 发送告警通知（或由 GitHub Actions 默认邮件告警）。
+### 方案 A：轻量无状态调度（v0.1 现状，适合临时试跑或纯脚本模式）
+- 使用 `.github/workflows/daily_radar.yml`（UTC 23:30 = 北京时间次日 07:30），结合托管 Supabase 或单次运行。
 
-## 5. 月度运行成本估算（日均 500 条原始信号）
+### 方案 B：VPS Docker Compose 常驻服务（v0.2–v1.0 主推生产架构）
+在自有 2C4G 轻量 VPS 上通过单份 `docker-compose.yml` 编排四个服务：
+1. `postgres`：`pgvector/pgvector:pg16`（挂载本地持久化数据卷 + 每日 `pg_dump` 备份任务）。
+2. `api`（v0.2 先行 Telegram Bot + 调度，v0.3 整合 FastAPI）：内置 `APScheduler` 定时采集打分、Telegram Bot Long-Polling 回调监听、REST API 与 v0.4 Deep Dive 异步任务。
+3. `web`（v0.3 上线）：Next.js + Tailwind + shadcn/ui 机会工作台与 v1.0 `/digest` 公开情报页。
+4. `caddy`（v0.3 上线）：自动申请 HTTPS 证书、反向代理与工作台基础访问鉴权。
+
+## 5. 月度运行成本估算
+
+### 5.1 轻量基线（v0.1 纯采集打分，无深挖与 VPS 费用）
 
 | 项目 | 日均消耗估算 | 月度预估费用 |
 | :--- | :--- | :--- |
-| 阶段 1 初筛（轻量模型） | 500 条 × ~800 tokens | $0.5 – $2.0 |
-| Embedding 向量化 | 60 条 × ~200 tokens | < $0.2 |
-| 阶段 2 深评（强推理模型） | 40 条 × ~2000 tokens | $2.5 – $6.0 |
-| Apify / Firecrawl 采集 | 每日定点抓取外包/差评 | $5.0 – $15.0（含免费额度） |
-| Supabase + GitHub Actions | 免费版额度内 | $0 |
-| **合计** | — | **$8 – $25 / 月** |
+| 阶段 1 初筛（轻量模型） | 500 条 × ~800 tokens | \$0.5 – \$2.0 |
+| Embedding 向量化 | 60 条 × ~200 tokens | < \$0.2（或免费额度内） |
+| 阶段 2 深评（强推理模型） | 40 条 × ~2000 tokens | \$2.5 – \$6.0 |
+| Apify / Firecrawl 采集 | 每日定点抓取 | \$5.0 – \$15.0（含免费额度） |
+| **小计** | — | **\$8 – \$23 / 月** |
+
+### 5.2 重度武装生产方案（v0.2–v1.0 VPS 常驻 + 差评矿山 + Deep Dive Agent）
+
+| 项目 | 用量估算 | 月度预估费用 |
+| :--- | :--- | :--- |
+| VPS 服务器（2C4G）+ 自托管 PostgreSQL | 常驻 `postgres` / `api` / `web` / `caddy` | \$10 – \$20 |
+| Apify 差评矿山（Shopify / Chrome / G2 / Upwork） | 每日按最新排序增量抓取（严格设 `maxItems` 上限） | \$20 – \$40 |
+| Firecrawl 正文下钻 | 仅抓取去重后的新案例正文（每日 ≤ 15 篇） | \$5 – \$15 |
+| 两段式 LLM 漏斗 + 评论/README 上下文 | 初筛 + 强模型深评 | \$5 – \$10 |
+| Deep Dive 深挖 Agent（v0.4） | 每周 2–4 份深度竞品与 MVP 研报（\$0.25/份） | \$3 – \$5 |
+| **合计** | 零 Supabase 托管费用 | **\$43 – \$90 / 月** |

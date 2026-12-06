@@ -19,3 +19,12 @@ Thumbs.db
 # Logs
 *.log
 logs/
+
+# Database & Backups
+backups/
+*.sql.gz
+pgdata/
+
+# Frontend (v0.3)
+web/node_modules/
+web/.next/

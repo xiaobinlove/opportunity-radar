@@ -8,7 +8,9 @@ from pydantic import BaseModel, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
-BASE_DIR = Path(__file__).resolve().parent.parent
+BACKEND_DIR = Path(__file__).resolve().parent.parent
+ROOT_DIR = BACKEND_DIR.parent
+BASE_DIR = BACKEND_DIR
 
 
 class GlobalSourceConfig(BaseModel):
@@ -33,12 +35,13 @@ class SourcesFileConfig(BaseModel):
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
-        env_file=str(BASE_DIR / ".env"),
+        env_file=(str(ROOT_DIR / ".env"), str(BACKEND_DIR / ".env")),
         env_file_encoding="utf-8",
         extra="ignore",
     )
 
-    # Supabase
+    # Database (推荐 VPS 自托管 PostgreSQL + pgvector；Supabase 作为托管备选)
+    database_url: str = ""
     supabase_url: str = ""
     supabase_service_role_key: str = ""
 
@@ -75,7 +78,13 @@ class Settings(BaseSettings):
     dedup_lookback_days: int = 14
     triage_concurrency: int = 5
     scorer_concurrency: int = 3
+    negative_sample_days: int = 30
+    negative_sample_limit: int = 5
     log_level: str = "INFO"
+
+    @property
+    def has_postgres(self) -> bool:
+        return bool(self.database_url.strip())
 
     @property
     def has_supabase(self) -> bool:

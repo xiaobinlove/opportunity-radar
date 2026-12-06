@@ -1,93 +1,103 @@
 # Opportunity Radar（深度采集版机会雷达）
 
-一个面向个人或小团队的自动化**商业机会发现与信号过滤系统**。不只盯独立开发 SaaS，同时覆盖 **AI 降维交付服务、虚拟数字商品/模板、跨市场信息差套利、以及开源生态红利**。
+一个面向个人或小团队的自动化**商业机会发现与信号过滤系统**。v0.1 已跑通主流程，当前进入 **v0.2 演进阶段**，聚焦 **「微工具 / 垂直小 SaaS / 浏览器与电商插件」** 赛道，并向 **VPS 常驻服务 + Web 工作台 + Deep Dive 深挖 Agent + 半产品化情报出版** 演进。
 
-系统核心不是做“资讯聚合器”，而是通过**多源深度采集 → 轻量模型去噪 → 向量语义去重与共振加权 → 强模型 5 维商业化打分**，每天自动把真正具备付费信号和落地路径的 Top 3–5 条机会推送到飞书/Telegram。
+系统核心不是做“资讯聚合器”，而是通过**多源深度采集 → 轻量模型去噪 → 同批次 + 跨日向量语义去重与共振加权 → 强模型 5 维商业化打分（带历史负样本自校准）**，每天自动把真正具备付费信号和产品化切入路径的 Top 3–5 条机会推送到 Telegram / 飞书。
 
 ## 文档导航
 
-- [技术架构与工程设计](docs/ARCHITECTURE.md)：系统分层架构、采集策略、三层去重、容错熔断与成本控制
-- [两段式 LLM 提示词规范](docs/PROMPTS.md)：阶段 1 初筛 Prompt、阶段 2 五维评分 Prompt 与结构化 JSON 约束
-- [高信噪比信息源清单](docs/DATA_SOURCES.md)：10 个精选数据源、分阶段接入节奏与避坑原则
-- [数据库建表与向量检索脚本](db/schema.sql)：Supabase（PostgreSQL + `pgvector`）完整 Schema 与语义去重 RPC
-- [数据源配置文件](config/sources.yaml)：首期 4 个核心源的开箱配置与扩展源模板
+- [产品版本设计与项目规划（v0.2 → v1.0）](docs/ROADMAP.md)：战略定位、VPS 自托管演进架构、数据源重构与 8 周里程碑排期
+- [技术架构与工程设计](docs/ARCHITECTURE.md)：系统分层架构、采集策略、三层去重、VPS 常驻部署与成本控制
+- [两段式 LLM 提示词规范](docs/PROMPTS.md)：阶段 1 初筛、阶段 2 五维评分（含 v0.2 SaaS/插件专属校准与负样本反例注入）
+- [高信噪比信息源清单](docs/DATA_SOURCES.md)：聚焦 SaaS/插件的 P0/P1/P2 数据源矩阵、深度下钻与避坑原则
+- [数据库建表与向量检索脚本](backend/db/schema.sql)：PostgreSQL + `pgvector` 完整 Schema（及 [迁移脚本目录](backend/db/migrations/)）
+- [数据源配置文件](backend/config/sources.yaml)：核心数据源与扩展源配置
 
-## 目标代码目录结构
+## 当前项目目录结构（Monorepo）
 
 ```text
 opportunity-radar/
-├── docs/
-│   ├── ARCHITECTURE.md       # 技术方案与工程设计
-│   ├── PROMPTS.md            # 两段式提示词与输出 Schema
-│   └── DATA_SOURCES.md       # 信息源清单与采集策略
-├── config/
-│   └── sources.yaml          # 数据源清单、关键词与抓取频率
-├── db/
-│   ├── schema.sql            # Supabase 建表与向量索引脚本
-│   └── repository.py         # （待开发）数据读写与相似检索封装
-├── collectors/
-│   ├── base.py               # （待开发）BaseCollector 抽象类与 RawSignal 模型
-│   ├── reddit_collector.py   # （待开发）Tier A: Reddit / GitHub / RSS
-│   ├── web_collector.py      # （待开发）Tier B: Firecrawl / Jina Reader
-│   └── apify_collector.py    # （待开发）Tier C: Upwork / G2 / 小红书 / Etsy
-├── pipeline/
-│   ├── triage.py             # （待开发）阶段 1：轻量模型初筛（asyncio 并发）
-│   ├── dedup.py              # （待开发）Embedding 生成与 pgvector 语义去重
-│   ├── scorer.py             # （待开发）阶段 2：强模型 5 维评分（Pydantic 强校验）
-│   └── notifier.py           # （待开发）飞书 / Telegram 卡片渲染与每日 Top N 推送
-├── main.py                   # （待开发）端到端编排入口
-├── requirements.txt          # （待开发）Python 依赖清单
-├── .env.example              # （待开发）环境变量模板
+├── backend/                     # Python 后端、采集管道与测试（完全自包含）
+│   ├── collectors/              # 分级采集层（Tier A Reddit/GitHub · Tier B Firecrawl · Tier C Apify）
+│   ├── config/                  # settings.py（兼容根目录 .env）& sources.yaml
+│   ├── db/
+│   │   ├── migrations/          # 有序幂等 SQL 迁移（001_init.sql, 002_v02_runs_and_workflow.sql）
+│   │   ├── schema.sql           # PostgreSQL + pgvector 初始建表脚本
+│   │   └── repository.py        # PostgresRepository / SupabaseRepository / InMemoryRepository
+│   ├── pipeline/
+│   │   ├── llm_client.py        # 多模型路由（DeepSeek / Gemini / OpenAI 兼容）与本地 Embedding 兜底
+│   │   ├── triage.py            # 阶段 1：SaaS/插件聚焦初筛
+│   │   ├── dedup.py             # 跨日 + 同批次向量语义去重
+│   │   ├── scorer.py            # 阶段 2：5 维产品化打分 + 历史高分负样本反例注入
+│   │   └── notifier.py          # Telegram / 飞书卡片渲染与每日 Top N 推送
+│   ├── tests/
+│   │   └── test_pipeline.py     # 离线单测与全漏斗集成测试
+│   ├── Dockerfile
+│   ├── main.py                  # CLI 管道编排入口
+│   ├── pyproject.toml
+│   └── requirements.txt
+├── infra/
+│   └── scripts/
+│       └── backup_db.sh         # VPS PostgreSQL 每日 pg_dump 压缩备份与 14 天轮转
+├── docs/                        # 项目规划与架构文档
+├── docker-compose.yml           # VPS 容器编排（pgvector/pgvector:pg16 + backend）
+├── .env.example                 # 环境变量模板
+├── .gitignore
+├── README.md
 └── .github/workflows/
-    └── daily_radar.yml       # （待开发）GitHub Actions 每日定时触发
+    └── daily_radar.yml          # GitHub Actions 定时运行模板
 ```
 
-## 开发前环境准备
+## 环境准备与数据库选项
 
-### 1. 基础设施账号
-- **Supabase**：新建免费项目，在 SQL Editor 中执行 `db/schema.sql`。
-- **大模型 API**：准备 1 个轻量初筛模型 + 1 个强推理模型 + 1 个 Embedding 模型（如 Gemini / OpenAI / DeepSeek）。
+### 1. 数据库底座（三选一）
+- **方案 A：VPS 自托管 PostgreSQL 16 + `pgvector`（推荐，v0.2 已支持）**
+  - 在本地或 VPS 根目录直接启动数据库容器（首次启动会自动按顺序执行 `backend/db/migrations/*.sql`）：
+    ```bash
+    docker compose up -d postgres
+    ```
+  - 在 `.env` 中配置 `POSTGRES_USER`、`POSTGRES_PASSWORD`、`POSTGRES_DB` 与 `DATABASE_URL`（示例见 `.env.example`），程序将自动启用 `PostgresRepository`。
+  - 定期备份可执行 `./infra/scripts/backup_db.sh`。
+- **方案 B：Supabase（云托管可选）**
+  - 在 SQL Editor 中依次执行 `backend/db/migrations/001_init.sql` 与 `002_v02_runs_and_workflow.sql`，配置 `SUPABASE_URL` 与 `SUPABASE_SERVICE_ROLE_KEY`。
+- **方案 C：本地内存模式（试运行 / 单测）**
+  - 未配置 `DATABASE_URL` / Supabase 或运行 `--dry-run` 时，自动切换为 `InMemoryRepository`。
+
+### 2. 模型、采集与推送配置
+- **大模型与向量**：支持 DeepSeek / Gemini / OpenAI 及兼容代理（见 `.env.example`）。
 - **采集工具**：
-  - Tier A（Reddit / GitHub）：免付费、免申请官方 Key（Reddit 走 Arctic Shift 公开检索接口，GitHub Trending 网页直抓）。
-  - Tier B（IndieHackers 等网页）：Firecrawl 或 Jina Reader API Key。
-  - Tier C（Upwork / G2 / 小红书等）：Apify 账号（每月自带免费额度起步）。
-- **推送渠道**：飞书群自定义机器人 Webhook 或 Telegram Bot Token + Chat ID。
+  - Tier A（Reddit / GitHub）：免 Key（Arctic Shift 接口 + 网页直抓）。
+  - Tier B（IndieHackers 等网页）：Firecrawl API Key（未配置时自动降级 Jina Reader）。
+  - Tier C（Shopify App Store / Chrome Web Store / Upwork / G2 等）：Apify API Token。
+- **推送渠道**：Telegram Bot Token + Chat ID（内部交互主阵地）或飞书群自定义机器人 Webhook。
 
-### 2. 推荐环境变量
+## 本地运行与测试
 
-```env
-# Supabase
-SUPABASE_URL=
-SUPABASE_SERVICE_ROLE_KEY=
+```bash
+# 安装后端依赖（使用 uv 管理虚拟环境）
+uv pip install --python .venv/bin/python -r backend/requirements.txt
 
-# LLM & Embedding
-LLM_TRIAGE_MODEL=gemini-2.5-flash
-LLM_SCORER_MODEL=gemini-2.5-pro
-EMBEDDING_MODEL=text-embedding-3-small
-OPENAI_API_KEY=
-GEMINI_API_KEY=
+# 运行离线单元测试（需在 backend/ 目录执行）
+cd backend && ../.venv/bin/pytest -v
 
-# Collectors
-APIFY_API_TOKEN=
-FIRECRAWL_API_KEY=
-REDDIT_API_BASE_URL=https://arctic-shift.photon-reddit.com/api/posts/search
-REDDIT_USER_AGENT=opportunity-radar/0.1
+# 本地试运行（内存仓库 + 控制台打印日报，不写库也不发外部推送）
+cd backend && ../.venv/bin/python main.py --dry-run
 
-# Notifier
-FEISHU_WEBHOOK_URL=
-TELEGRAM_BOT_TOKEN=
-TELEGRAM_CHAT_ID=
+# 仅跑指定数据源
+cd backend && ../.venv/bin/python main.py --dry-run --sources reddit_pain_points,github_trending_ai_tools
 
-# Pipeline Guardrails
-MAX_DEEP_SCORE_PER_RUN=50
-MIN_PUSH_SCORE=75
-SIMILARITY_THRESHOLD=0.88
+# 仅采集 / 跳过采集仅处理 pending 信号 / 不发送推送
+cd backend && ../.venv/bin/python main.py --only-collect
+cd backend && ../.venv/bin/python main.py --skip-collect
+cd backend && ../.venv/bin/python main.py --no-push
 ```
 
-## 推荐开发里程碑（1 周落地）
+## 版本演进里程碑
 
-1. **Day 1（底座）**：执行 `db/schema.sql`，完成 `db/repository.py` 与 `collectors/base.py` 的 `RawSignal` 数据结构。
-2. **Day 2–3（采集）**：先跑通首期 4 个核心源（Reddit、GitHub Trending、IndieHackers、Upwork），验证原始数据成功去重写入 `raw_signals`。
-3. **Day 4–5（漏斗）**：实现 `triage.py`（阶段 1 初筛）、`dedup.py`（向量相似度归并）、`scorer.py`（阶段 2 五维打分 + Pydantic 强校验）。
-4. **Day 6（推送）**：实现 `notifier.py` 每日 Top 5 卡片推送，配置 GitHub Actions 定时运行。
-5. **Day 7（调优）**：用首周真实数据迭代 `blacklist_rules` 与 Prompt，确认信噪比达标后再开启 `config/sources.yaml` 中的第二周扩展源。
+- **v0.1（已完成）**：跑通分级采集、URL 硬去重、两段式 AI 漏斗、向量语义去重与 Telegram/飞书推送主流程。
+- **v0.2（进行中 · Milestone 0 已落地）**：完成 Monorepo 目录重组、VPS PostgreSQL + `pgvector` 底座、`pipeline_runs` 台账、同批去重修复与 SaaS/插件专属 Prompt + 负样本自动注入；接下来推进 **Milestone 1（深度数据源下钻）** 与 **Milestone 2（Telegram 交互按钮闭环）**。
+- **v0.3（Week 3–4）**：FastAPI + Next.js 工作台上线，Docker Compose 常驻部署至 VPS。
+- **v0.4（Week 5–6）**：Deep Dive 一键深挖 Agent（联网竞品矩阵 + 7 天 MVP 蓝图 + 冷启动资产包）。
+- **v1.0（Week 7–8）**：周度趋势聚类周报 + 多渠道情报出版器（Telegram 私域 / 小红书 / 公众号 / 知识星球）+ 对外展示墙。
+
+详细设计与排期请查阅 [产品版本设计与项目规划（ROADMAP.md）](docs/ROADMAP.md)。

@@ -7,7 +7,14 @@ import pytest
 
 from collectors.reddit_collector import RedditCollector
 from config.settings import GlobalSourceConfig, Settings, SourceConfig, load_sources_config
-from db.repository import InMemoryRepository, compute_url_hash, normalize_url
+from db.repository import (
+    InMemoryRepository,
+    PostgresRepository,
+    compute_url_hash,
+    create_repository,
+    format_pgvector,
+    normalize_url,
+)
 from pipeline.dedup import run_semantic_dedup
 from pipeline.llm_client import (
     LLMClient,
@@ -27,6 +34,10 @@ from pipeline.triage import run_triage
 
 class FakeLLMClient:
     """离线测试用 Mock LLMClient，模拟两段式打分与向量化。"""
+
+    def __init__(self) -> None:
+        self.scorer_system_prompts: list[str] = []
+        self.scorer_calls: int = 0
 
     async def chat_json(
         self,
@@ -51,29 +62,31 @@ class FakeLLMClient:
                 "core_evidence": "Shopify 商家抱怨竞品插件月费 $99 太贵，求轻量替代品",
             }
 
+        self.scorer_calls += 1
+        self.scorer_system_prompts.append(system_prompt)
         # 阶段 2：故意返回一个算错的 total_score（999），验证 Pydantic 是否自动重算覆盖
         return {
             "title": "Shopify 轻量发票自动生成插件",
-            "category": "付费痛点-微工具/SaaS",
+            "category": "浏览器/电商插件",
             "total_score": 999,
             "scores": {
                 "willingness_to_pay": 26,
-                "ai_leverage": 20,
-                "validation_speed": 17,
-                "competition_gap": 11,
-                "acquisition_clarity": 8,
+                "mvp_feasibility": 20,
+                "competition_gap": 17,
+                "acquisition_clarity": 11,
+                "retention_compounding": 8,
             },
             "target_audience": "月销 $5k–$50k 的中小 Shopify 独立站卖家",
             "pain_point_summary": "现有发票插件月费高达 $99 且功能臃肿，卖家只需自动生成多语言 PDF 发票。",
-            "monetization_model": "月订阅 $9–$19 美元或一次性买断模板 $29",
-            "mvp_action": "1. 在 r/shopify 发帖征集 10 个痛点字段；2. 用轻量脚本+落地页预售；3. 手动/半自动交付首批付费单。",
-            "acquisition_channel": "Reddit r/shopify、Shopify 社区与插件差评区",
+            "monetization_model": "月订阅 $9–$19 美元或一次性买断 $29",
+            "mvp_action": "1. 在 r/shopify 发帖征集 10 个痛点字段；2. 用轻量脚本+落地页预售；3. 上架 Shopify 轻量插件。",
+            "acquisition_channel": "Reddit r/shopify、Shopify 应用商店关键词与插件差评区",
             "risks_and_traps": "需兼容欧洲 VAT 税率规则，避免后期客服成本过高",
             "tags": ["Shopify", "微SaaS", "平替"],
         }
 
     async def embed(self, text: str) -> list[float]:
-        # 返回固定单位向量，方便验证第 2 条相似信号命中语义去重
+        # 返回固定单位向量，方便验证相似信号命中语义去重
         return [1.0, 0.0, 0.0, 0.0]
 
 
@@ -141,23 +154,23 @@ def test_cli_proxy_url_routing_and_local_embedding() -> None:
 def test_opportunity_card_recalculates_total_score() -> None:
     card = OpportunityCard.model_validate(
         {
-            "title": "测试机会",
-            "category": "AI服务/工作流交付",
+            "title": "测试微工具机会",
+            "category": "微工具/垂直SaaS",
             "total_score": 100,  # 故意错填
             "scores": {
                 "willingness_to_pay": 25,
-                "ai_leverage": 22,
-                "validation_speed": 16,
-                "competition_gap": 10,
-                "acquisition_clarity": 8,
+                "mvp_feasibility": 22,
+                "competition_gap": 16,
+                "acquisition_clarity": 10,
+                "retention_compounding": 8,
             },
-            "target_audience": "电商卖家",
-            "pain_point_summary": "人工写商品详情页耗时。",
-            "monetization_model": "按单收费 299 元",
-            "mvp_action": "咸鱼上架接单",
-            "acquisition_channel": "闲鱼与小红书",
-            "risks_and_traps": "低价内卷",
-            "tags": ["AI交付"],
+            "target_audience": "独立站卖家",
+            "pain_point_summary": "多语言发票导出依赖重型昂贵插件。",
+            "monetization_model": "月订阅 $12",
+            "mvp_action": "Chrome/Shopify 轻量插件 MVP",
+            "acquisition_channel": "Shopify App Store 与 r/shopify",
+            "risks_and_traps": "需兼容税率规则",
+            "tags": ["SaaS", "平替"],
         }
     )
     assert card.total_score == 81
@@ -226,7 +239,7 @@ async def test_full_funnel_triage_dedup_score_and_resonance() -> None:
     )
     fake_llm = FakeLLMClient()
 
-    # 插入 3 条信号：1 条噪音 + 2 条跨平台相似机会
+    # 插入 3 条信号：2 条重复 URL（保留 1 条）+ 1 条噪音
     inserted = repo.insert_raw_signals(
         [
             {
@@ -261,9 +274,12 @@ async def test_full_funnel_triage_dedup_score_and_resonance() -> None:
     assert rejected == 1
     assert triage_err == 0
 
-    candidates, merged, dedup_err = await run_semantic_dedup(triaged, repo, fake_llm, settings)
+    candidates, db_merged, batch_merged, dedup_err = await run_semantic_dedup(
+        triaged, repo, fake_llm, settings
+    )
     assert len(candidates) == 1
-    assert merged == 0
+    assert db_merged == 0
+    assert batch_merged == 0
     assert dedup_err == 0
 
     created, score_err = await run_deep_scoring(candidates, repo, fake_llm, settings)
@@ -271,7 +287,7 @@ async def test_full_funnel_triage_dedup_score_and_resonance() -> None:
     assert score_err == 0
     assert created[0]["total_score"] == 82
 
-    # 第二轮：来自不同平台（upwork）的 2 条相似信号，应归并到同一机会并触发跨平台共振
+    # 第二轮：来自不同平台（upwork & indiehackers）的 2 条相似信号，应归并到同一旧机会并触发跨平台共振
     repo.insert_raw_signals(
         [
             {
@@ -292,9 +308,12 @@ async def test_full_funnel_triage_dedup_score_and_resonance() -> None:
     )
     pending2 = repo.get_pending_raw_signals()
     triaged2, _, _ = await run_triage(pending2, repo, fake_llm, settings)
-    candidates2, merged2, _ = await run_semantic_dedup(triaged2, repo, fake_llm, settings)
+    candidates2, db_merged2, batch_merged2, _ = await run_semantic_dedup(
+        triaged2, repo, fake_llm, settings
+    )
     assert len(candidates2) == 0
-    assert merged2 == 2
+    assert db_merged2 == 2
+    assert batch_merged2 == 0
 
     to_push = repo.get_opportunities_to_push(min_score=75, limit=5)
     assert len(to_push) == 1
@@ -302,13 +321,161 @@ async def test_full_funnel_triage_dedup_score_and_resonance() -> None:
     assert opp["mention_count"] == 3
     assert is_cross_platform_resonance(opp) is True
 
-    # 验证飞书卡片、Telegram HTML、Markdown 日报均能正常渲染并带共振标记
+    # 验证飞书卡片、Telegram HTML、Markdown 日报均能正常渲染并带共振标记与新 5 维指标
     feishu_card = build_feishu_card(to_push, {"collected": 3, "scored": 1})
     assert feishu_card["msg_type"] == "interactive"
     assert "跨平台共振" in str(feishu_card)
+    assert "MVP可行性" in str(feishu_card)
 
     tg_msg = build_telegram_message(to_push, {"collected": 3, "scored": 1})
     assert "跨平台共振" in tg_msg
+    assert "MVP可行性" in tg_msg
 
-    md = render_markdown_digest(to_push, {"collected": 3, "scored": 1})
+    md = render_markdown_digest(to_push, {"collected": 3, "scored": 1, "batch_merged": 1})
     assert "跨平台共振" in md
+    assert "同批合并 1 条" in md
+
+
+@pytest.mark.asyncio
+async def test_same_batch_semantic_dedup_merges_before_scoring() -> None:
+    repo = InMemoryRepository()
+    settings = Settings(similarity_threshold=0.88, min_push_score=75)
+    fake_llm = FakeLLMClient()
+
+    inserted = repo.insert_raw_signals(
+        [
+            {
+                "source_platform": "reddit",
+                "source_name": "reddit_pain_points",
+                "url": "https://reddit.com/r/shopify/batch-1",
+                "title": "Need cheaper Shopify invoice plugin",
+                "raw_content": "Shopify invoice plugin is too expensive",
+            },
+            {
+                "source_platform": "shopify_app_store",
+                "source_name": "shopify_app_low_ratings",
+                "url": "https://apps.shopify.com/some-invoice-app/reviews/999",
+                "title": "1-star review: invoice app overpriced",
+                "raw_content": "Charging $99/mo just for PDF invoices is crazy",
+            },
+        ]
+    )
+    assert len(inserted) == 2
+
+    pending = repo.get_pending_raw_signals()
+    triaged, _, _ = await run_triage(pending, repo, fake_llm, settings)
+    assert len(triaged) == 2
+
+    candidates, db_merged, batch_merged, dedup_err = await run_semantic_dedup(
+        triaged, repo, fake_llm, settings
+    )
+    assert dedup_err == 0
+    assert db_merged == 0
+    assert batch_merged == 1
+    assert len(candidates) == 1
+    assert len(candidates[0].merged_signals) == 1
+
+    created, score_err = await run_deep_scoring(candidates, repo, fake_llm, settings)
+    assert score_err == 0
+    assert fake_llm.scorer_calls == 1
+    assert len(created) == 1
+
+    opp = created[0]
+    assert opp["mention_count"] == 2
+    assert len(opp["evidence_urls"]) == 2
+    assert set(opp["source_platforms"]) == {"reddit", "shopify_app_store"}
+
+    statuses = {sig["status"] for sig in repo.raw_signals.values()}
+    assert statuses == {"scored", "merged"}
+
+
+@pytest.mark.asyncio
+async def test_negative_samples_injected_into_scorer_prompt() -> None:
+    repo = InMemoryRepository()
+    settings = Settings(
+        similarity_threshold=0.88,
+        min_push_score=75,
+        negative_sample_days=30,
+        negative_sample_limit=5,
+    )
+    fake_llm = FakeLLMClient()
+
+    # 预先写入 1 条人工毙掉的历史高分机会
+    repo.create_opportunity(
+        {
+            "title": "泛 AI 提示词合集 PDF 售卖",
+            "category": "跨市场产品化",
+            "total_score": 85,
+            "scores": {
+                "willingness_to_pay": 25,
+                "mvp_feasibility": 24,
+                "competition_gap": 15,
+                "acquisition_clarity": 12,
+                "retention_compounding": 9,
+            },
+            "target_audience": "自媒体新手",
+            "pain_point_summary": "售卖一次性提示词合集包，无软件留存壁垒",
+            "monetization_model": "单次 $9.9",
+            "mvp_action": "做落地页",
+            "acquisition_channel": "小红书",
+            "risks_and_traps": "同质化严重",
+            "core_evidence": "Prompt bundle",
+            "user_feedback": "dismissed",
+            "user_notes": "纯资料包没有产品复利，不要推",
+        }
+    )
+
+    repo.insert_raw_signals(
+        [
+            {
+                "source_platform": "reddit",
+                "source_name": "reddit_pain_points",
+                "url": "https://reddit.com/r/SaaS/999",
+                "title": "Looking for lightweight Chrome extension for tab export",
+                "raw_content": "Happy to pay $10/mo for a clean tool",
+            }
+        ]
+    )
+    pending = repo.get_pending_raw_signals()
+    triaged, _, _ = await run_triage(pending, repo, fake_llm, settings)
+    candidates, _, _, _ = await run_semantic_dedup(triaged, repo, fake_llm, settings)
+    created, err = await run_deep_scoring(candidates, repo, fake_llm, settings)
+
+    assert err == 0
+    assert len(created) == 1
+    assert len(fake_llm.scorer_system_prompts) == 1
+    injected_prompt = fake_llm.scorer_system_prompts[0]
+    assert "历史高分误判反例" in injected_prompt
+    assert "泛 AI 提示词合集 PDF 售卖" in injected_prompt
+    assert "纯资料包没有产品复利" in injected_prompt
+
+
+def test_pipeline_run_tracking_and_repository_routing() -> None:
+    assert format_pgvector([1.0, -0.5]) == "[1.0,-0.5]"
+
+    repo = InMemoryRepository()
+    run_row = repo.create_pipeline_run()
+    assert run_row["status"] == "running"
+    run_id = run_row["id"]
+
+    repo.finish_pipeline_run(
+        run_id=run_id,
+        status="completed",
+        source_stats={"reddit_pain_points": {"collected": 10, "inserted": 4, "error": None}},
+        funnel_stats={"collected": 10, "scored": 1},
+        estimated_cost_usd=0.05,
+    )
+    saved_run = repo.pipeline_runs[run_id]
+    assert saved_run["status"] == "completed"
+    assert saved_run["finished_at"] is not None
+    assert saved_run["source_stats_json"]["reddit_pain_points"]["inserted"] == 4
+
+    # 验证 create_repository 的 dry_run 与空配置兜底路由
+    empty_settings = Settings(database_url="", supabase_url="", supabase_service_role_key="")
+    assert isinstance(create_repository(empty_settings, dry_run=True), InMemoryRepository)
+    assert isinstance(create_repository(empty_settings, dry_run=False), InMemoryRepository)
+
+    pg_settings = Settings(database_url="postgresql://radar:pass@localhost:5432/opportunity_radar")
+    assert pg_settings.has_postgres is True
+    assert isinstance(create_repository(pg_settings, dry_run=True), InMemoryRepository)
+    assert PostgresRepository is not None
