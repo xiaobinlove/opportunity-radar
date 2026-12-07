@@ -144,8 +144,17 @@ docker compose --profile app up -d
 
 # 如需补跑增量 SQL 迁移（幂等可重复执行）
 docker exec -i opportunity_radar_postgres psql -U radar -d opportunity_radar < backend/db/migrations/004_v10_digest_editions.sql
+docker exec -i opportunity_radar_postgres psql -U radar -d opportunity_radar < backend/db/migrations/005_v12_feedback_learning.sql
 
 # 查看 API / Bot 日志
 docker logs --tail 50 opportunity_radar_api
 docker logs --tail 50 opportunity_radar_bot
 ```
+
+---
+
+## 6. v1.2 自进化学习与偏好校准
+
+- 在 Web 列表/详情页或 Telegram 卡片点击 `⭐ 收藏` / `👎 毙掉` 时，建议顺手点选 1–2 个快捷理由标签或附带一句话说明；
+- 系统会自动在阶段 2 打分前检索向量最相似的 Top 2 正例与 Top 2 反例动态注入 Prompt；
+- 进入 `/sources` 页面可查看各平台真实 **收藏率 / 高分误报率**，并点击 **「一键从反馈提炼」** 更新或手动编辑个人选品偏好画像（同步影响阶段 1 初筛与阶段 2 打分）。

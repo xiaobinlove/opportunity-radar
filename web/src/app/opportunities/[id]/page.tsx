@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import { useToast } from "@/components/AppShell";
 import { DeepDiveReportPanel } from "@/components/DeepDiveReportPanel";
+import { FeedbackReasonModal } from "@/components/FeedbackReasonModal";
 import {
   FeedbackBadge,
   isResonance,
@@ -58,6 +59,9 @@ export default function OpportunityDetailPage() {
   const [loading, setLoading] = useState(true);
   const [savingNotes, setSavingNotes] = useState(false);
   const [triggeringDive, setTriggeringDive] = useState(false);
+  const [reasonModalMode, setReasonModalMode] = useState<"starred" | "dismissed" | null>(
+    null
+  );
   const [error, setError] = useState<string | null>(null);
 
   const loadDetail = useCallback(async () => {
@@ -132,14 +136,19 @@ export default function OpportunityDetailPage() {
     workflow_stage?: WorkflowStage;
     user_notes?: string;
     is_public?: boolean;
+    feedback_tags?: string[];
   }) => {
     if (!opp) return;
     try {
       const updated = await patchOpportunity(opp.id, payload);
       setOpp((prev) => (prev ? { ...prev, ...updated } : null));
-      if (payload.user_feedback === "starred") pushToast("⭐ 已收藏", "success");
+      if (payload.user_notes !== undefined) {
+        setNotes(payload.user_notes);
+      }
+      if (payload.user_feedback === "starred")
+        pushToast("⭐ 已收藏，AI 将据此强化同类机会识别", "success");
       else if (payload.user_feedback === "dismissed")
-        pushToast("👎 已毙掉，将纳入后续负样本反例池", "success");
+        pushToast("👎 已毙掉，已纳入动态负样本校准", "success");
       else if (payload.workflow_stage)
         pushToast(`工作流阶段已切换为：${WORKFLOW_STAGE_LABELS[payload.workflow_stage]}`, "success");
       else if (payload.is_public !== undefined)
@@ -203,6 +212,14 @@ export default function OpportunityDetailPage() {
               </span>
               {isResonance(opp.mention_count, opp.source_platforms) && <ResonanceBadge />}
               <FeedbackBadge feedback={opp.user_feedback} />
+              {(opp.feedback_tags || []).map((tag) => (
+                <span
+                  key={tag}
+                  className="px-2 py-0.5 rounded-full text-[11px] bg-amber-500/10 text-amber-200 border border-amber-500/30"
+                >
+                  {tag}
+                </span>
+              ))}
             </div>
             <h1 className="text-2xl font-bold text-white tracking-tight">{opp.title}</h1>
             <div className="text-xs text-slate-400 flex flex-wrap gap-3">
@@ -239,7 +256,7 @@ export default function OpportunityDetailPage() {
               )}
             </button>
             <button
-              onClick={() => handlePatch({ user_feedback: "starred" })}
+              onClick={() => setReasonModalMode("starred")}
               className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold border transition-colors ${
                 opp.user_feedback === "starred"
                   ? "bg-emerald-500/20 text-emerald-300 border-emerald-500/40"
@@ -250,7 +267,7 @@ export default function OpportunityDetailPage() {
               {opp.user_feedback === "starred" ? "已收藏" : "收藏机会"}
             </button>
             <button
-              onClick={() => handlePatch({ user_feedback: "dismissed" })}
+              onClick={() => setReasonModalMode("dismissed")}
               className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold border transition-colors ${
                 opp.user_feedback === "dismissed"
                   ? "bg-rose-500/20 text-rose-300 border-rose-500/40"
@@ -432,6 +449,28 @@ export default function OpportunityDetailPage() {
           </div>
         </div>
       </div>
+
+      {reasonModalMode && (
+        <FeedbackReasonModal
+          mode={reasonModalMode}
+          opportunityTitle={opp.title}
+          initialTags={opp.feedback_tags}
+          initialNotes={notes}
+          onConfirm={async (tags, customNotes) => {
+            await handlePatch({
+              user_feedback: reasonModalMode,
+              feedback_tags: tags,
+              user_notes: customNotes || undefined,
+            });
+            setReasonModalMode(null);
+          }}
+          onSkip={async () => {
+            await handlePatch({ user_feedback: reasonModalMode });
+            setReasonModalMode(null);
+          }}
+          onClose={() => setReasonModalMode(null)}
+        />
+      )}
     </div>
   );
 }

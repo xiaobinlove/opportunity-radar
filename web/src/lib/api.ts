@@ -9,6 +9,8 @@ import type {
   OpportunityDetail,
   OpportunityReport,
   PipelineRun,
+  PreferenceProfile,
+  PreferencesResponse,
   PublicDigestResponse,
   SchedulerStatus,
   SourceHealth,
@@ -151,6 +153,7 @@ export function patchOpportunity(
     workflow_stage?: WorkflowStage;
     user_notes?: string;
     is_public?: boolean;
+    feedback_tags?: string[];
   }
 ) {
   return requestJson<Opportunity>(`/api/opportunities/${encodeURIComponent(id)}`, {
@@ -232,6 +235,28 @@ export function fetchNegativeSamples() {
   return requestJson<{ items: NegativeSample[]; total: number }>(
     "/api/negative-samples"
   );
+}
+
+export function fetchPreferences() {
+  return requestJson<PreferencesResponse>("/api/preferences");
+}
+
+export function savePreferenceProfile(payload: {
+  summary_md: string;
+  preferred_patterns: string[];
+  rejected_patterns: string[];
+  suggested_blacklist: string[];
+}) {
+  return requestJson<PreferenceProfile>("/api/preferences", {
+    method: "PUT",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function distillPreferenceProfile() {
+  return requestJson<PreferenceProfile>("/api/preferences/distill", {
+    method: "POST",
+  });
 }
 
 export function fetchDigests(limit = 20) {

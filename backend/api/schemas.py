@@ -12,6 +12,14 @@ class OpportunityPatchRequest(BaseModel):
     ] | None = None
     user_notes: str | None = Field(default=None, max_length=10000)
     is_public: bool | None = None
+    feedback_tags: list[str] | None = None
+
+
+class PreferenceProfileUpdateRequest(BaseModel):
+    summary_md: str = Field(min_length=1, max_length=4000)
+    preferred_patterns: list[str] = Field(default_factory=list)
+    rejected_patterns: list[str] = Field(default_factory=list)
+    suggested_blacklist: list[str] = Field(default_factory=list)
 
 
 class BlacklistCreateRequest(BaseModel):

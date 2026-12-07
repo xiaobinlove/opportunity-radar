@@ -139,5 +139,9 @@ docker compose --profile app --profile prod up -d --build
   - **免费高信噪比数据源扩容 & Apify 智能省钱**：新增 `HackerNewsCollector`（`Ask HN` / `Show HN`）与 `ProductHuntCollector`（Atom Feed），扩充 Shopify 12 款 / Chrome 9 款差评标的池并启用有状态游标轮换（`rotation_cursor`）与自适应动态冷却退避（空跑 `24h → 48h → 96h → 168h` 指数拉长，高产自动回弹）；
   - **真实成本记账与每日预算熔断（`DAILY_BUDGET_USD`）**：累计每次 LLM Token 与采集调用估算花销写入 `pipeline_runs.estimated_cost_usd`，超额自动跳过付费链路并告警；
   - **在线数据源调优 & 周报定时草稿**：`/sources` 新增 JSON 参数编辑器且不覆盖重启同步；新增每周日定时生成周报草稿并向私域 Bot 发送审稿提醒。
+- **v1.2（已完成）**：
+  - **带理由反馈闭环（Web + Telegram）**：收藏 / 毙掉时支持快捷原因标签（`feedback_tags`）与一句话补充，数据增量迁移 `005_v12_feedback_learning.sql`（公开接口 `/api/public/digest` 严格脱敏不泄露）；
+  - **向量动态 Few-Shot 校准 & AI 选品偏好画像（`backend/agents/learner.py`）**：打分前按向量相似度动态检索 Top 2 相似历史收藏与毙掉案例，并将提炼出的个人选品偏好画像（`preference_profiles`）同时注入阶段 1 初筛与阶段 2 打分；
+  - **源收藏率 / 高分误报率矩阵**：在 `/sources` 同屏监控各平台真实转化质量，并支持在线微调偏好画像与正反样本校准池。
 
 详细设计与排期请查阅 [产品版本设计与项目规划（ROADMAP.md）](docs/ROADMAP.md)。

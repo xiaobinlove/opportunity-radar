@@ -245,6 +245,12 @@ flowchart LR
 3. **真实成本记账与每日预算熔断**：统计 LLM Token 与采集调用花销写入 `pipeline_runs.estimated_cost_usd`，超出 `DAILY_BUDGET_USD` 自动熔断告警。
 4. **数据源参数在线编辑 & 周报定时提醒**：`/sources` 支持直接编辑 JSON 运行参数且不覆盖重启同步；每周日定时生成周报草稿并向私域 Bot 提醒审稿。
 
+### 阶段六：v1.2「带理由反馈、向量动态 Few-Shot 校准与偏好画像自进化版」（已完成）
+
+1. **Web + Telegram 低摩擦带理由反馈**：支持一键点选快捷原因标签（`feedback_tags`）及一句话补充，精准记录收藏/毙掉动机。
+2. **向量动态正反例 Few-Shot 校准**：基于 `pgvector` 实时匹配最相似的 Top 2 历史收藏与 Top 2 历史毙掉样本动态注入打分 Prompt。
+3. **全局选品偏好画像与源质量反哺**：`PreferenceLearner` 自动或手动提炼个人选品偏好画像注入初筛 + 打分；`/sources` 展示各源真实收藏率与高分误报率。
+
 ---
 
 ## 六、数据库增量模型规划（兼容现有 `db/schema.sql`）
@@ -254,9 +260,10 @@ flowchart LR
 | 表名 / 变更 | 阶段 | 核心字段与用途 |
 | :--- | :--- | :--- |
 | `pipeline_runs`（新增） | v0.2 | `id`, `started_at`, `finished_at`, `status`, `source_stats_json`（分源抓取/新增/通过率）, `funnel_stats_json`, `estimated_cost_usd`, `error_summary` |
-| `opportunities`（增量字段） | v0.2 / v0.3 | 新增 `workflow_stage`（`inbox/researching/validating/launched/archived`）、`deep_dive_status`（`none/queued/running/done/failed`）、`is_public`（默认 `false`）、`telegram_message_id`（用于更新按钮状态） |
+| `opportunities`（增量字段） | v0.2 / v0.3 / v1.2 | 新增 `workflow_stage`、`deep_dive_status`、`is_public`（默认 `false`）、`telegram_message_id`、`feedback_tags`（`text[]`） |
 | `opportunity_reports`（新增） | v0.4 | `id`, `opportunity_id`, `version`, `competitors_json`, `positioning_md`, `mvp_blueprint_md`, `gtm_assets_json`, `citations_json`, `estimated_cost_usd`, `created_at` |
 | `digest_editions`（新增） | v1.0 | `id`, `edition_key`, `title`, `subtitle`, `period_days`, `opportunity_ids`, `clusters_json`, `drafts_json`, `is_public`, `published_telegram_at`, `telegram_message_id`, `estimated_cost_usd`, `created_at`, `updated_at` |
+| `preference_profiles`（新增） | v1.2 | `id`, `profile_key`, `summary_md`, `preferred_patterns`, `rejected_patterns`, `suggested_blacklist`, `sample_counts`, `updated_at` |
 
 ---
 

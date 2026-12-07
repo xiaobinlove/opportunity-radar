@@ -159,3 +159,16 @@
 ### 4.3 自动化负样本反例注入机制
 - `pipeline/scorer.py` 在每次执行深评前，从数据库查询近 30 天内 `user_feedback = 'dismissed'` 且 `total_score >= 75` 的最近 5 条机会记录（提取 `title`、`category`、`total_score` 与 `pain_point_summary` 摘要）。
 - 自动拼装为 `# 历史高分误判反例（以下类型人工已毙掉，遇到同类结构请严厉降分）` 区块注入阶段 2 System Prompt，形成“Telegram 一键毙掉 → 次日评分自动变严”的闭环进化。
+
+---
+
+## 5. v1.2 自进化学习闭环：带理由反馈、向量动态 Few-Shot 与偏好画像
+
+在 v0.2 静态负样本基础上，v1.2 升级为覆盖阶段 1 + 阶段 2 的三层反馈进化机制：
+
+1. **带结构化理由反馈（`feedback_tags` + `user_notes`）**
+   - 用户在 Web 弹窗或 Telegram 快捷按钮行点击 `⭐ 收藏` / `👎 毙掉` 时，可一键附带快捷原因标签（如 `付费痛点极强`、`竞品又贵又烂`、`红海/大厂已做`、`伪需求/难收钱`）及一句话备注。
+2. **向量动态正反例 Few-Shot 检索（RAG Memory）**
+   - `pipeline/scorer.py` 对每条新候选信号使用其 `embedding` 在历史库中按余弦相似度（`>= 0.68`）实时检索最相似的 **Top 2 收藏正例**与 **Top 2 毙掉反例**，将具体理由标签与备注拼入 `# 语义最相似的历史决策参考（动态 Few-Shot 校准）`，实现同赛道精准加减权。
+3. **全局个人选品偏好画像（`PreferenceLearner` + `preference_profiles`）**
+   - `agents/learner.py` 汇总历史带理由正反样本，定期（每周日或人工在 `/sources` 触发）蒸馏出不超过 280 字的 `summary_md`、偏好/排斥特征列表与建议黑名单词，并**同时注入阶段 1 初筛（`triage.py`）和阶段 2 打分（`scorer.py`）**。用户可在 `/sources` 随时手动微调。

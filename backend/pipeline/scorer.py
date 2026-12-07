@@ -48,7 +48,7 @@ SCORER_SYSTEM_PROMPT_TEMPLATE = """# Role
 - 所有判断必须基于原文事实，严禁脑补原文未提及的数据。
 - `mvp_action` 必须具体到“先做什么载体、验证哪 1 个核心功能、去哪发并如何收第一笔钱”，禁止“做一个 AI 平台、加强营销推广”这类空话。
 - 如果本质上是伪需求、一次性体力接单或已被巨头做烂，总分必须压低到 65 分以下。
-{negative_samples_section}
+{preference_profile_section}{dynamic_examples_section}{negative_samples_section}
 # Output Format
 严格输出以下 JSON 结构（所有字符串使用简体中文，专业术语可保留英文）：
 {{
@@ -136,11 +136,65 @@ def format_negative_samples(samples: list[dict[str, Any]]) -> str:
         category = str(sample.get("category") or "").strip()
         score = int(sample.get("total_score") or 0)
         summary = str(sample.get("pain_point_summary") or "").strip()[:160]
+        tags = [str(t) for t in (sample.get("feedback_tags") or []) if t]
         note = str(sample.get("user_notes") or "").strip()
-        line = f"{idx}. [{score}分 · {category}] {title} —— {summary}"
+        reasons: list[str] = []
+        if tags:
+            reasons.append("标签：" + "、".join(tags))
         if note:
-            line += f"（人工毙掉备注：{note}）"
+            reasons.append("备注：" + note)
+        line = f"{idx}. [{score}分 · {category}] {title} —— {summary}"
+        if reasons:
+            line += f"（{'；'.join(reasons)}）"
         lines.append(line)
+    return "\n".join(lines) + "\n"
+
+
+def format_preference_profile(profile: dict[str, Any] | None) -> str:
+    if not profile:
+        return ""
+    summary = str(profile.get("summary_md") or "").strip()
+    if not summary:
+        return ""
+    return (
+        "\n# 个人选品偏好画像（与上述评分维度结合校准）\n"
+        f"{summary}\n"
+    )
+
+
+def format_dynamic_feedback_examples(
+    positive_matches: list[dict[str, Any]],
+    negative_matches: list[dict[str, Any]],
+) -> str:
+    """将按语义向量检索到的最相似历史收藏/毙掉实例格式化为动态 Few-Shot 校准区块。"""
+    if not positive_matches and not negative_matches:
+        return ""
+
+    lines = ["\n# 语义最相似的历史决策参考（动态 Few-Shot 校准）"]
+    for idx, pos in enumerate(positive_matches, start=1):
+        sim = float(pos.get("similarity") or 0.0)
+        tags = [str(t) for t in (pos.get("feedback_tags") or []) if t]
+        note = str(pos.get("user_notes") or "").strip()
+        reason_str = "；".join(
+            ([f"标签：{'、'.join(tags)}"] if tags else [])
+            + ([f"备注：{note}"] if note else [])
+        )
+        lines.append(
+            f"- [正例相似 {sim:.2f} · 曾⭐收藏] {pos.get('title', '')}（原 {pos.get('total_score', 0)} 分）"
+            + (f" ｜ 收藏理由：{reason_str}" if reason_str else "")
+        )
+    for idx, neg in enumerate(negative_matches, start=1):
+        sim = float(neg.get("similarity") or 0.0)
+        tags = [str(t) for t in (neg.get("feedback_tags") or []) if t]
+        note = str(neg.get("user_notes") or "").strip()
+        reason_str = "；".join(
+            ([f"标签：{'、'.join(tags)}"] if tags else [])
+            + ([f"备注：{note}"] if note else [])
+        )
+        lines.append(
+            f"- [反例相似 {sim:.2f} · 曾👎毙掉] {neg.get('title', '')}（原 {neg.get('total_score', 0)} 分）"
+            + (f" ｜ 毙掉理由：{reason_str}，请严控高分避免误判" if reason_str else "，请严控高分")
+        )
     return "\n".join(lines) + "\n"
 
 
@@ -160,10 +214,14 @@ async def score_single_candidate(
     llm_client: LLMClient,
     settings: Settings,
     negative_samples_text: str = "",
+    preference_profile_text: str = "",
+    dynamic_examples_text: str = "",
 ) -> OpportunityCard:
     sig = candidate.triaged.raw_signal
     system_prompt = SCORER_SYSTEM_PROMPT_TEMPLATE.format(
-        negative_samples_section=negative_samples_text
+        negative_samples_section=negative_samples_text,
+        preference_profile_section=preference_profile_text,
+        dynamic_examples_section=dynamic_examples_text,
     )
     user_prompt = SCORER_USER_PROMPT_TEMPLATE.format(
         source_platform=sig.get("source_platform", "unknown"),
@@ -246,6 +304,14 @@ async def run_deep_scoring(
     if neg_samples:
         logger.info("已注入 %d 条历史高分负样本用于校准阶段 2 评分。", len(neg_samples))
 
+    try:
+        pref_profile = repository.get_preference_profile("default")
+    except Exception:
+        pref_profile = None
+    preference_profile_text = format_preference_profile(pref_profile)
+    if preference_profile_text:
+        logger.info("阶段 2 评分已注入个人选品偏好画像。")
+
     semaphore = asyncio.Semaphore(max(1, settings.scorer_concurrency))
     created_opportunities: list[dict[str, Any]] = []
     error_count = 0
@@ -255,11 +321,35 @@ async def run_deep_scoring(
         sig = cand.triaged.raw_signal
         async with semaphore:
             try:
+                pos_matches: list[dict[str, Any]] = []
+                neg_matches: list[dict[str, Any]] = []
+                if cand.embedding:
+                    try:
+                        pos_matches = repository.get_feedback_examples_by_embedding(
+                            query_embedding=cand.embedding,
+                            feedback="starred",
+                            match_threshold=0.68,
+                            limit=2,
+                        )
+                        neg_matches = repository.get_feedback_examples_by_embedding(
+                            query_embedding=cand.embedding,
+                            feedback="dismissed",
+                            match_threshold=0.68,
+                            limit=2,
+                        )
+                    except Exception as exc:
+                        logger.debug("动态检索正反例失败（忽略继续）: %s", exc)
+
+                dynamic_examples_text = format_dynamic_feedback_examples(
+                    pos_matches, neg_matches
+                )
                 card = await score_single_candidate(
                     cand,
                     llm_client,
                     settings,
                     negative_samples_text=negative_samples_text,
+                    preference_profile_text=preference_profile_text,
+                    dynamic_examples_text=dynamic_examples_text,
                 )
                 now_iso = datetime.now(timezone.utc).isoformat()
                 evidence_urls, platforms, mention_count = _collect_merged_metadata(cand, now_iso)

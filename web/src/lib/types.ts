@@ -44,6 +44,7 @@ export interface Opportunity {
   pushed_at: string | null;
   user_feedback: UserFeedback;
   user_notes: string | null;
+  feedback_tags?: string[];
   first_seen_at: string;
   last_seen_at: string;
   workflow_stage: WorkflowStage;
@@ -196,6 +197,14 @@ export interface SourceHealth {
     triage_passed_7d: number;
     avg_pass_rate: number;
   };
+  quality?: {
+    total_opps: number;
+    starred_count: number;
+    dismissed_count: number;
+    reviewed_count: number;
+    star_rate: number;
+    false_positive_rate: number;
+  };
 }
 
 export interface BlacklistRule {
@@ -213,6 +222,30 @@ export interface NegativeSample {
   total_score: number;
   pain_point_summary: string;
   user_notes: string | null;
+  feedback_tags?: string[];
+  user_feedback?: UserFeedback;
+  source_platforms?: string[];
+}
+
+export interface PreferenceProfile {
+  id?: string;
+  profile_key: string;
+  summary_md: string;
+  preferred_patterns: string[];
+  rejected_patterns: string[];
+  suggested_blacklist: string[];
+  sample_counts: Record<string, number>;
+  updated_at?: string;
+}
+
+export interface PreferencesResponse {
+  profile: PreferenceProfile | null;
+  starred_samples: NegativeSample[];
+  dismissed_samples: NegativeSample[];
+  reason_presets: {
+    starred: string[];
+    dismissed: string[];
+  };
 }
 
 export interface DigestCluster {

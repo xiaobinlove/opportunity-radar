@@ -225,7 +225,19 @@ def build_telegram_opportunity_card(opp: dict[str, Any], index: int | None = Non
     return card
 
 
-def build_telegram_inline_keyboard(opp: dict[str, Any]) -> dict[str, Any]:
+TELEGRAM_QUICK_REASON_MAP: dict[str, tuple[str, str]] = {
+    "s0": ("starred", "付费痛点极强"),
+    "s1": ("starred", "竞品又贵又烂"),
+    "s2": ("starred", "1周可出MVP"),
+    "d0": ("dismissed", "红海/大厂已做"),
+    "d1": ("dismissed", "伪需求/难收钱"),
+    "d2": ("dismissed", "开发太重/强牌照"),
+}
+
+
+def build_telegram_inline_keyboard(
+    opp: dict[str, Any], *, show_reason_row: str | None = None
+) -> dict[str, Any]:
     """构建 Telegram Inline Keyboard 按钮（所有 callback_data 严格 <= 64 字节）。"""
     opp_id = str(opp.get("id") or "")
     feedback = opp.get("user_feedback")
@@ -243,18 +255,35 @@ def build_telegram_inline_keyboard(opp: dict[str, Any]) -> dict[str, Any]:
     else:
         dive_label = "🔍 一键深挖"
 
-    return {
-        "inline_keyboard": [
+    rows: list[list[dict[str, str]]] = [
+        [
+            {"text": star_label, "callback_data": f"fb:star:{opp_id}"},
+            {"text": drop_label, "callback_data": f"fb:drop:{opp_id}"},
+        ],
+        [
+            {"text": dive_label, "callback_data": f"wf:dive:{opp_id}"},
+            {"text": "🚫 拉黑此类", "callback_data": f"bl:ask:{opp_id}"},
+        ],
+    ]
+
+    if show_reason_row == "star":
+        rows.append(
             [
-                {"text": star_label, "callback_data": f"fb:star:{opp_id}"},
-                {"text": drop_label, "callback_data": f"fb:drop:{opp_id}"},
-            ],
+                {"text": "💰 付费痛点极强", "callback_data": f"rs:s0:{opp_id}"},
+                {"text": "⚔️ 竞品又贵又烂", "callback_data": f"rs:s1:{opp_id}"},
+                {"text": "⚡ 1周可出MVP", "callback_data": f"rs:s2:{opp_id}"},
+            ]
+        )
+    elif show_reason_row == "drop":
+        rows.append(
             [
-                {"text": dive_label, "callback_data": f"wf:dive:{opp_id}"},
-                {"text": "🚫 拉黑此类", "callback_data": f"bl:ask:{opp_id}"},
-            ],
-        ]
-    }
+                {"text": "🌊 红海/大厂已做", "callback_data": f"rs:d0:{opp_id}"},
+                {"text": "💸 伪需求/难收钱", "callback_data": f"rs:d1:{opp_id}"},
+                {"text": "🧱 开发太重/牌照", "callback_data": f"rs:d2:{opp_id}"},
+            ]
+        )
+
+    return {"inline_keyboard": rows}
 
 
 def build_telegram_deep_dive_summary(

@@ -10,6 +10,11 @@ from fastapi import Depends, FastAPI, HTTPException, Query, status
 from fastapi.middleware.cors import CORSMiddleware
 
 from agents.deep_dive import DeepDiveAgent
+from agents.learner import (
+    DISMISS_REASON_TAGS,
+    STAR_REASON_TAGS,
+    PreferenceLearner,
+)
 from agents.publisher import ContentPublisher
 from api.deps import get_app_settings, get_repository, get_scheduler, verify_api_token
 from api.scheduler import PipelineRunner, RadarScheduler
@@ -20,6 +25,7 @@ from api.schemas import (
     DigestTelegramPublishRequest,
     ManualRunRequest,
     OpportunityPatchRequest,
+    PreferenceProfileUpdateRequest,
     SourceToggleRequest,
 )
 from config.settings import Settings, get_settings, load_sources_config
@@ -30,7 +36,9 @@ logger = logging.getLogger("opportunity_radar.api")
 
 
 def _aggregate_sources_with_runs(
-    sources: list[dict[str, Any]], runs: list[dict[str, Any]]
+    sources: list[dict[str, Any]],
+    runs: list[dict[str, Any]],
+    quality_metrics: dict[str, dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """把 sources_config 与近 N 次 pipeline_runs 的分源统计合并，生成数据源健康视图。"""
     agg: dict[str, dict[str, Any]] = {}
@@ -73,6 +81,18 @@ def _aggregate_sources_with_runs(
         t_total = metrics["triage_total_7d"]
         t_passed = metrics["triage_passed_7d"]
         avg_pass_rate = round((t_passed / t_total) * 100, 1) if t_total > 0 else 0.0
+        platform = str(src.get("source_platform") or "")
+        quality = (quality_metrics or {}).get(
+            platform,
+            {
+                "total_opps": 0,
+                "starred_count": 0,
+                "dismissed_count": 0,
+                "reviewed_count": 0,
+                "star_rate": 0.0,
+                "false_positive_rate": 0.0,
+            },
+        )
         enriched.append(
             {
                 **src,
@@ -80,6 +100,7 @@ def _aggregate_sources_with_runs(
                     **metrics,
                     "avg_pass_rate": avg_pass_rate,
                 },
+                "quality": quality,
             }
         )
     return enriched
@@ -116,6 +137,11 @@ def create_app(
 
         async def _default_weekly_digest_runner() -> dict[str, Any]:
             from pipeline.notifier import Notifier
+
+            try:
+                await PreferenceLearner(resolved_settings, repo).distill_profile()
+            except Exception as exc:
+                logger.info("周报前自动提炼偏好画像跳过: %s", exc)
 
             publisher = (
                 publisher_factory(resolved_settings, repo)
@@ -342,6 +368,7 @@ def create_app(
             workflow_stage=payload.workflow_stage,
             user_notes=payload.user_notes,
             is_public=payload.is_public,
+            feedback_tags=payload.feedback_tags,
         )
         if not updated:
             raise HTTPException(
@@ -363,7 +390,8 @@ def create_app(
             except Exception as exc:
                 logger.warning("读取并同步 sources_config 失败: %s", exc)
         runs = repo.list_pipeline_runs(limit=14)
-        return {"items": _aggregate_sources_with_runs(sources, runs)}
+        quality_metrics = repo.get_source_quality_metrics()
+        return {"items": _aggregate_sources_with_runs(sources, runs, quality_metrics)}
 
     @application.patch(
         "/api/sources/{source_name}",
@@ -476,6 +504,54 @@ def create_app(
             limit=cfg.negative_sample_limit,
         )
         return {"items": items, "total": len(items)}
+
+    @application.get("/api/preferences", dependencies=[Depends(verify_api_token)])
+    def get_preferences(
+        repo: BaseRepository = Depends(get_repository),
+    ) -> dict[str, Any]:
+        profile = repo.get_preference_profile("default")
+        starred_samples = repo.list_feedback_samples(feedback="starred", limit=20)
+        dismissed_samples = repo.list_feedback_samples(feedback="dismissed", limit=20)
+        return {
+            "profile": profile,
+            "starred_samples": starred_samples,
+            "dismissed_samples": dismissed_samples,
+            "reason_presets": {
+                "starred": STAR_REASON_TAGS,
+                "dismissed": DISMISS_REASON_TAGS,
+            },
+        }
+
+    @application.put("/api/preferences", dependencies=[Depends(verify_api_token)])
+    def update_preferences(
+        payload: PreferenceProfileUpdateRequest,
+        repo: BaseRepository = Depends(get_repository),
+    ) -> dict[str, Any]:
+        existing = repo.get_preference_profile("default") or {}
+        return repo.upsert_preference_profile(
+            {
+                "summary_md": payload.summary_md,
+                "preferred_patterns": payload.preferred_patterns,
+                "rejected_patterns": payload.rejected_patterns,
+                "suggested_blacklist": payload.suggested_blacklist,
+                "sample_counts": existing.get("sample_counts") or {},
+            },
+            profile_key="default",
+        )
+
+    @application.post("/api/preferences/distill", dependencies=[Depends(verify_api_token)])
+    async def distill_preferences(
+        repo: BaseRepository = Depends(get_repository),
+        cfg: Settings = Depends(get_app_settings),
+    ) -> dict[str, Any]:
+        learner = PreferenceLearner(cfg, repo)
+        try:
+            return await learner.distill_profile()
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=str(exc),
+            ) from exc
 
     def _build_publisher(cfg: Settings, repo: BaseRepository) -> Any:
         if publisher_factory is not None:

@@ -12,6 +12,7 @@ import {
   ThumbsDown,
 } from "lucide-react";
 import { useToast } from "@/components/AppShell";
+import { FeedbackReasonModal } from "@/components/FeedbackReasonModal";
 import {
   FeedbackBadge,
   isResonance,
@@ -54,6 +55,10 @@ export default function OpportunitiesPage() {
   const [sortBy, setSortBy] = useState("last_seen_at");
   const [viewMode, setViewMode] = useState<"cards" | "table">("cards");
   const [page, setPage] = useState(0);
+  const [reasonModal, setReasonModal] = useState<{
+    opp: Opportunity;
+    mode: "starred" | "dismissed";
+  } | null>(null);
   const pageSize = 18;
 
   const loadList = useCallback(async () => {
@@ -108,16 +113,22 @@ export default function OpportunitiesPage() {
 
   const handleQuickPatch = async (
     id: string,
-    payload: { user_feedback?: UserFeedback; workflow_stage?: WorkflowStage }
+    payload: {
+      user_feedback?: UserFeedback;
+      workflow_stage?: WorkflowStage;
+      feedback_tags?: string[];
+      user_notes?: string;
+    }
   ) => {
     try {
       const updated = await patchOpportunity(id, payload);
       setItems((prev) =>
         prev.map((o) => (o.id === id ? { ...updated, similarity: o.similarity } : o))
       );
-      if (payload.user_feedback === "starred") pushToast("⭐ 已收藏", "success");
+      if (payload.user_feedback === "starred")
+        pushToast("⭐ 已收藏（AI 将吸收该正样本特征）", "success");
       else if (payload.user_feedback === "dismissed")
-        pushToast("👎 已毙掉，将进入负样本反例校准", "success");
+        pushToast("👎 已毙掉（AI 将纳入负样本避坑校准）", "success");
       else if (payload.workflow_stage === "researching")
         pushToast("🔍 已标记为待深挖", "success");
     } catch (err) {
@@ -365,24 +376,24 @@ export default function OpportunitiesPage() {
               <div className="pt-3 border-t border-slate-800/80 flex items-center justify-between gap-1.5">
                 <div className="flex items-center gap-1.5">
                   <button
-                    onClick={() => handleQuickPatch(opp.id, { user_feedback: "starred" })}
+                    onClick={() => setReasonModal({ opp, mode: "starred" })}
                     className={`px-2 py-1 rounded-md text-xs border ${
                       opp.user_feedback === "starred"
                         ? "bg-emerald-500/20 text-emerald-300 border-emerald-500/40"
                         : "bg-slate-800/80 text-slate-300 border-slate-700 hover:bg-slate-800"
                     }`}
-                    title="收藏"
+                    title="收藏并标注理由"
                   >
                     <Star className="w-3.5 h-3.5" />
                   </button>
                   <button
-                    onClick={() => handleQuickPatch(opp.id, { user_feedback: "dismissed" })}
+                    onClick={() => setReasonModal({ opp, mode: "dismissed" })}
                     className={`px-2 py-1 rounded-md text-xs border ${
                       opp.user_feedback === "dismissed"
                         ? "bg-rose-500/20 text-rose-300 border-rose-500/40"
                         : "bg-slate-800/80 text-slate-400 border-slate-700 hover:bg-slate-800"
                     }`}
-                    title="毙掉"
+                    title="毙掉并标注理由"
                   >
                     <ThumbsDown className="w-3.5 h-3.5" />
                   </button>
@@ -454,13 +465,13 @@ export default function OpportunitiesPage() {
                   </td>
                   <td className="p-3.5 align-top text-right whitespace-nowrap space-x-1.5">
                     <button
-                      onClick={() => handleQuickPatch(opp.id, { user_feedback: "starred" })}
+                      onClick={() => setReasonModal({ opp, mode: "starred" })}
                       className="px-2 py-1 rounded bg-slate-800 hover:bg-emerald-500/20 text-slate-200"
                     >
                       ⭐
                     </button>
                     <button
-                      onClick={() => handleQuickPatch(opp.id, { user_feedback: "dismissed" })}
+                      onClick={() => setReasonModal({ opp, mode: "dismissed" })}
                       className="px-2 py-1 rounded bg-slate-800 hover:bg-rose-500/20 text-slate-200"
                     >
                       👎
@@ -496,6 +507,30 @@ export default function OpportunitiesPage() {
             </button>
           </div>
         </div>
+      )}
+
+      {reasonModal && (
+        <FeedbackReasonModal
+          mode={reasonModal.mode}
+          opportunityTitle={reasonModal.opp.title}
+          initialTags={reasonModal.opp.feedback_tags}
+          initialNotes={reasonModal.opp.user_notes}
+          onConfirm={async (tags, notes) => {
+            await handleQuickPatch(reasonModal.opp.id, {
+              user_feedback: reasonModal.mode,
+              feedback_tags: tags,
+              user_notes: notes || undefined,
+            });
+            setReasonModal(null);
+          }}
+          onSkip={async () => {
+            await handleQuickPatch(reasonModal.opp.id, {
+              user_feedback: reasonModal.mode,
+            });
+            setReasonModal(null);
+          }}
+          onClose={() => setReasonModal(null)}
+        />
       )}
     </div>
   );

@@ -26,7 +26,7 @@ TRIAGE_SYSTEM_PROMPT_TEMPLATE = """# Role
 - 低单价纯人力外包单（如数据录入、人工剪辑、平面美工代做）或无软件载体的纯卖资料包/卖课引流贴。
 - 泛泛而谈的许愿（如“希望能有个 AI 帮我自动赚钱”），没有任何具体场景、人群或工具边界。
 - 命中用户自定义屏蔽主题：{user_blacklist}
-
+{preference_profile_section}
 # Output Format
 仅输出合法 JSON，不要包含任何 Markdown 标记或额外解释：
 {{
@@ -58,13 +58,29 @@ class TriagedSignal(BaseModel):
     triage: TriageResult
 
 
+def format_triage_preference_profile(profile: dict[str, Any] | None) -> str:
+    if not profile:
+        return ""
+    summary = str(profile.get("summary_md") or "").strip()
+    if not summary:
+        return ""
+    return (
+        "\n# 用户历史沉淀的个人选品偏好（请结合以上放行标准严格把关）\n"
+        f"{summary}\n"
+    )
+
+
 async def triage_single_signal(
     signal: dict[str, Any],
     blacklist_text: str,
     llm_client: LLMClient,
     settings: Settings,
+    preference_profile_text: str = "",
 ) -> TriageResult:
-    system_prompt = TRIAGE_SYSTEM_PROMPT_TEMPLATE.format(user_blacklist=blacklist_text)
+    system_prompt = TRIAGE_SYSTEM_PROMPT_TEMPLATE.format(
+        user_blacklist=blacklist_text,
+        preference_profile_section=preference_profile_text,
+    )
     user_prompt = TRIAGE_USER_PROMPT_TEMPLATE.format(
         source_platform=signal.get("source_platform", "unknown"),
         published_at=signal.get("published_at") or "unknown",
@@ -95,6 +111,13 @@ async def run_triage(
 
     blacklist = repository.get_active_blacklist()
     blacklist_text = "、".join(blacklist) if blacklist else "无"
+    try:
+        pref_profile = repository.get_preference_profile("default")
+    except Exception:
+        pref_profile = None
+    pref_text = format_triage_preference_profile(pref_profile)
+    if pref_text:
+        logger.info("阶段 1 初筛已注入个人选品偏好画像。")
     semaphore = asyncio.Semaphore(max(1, settings.triage_concurrency))
 
     passed_items: list[TriagedSignal] = []
@@ -105,7 +128,9 @@ async def run_triage(
         nonlocal rejected_count, error_count
         async with semaphore:
             try:
-                result = await triage_single_signal(sig, blacklist_text, llm_client, settings)
+                result = await triage_single_signal(
+                    sig, blacklist_text, llm_client, settings, preference_profile_text=pref_text
+                )
                 if result.passed and result.core_evidence:
                     passed_items.append(TriagedSignal(raw_signal=sig, triage=result))
                 else:

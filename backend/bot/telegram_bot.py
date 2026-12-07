@@ -14,7 +14,11 @@ import httpx
 from agents.deep_dive import DeepDiveAgent
 from config.settings import Settings, get_settings
 from db.repository import BaseRepository, create_repository
-from pipeline.notifier import build_telegram_inline_keyboard, build_telegram_opportunity_card
+from pipeline.notifier import (
+    TELEGRAM_QUICK_REASON_MAP,
+    build_telegram_inline_keyboard,
+    build_telegram_opportunity_card,
+)
 
 logger = logging.getLogger("opportunity_radar.bot")
 
@@ -82,7 +86,12 @@ class TelegramFeedbackBot:
             logger.warning("调用 answerCallbackQuery 失败: %s", exc)
 
     async def _refresh_card_message(
-        self, chat_id: Any, message_id: Any, updated_opp: dict[str, Any]
+        self,
+        chat_id: Any,
+        message_id: Any,
+        updated_opp: dict[str, Any],
+        *,
+        show_reason_row: str | None = None,
     ) -> None:
         if chat_id is None or message_id is None:
             return
@@ -95,7 +104,9 @@ class TelegramFeedbackBot:
                     "text": build_telegram_opportunity_card(updated_opp),
                     "parse_mode": "HTML",
                     "disable_web_page_preview": True,
-                    "reply_markup": build_telegram_inline_keyboard(updated_opp),
+                    "reply_markup": build_telegram_inline_keyboard(
+                        updated_opp, show_reason_row=show_reason_row
+                    ),
                 },
             )
         except Exception as exc:
@@ -140,13 +151,34 @@ class TelegramFeedbackBot:
             if not updated:
                 await self._answer_callback(callback_id, "未找到对应机会记录", show_alert=True)
                 return
-            await self._refresh_card_message(chat_id, message_id, updated)
+            await self._refresh_card_message(
+                chat_id, message_id, updated, show_reason_row=sub_action
+            )
             tip = (
-                "⭐ 已收藏，后续可进入深挖或周报"
+                "⭐ 已收藏，可点下方快捷理由帮 AI 学习偏好"
                 if feedback == "starred"
-                else "👎 已毙掉，将自动纳入阶段 2 负样本校准"
+                else "👎 已毙掉，可点下方快捷理由帮 AI 避坑校准"
             )
             await self._answer_callback(callback_id, tip)
+            return
+
+        if action == "rs" and sub_action in TELEGRAM_QUICK_REASON_MAP:
+            expected_fb, reason_tag = TELEGRAM_QUICK_REASON_MAP[sub_action]
+            existing = self.repository.get_opportunity_by_id(opp_id)
+            if not existing:
+                await self._answer_callback(callback_id, "未找到对应机会记录", show_alert=True)
+                return
+            tags = [str(t) for t in (existing.get("feedback_tags") or []) if t]
+            if reason_tag not in tags:
+                tags.append(reason_tag)
+            updated = self.repository.update_opportunity_details(
+                opp_id,
+                user_feedback=expected_fb,
+                feedback_tags=tags,
+            )
+            if updated:
+                await self._refresh_card_message(chat_id, message_id, updated)
+            await self._answer_callback(callback_id, f"已记录理由「{reason_tag}」，AI 将据此校准")
             return
 
         if action == "wf" and sub_action == "dive":

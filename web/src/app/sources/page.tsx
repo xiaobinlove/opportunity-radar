@@ -5,32 +5,52 @@ import Link from "next/link";
 import {
   AlertTriangle,
   Ban,
-  CheckCircle2,
+  BrainCircuit,
+  Loader2,
   Plus,
   RefreshCw,
   Save,
   Settings2,
   ShieldAlert,
+  Sparkles,
+  Star,
   Trash2,
 } from "lucide-react";
 import { useToast } from "@/components/AppShell";
 import {
   addBlacklistRule,
   deleteBlacklistRule,
+  distillPreferenceProfile,
   fetchBlacklist,
   fetchNegativeSamples,
+  fetchPreferences,
   fetchSources,
   formatRelativeTime,
+  savePreferenceProfile,
   toggleSource,
   updateSourceConfig,
 } from "@/lib/api";
-import type { BlacklistRule, NegativeSample, SourceHealth } from "@/lib/types";
+import type {
+  BlacklistRule,
+  NegativeSample,
+  PreferenceProfile,
+  SourceHealth,
+} from "@/lib/types";
 
 export default function SourcesAndCalibrationPage() {
   const { pushToast } = useToast();
   const [sources, setSources] = useState<SourceHealth[]>([]);
   const [blacklist, setBlacklist] = useState<BlacklistRule[]>([]);
   const [negSamples, setNegSamples] = useState<NegativeSample[]>([]);
+  const [starredSamples, setStarredSamples] = useState<NegativeSample[]>([]);
+  const [dismissedSamples, setDismissedSamples] = useState<NegativeSample[]>([]);
+  const [sampleTab, setSampleTab] = useState<"dismissed" | "starred">("dismissed");
+
+  const [prefProfile, setPrefProfile] = useState<PreferenceProfile | null>(null);
+  const [prefSummaryDraft, setPrefSummaryDraft] = useState("");
+  const [distillingPref, setDistillingPref] = useState(false);
+  const [savingPref, setSavingPref] = useState(false);
+
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -46,14 +66,21 @@ export default function SourcesAndCalibrationPage() {
     setLoading(true);
     setError(null);
     try {
-      const [srcRes, blRes, negRes] = await Promise.all([
+      const [srcRes, blRes, negRes, prefRes] = await Promise.all([
         fetchSources(),
         fetchBlacklist(false),
         fetchNegativeSamples(),
+        fetchPreferences().catch(() => null),
       ]);
       setSources(srcRes.items);
       setBlacklist(blRes.items);
       setNegSamples(negRes.items);
+      if (prefRes) {
+        setPrefProfile(prefRes.profile);
+        setPrefSummaryDraft(prefRes.profile?.summary_md || "");
+        setStarredSamples(prefRes.starred_samples || []);
+        setDismissedSamples(prefRes.dismissed_samples || []);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "加载源健康与调优数据失败");
     } finally {
@@ -121,6 +148,53 @@ export default function SourcesAndCalibrationPage() {
       pushToast(err instanceof Error ? err.message : "保存参数失败", "error");
     } finally {
       setSavingConfig(false);
+    }
+  };
+
+  const handleDistillPreference = async () => {
+    setDistillingPref(true);
+    try {
+      const profile = await distillPreferenceProfile();
+      setPrefProfile(profile);
+      setPrefSummaryDraft(profile.summary_md || "");
+      pushToast("✨ 已根据最新收藏/毙掉理由提炼并注入偏好画像", "success");
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : "提炼偏好画像失败", "error");
+    } finally {
+      setDistillingPref(false);
+    }
+  };
+
+  const handleSavePreference = async () => {
+    if (!prefSummaryDraft.trim()) {
+      pushToast("偏好画像正文不能为空", "error");
+      return;
+    }
+    setSavingPref(true);
+    try {
+      const updated = await savePreferenceProfile({
+        summary_md: prefSummaryDraft.trim(),
+        preferred_patterns: prefProfile?.preferred_patterns || [],
+        rejected_patterns: prefProfile?.rejected_patterns || [],
+        suggested_blacklist: prefProfile?.suggested_blacklist || [],
+      });
+      setPrefProfile(updated);
+      pushToast("偏好画像已更新，下次初筛与评分将立即遵循新规则", "success");
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : "保存偏好画像失败", "error");
+    } finally {
+      setSavingPref(false);
+    }
+  };
+
+  const handleQuickAddBlacklist = async (keyword: string) => {
+    try {
+      await addBlacklistRule(keyword, "来自 AI 偏好画像自动建议");
+      pushToast(`已将「${keyword}」加入黑名单`, "success");
+      const blRes = await fetchBlacklist(false);
+      setBlacklist(blRes.items);
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : "加入黑名单失败", "error");
     }
   };
 
@@ -194,6 +268,7 @@ export default function SourcesAndCalibrationPage() {
                 <th className="pb-3 font-medium">平台 / Tier</th>
                 <th className="pb-3 font-medium">7日抓取 / 新增</th>
                 <th className="pb-3 font-medium">初筛通过率</th>
+                <th className="pb-3 font-medium">收藏率 / 误报率</th>
                 <th className="pb-3 font-medium">最近运行</th>
                 <th className="pb-3 font-medium text-right">操作与开关</th>
               </tr>
@@ -270,6 +345,32 @@ export default function SourcesAndCalibrationPage() {
                           )}
                         </div>
                       </td>
+                      <td className="py-3.5 pr-4 text-slate-400">
+                        {src.quality && src.quality.total_opps > 0 ? (
+                          <div className="space-y-0.5">
+                            <div className="font-mono text-xs text-slate-200">
+                              <span className="text-emerald-400">
+                                {src.quality.star_rate}%
+                              </span>
+                              {" / "}
+                              <span
+                                className={
+                                  src.quality.false_positive_rate >= 50
+                                    ? "text-rose-400"
+                                    : "text-slate-400"
+                                }
+                              >
+                                {src.quality.false_positive_rate}%
+                              </span>
+                            </div>
+                            <div className="text-[10px] text-slate-500">
+                              ⭐{src.quality.starred_count} / 👎{src.quality.dismissed_count}（共 {src.quality.total_opps}）
+                            </div>
+                          </div>
+                        ) : (
+                          <span className="text-slate-600 text-[11px]">暂无评价</span>
+                        )}
+                      </td>
                       <td className="py-3.5 pr-4 text-slate-400 whitespace-nowrap">
                         <div>{formatRelativeTime(src.last_run_at)}</div>
                         {(activeInterval !== null || adaptive?.total_targets) && (
@@ -331,7 +432,7 @@ export default function SourcesAndCalibrationPage() {
                     </tr>
                     {isEditing && (
                       <tr className="bg-[#090D16]/80">
-                        <td colSpan={6} className="p-4">
+                        <td colSpan={7} className="p-4">
                           <div className="space-y-2.5">
                             <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
                               <span>
@@ -372,6 +473,108 @@ export default function SourcesAndCalibrationPage() {
             </tbody>
           </table>
         </div>
+      </section>
+
+      {/* 1.5 AI Preference Profile (Taste Memory) */}
+      <section className="rounded-2xl bg-[#0F1623] border border-emerald-500/25 p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="space-y-1">
+            <div className="flex items-center gap-2">
+              <BrainCircuit className="w-4 h-4 text-emerald-400" />
+              <h2 className="text-base font-semibold text-white">
+                AI 选品偏好画像（自进化记忆）
+              </h2>
+              <span className="text-[11px] px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                自动注入阶段 1 初筛 + 阶段 2 打分
+              </span>
+            </div>
+            <p className="text-xs text-slate-400">
+              系统会结合你标注过理由的 ⭐ 收藏与 👎 毙掉样本自动提炼偏好规则（支持随时手动微调），并在每次打分前通过向量检索匹配最相似的历史正反例。
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={distillingPref}
+              onClick={handleDistillPreference}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-cyan-500 hover:bg-cyan-400 disabled:opacity-60 text-slate-950 font-semibold text-xs"
+            >
+              {distillingPref ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Sparkles className="w-3.5 h-3.5" />
+              )}
+              <span>{distillingPref ? "提炼中..." : "一键从反馈提炼"}</span>
+            </button>
+            <button
+              type="button"
+              disabled={savingPref}
+              onClick={handleSavePreference}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-slate-950 font-semibold text-xs"
+            >
+              <Save className="w-3.5 h-3.5" />
+              <span>{savingPref ? "保存中..." : "保存画像"}</span>
+            </button>
+          </div>
+        </div>
+
+        <textarea
+          rows={4}
+          value={prefSummaryDraft}
+          onChange={(e) => setPrefSummaryDraft(e.target.value)}
+          placeholder="点击右上角「一键从反馈提炼」，或直接在此输入你的个人选品原则（例如：偏好 Shopify/Chrome 轻插件、直接省钱防损痛点；排斥重资产企业部署与纯人工外包）"
+          className="w-full p-3 rounded-xl bg-[#090D16] border border-slate-800 text-xs text-slate-200 leading-relaxed focus:outline-none focus:border-emerald-500"
+        />
+
+        {prefProfile && (
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+            <div className="p-3 rounded-xl bg-[#090D16] border border-slate-800 space-y-1.5">
+              <div className="font-semibold text-emerald-300">✅ 偏好特征模式</div>
+              {prefProfile.preferred_patterns?.length ? (
+                <ul className="space-y-1 text-slate-300">
+                  {prefProfile.preferred_patterns.map((p, i) => (
+                    <li key={i}>• {p}</li>
+                  ))}
+                </ul>
+              ) : (
+                <div className="text-slate-500">暂无记录</div>
+              )}
+            </div>
+            <div className="p-3 rounded-xl bg-[#090D16] border border-slate-800 space-y-1.5">
+              <div className="font-semibold text-rose-300">⛔ 排斥特征模式</div>
+              {prefProfile.rejected_patterns?.length ? (
+                <ul className="space-y-1 text-slate-300">
+                  {prefProfile.rejected_patterns.map((p, i) => (
+                    <li key={i}>• {p}</li>
+                  ))}
+                </ul>
+              ) : (
+                <div className="text-slate-500">暂无记录</div>
+              )}
+            </div>
+            <div className="p-3 rounded-xl bg-[#090D16] border border-slate-800 space-y-2">
+              <div className="font-semibold text-amber-300">🚫 建议补充屏蔽词</div>
+              {prefProfile.suggested_blacklist?.length ? (
+                <div className="flex flex-wrap gap-1.5">
+                  {prefProfile.suggested_blacklist.map((kw) => (
+                    <button
+                      key={kw}
+                      type="button"
+                      onClick={() => handleQuickAddBlacklist(kw)}
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/30 text-[11px] text-amber-200"
+                      title="点击一键加入动态黑名单"
+                    >
+                      <Plus className="w-3 h-3" />
+                      <span>{kw}</span>
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <div className="text-slate-500">暂无新屏蔽词建议</div>
+              )}
+            </div>
+          </div>
+        )}
       </section>
 
       {/* 2. Blacklist & Negative Samples */}
@@ -437,56 +640,108 @@ export default function SourcesAndCalibrationPage() {
           </div>
         </section>
 
-        {/* Negative Samples Pool */}
+        {/* Feedback Samples Calibration Pool */}
         <section className="lg:col-span-6 rounded-2xl bg-[#0F1623] border border-slate-800/80 p-5 space-y-4">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <ShieldAlert className="w-4 h-4 text-amber-400" />
               <h2 className="text-base font-semibold text-white">
-                高分负样本反例池（{negSamples.length} 条）
+                正反样本校准池
               </h2>
             </div>
-            <span className="inline-flex items-center gap-1 text-[11px] text-emerald-400">
-              <CheckCircle2 className="w-3.5 h-3.5" /> 自动注入阶段 2 Prompt
-            </span>
+            <div className="flex items-center gap-1 bg-[#090D16] p-1 rounded-lg border border-slate-800 text-xs">
+              <button
+                type="button"
+                onClick={() => setSampleTab("dismissed")}
+                className={`px-2.5 py-1 rounded-md transition-colors ${
+                  sampleTab === "dismissed"
+                    ? "bg-rose-500/20 text-rose-200"
+                    : "text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                👎 毙掉反例 ({dismissedSamples.length || negSamples.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setSampleTab("starred")}
+                className={`px-2.5 py-1 rounded-md inline-flex items-center gap-1 transition-colors ${
+                  sampleTab === "starred"
+                    ? "bg-emerald-500/20 text-emerald-200"
+                    : "text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                <Star className="w-3 h-3" /> 收藏正例 ({starredSamples.length})
+              </button>
+            </div>
           </div>
 
           <p className="text-xs text-slate-400 leading-relaxed">
-            凡是系统打出 ≥75 分但被你在 Telegram 或工作台点击「👎 毙掉」的机会，都会自动进入此池，压制大模型对同类伪需求的盲目高分。
+            系统会优先通过向量相似度检索出与新机会最接近的 Top 2 正例与 Top 2 反例（连同理由标签与备注）动态注入阶段 2 打分。
           </p>
 
-          {negSamples.length === 0 ? (
-            <div className="py-10 text-center text-xs text-slate-500 border border-dashed border-slate-800 rounded-xl">
-              当前暂无高分负样本（当你毙掉高分误判卡片后会自动出现在这里）
-            </div>
-          ) : (
-            <div className="space-y-2.5">
-              {negSamples.map((ns) => (
-                <Link
-                  key={ns.id}
-                  href={`/opportunities/${ns.id}`}
-                  className="block p-3 rounded-xl bg-[#090D16] hover:bg-slate-900 border border-slate-800 transition-colors space-y-1"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-semibold text-slate-100 truncate">
-                      {ns.title}
-                    </span>
-                    <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-rose-500/15 text-rose-300 border border-rose-500/30 shrink-0">
-                      {ns.total_score}分 · 已毙掉
-                    </span>
-                  </div>
-                  <div className="text-[11px] text-slate-400 line-clamp-2">
-                    {ns.pain_point_summary}
-                  </div>
-                  {ns.user_notes && (
-                    <div className="text-[11px] text-amber-300">
-                      备注：{ns.user_notes}
+          {(() => {
+            const activeList =
+              sampleTab === "starred"
+                ? starredSamples
+                : dismissedSamples.length > 0
+                ? dismissedSamples
+                : negSamples;
+            if (activeList.length === 0) {
+              return (
+                <div className="py-10 text-center text-xs text-slate-500 border border-dashed border-slate-800 rounded-xl">
+                  {sampleTab === "starred"
+                    ? "暂无收藏正例（点击 ⭐ 收藏并选填理由后会自动出现在这里）"
+                    : "当前暂无毙掉反例（当你毙掉卡片并选填理由后会自动出现在这里）"}
+                </div>
+              );
+            }
+            return (
+              <div className="space-y-2.5 max-h-96 overflow-y-auto pr-1">
+                {activeList.map((ns) => (
+                  <Link
+                    key={ns.id}
+                    href={`/opportunities/${ns.id}`}
+                    className="block p-3 rounded-xl bg-[#090D16] hover:bg-slate-900 border border-slate-800 transition-colors space-y-1.5"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-slate-100 truncate">
+                        {ns.title}
+                      </span>
+                      <span
+                        className={`text-[11px] font-mono px-2 py-0.5 rounded border shrink-0 ${
+                          sampleTab === "starred"
+                            ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/30"
+                            : "bg-rose-500/15 text-rose-300 border-rose-500/30"
+                        }`}
+                      >
+                        {ns.total_score}分 · {sampleTab === "starred" ? "已收藏" : "已毙掉"}
+                      </span>
                     </div>
-                  )}
-                </Link>
-              ))}
-            </div>
-          )}
+                    <div className="text-[11px] text-slate-400 line-clamp-2">
+                      {ns.pain_point_summary}
+                    </div>
+                    {ns.feedback_tags && ns.feedback_tags.length > 0 && (
+                      <div className="flex flex-wrap gap-1 pt-0.5">
+                        {ns.feedback_tags.map((tag) => (
+                          <span
+                            key={tag}
+                            className="px-1.5 py-0.5 rounded bg-amber-500/10 border border-amber-500/30 text-[10px] text-amber-200"
+                          >
+                            {tag}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                    {ns.user_notes && (
+                      <div className="text-[11px] text-amber-300">
+                        备注：{ns.user_notes}
+                      </div>
+                    )}
+                  </Link>
+                ))}
+              </div>
+            );
+          })()}
         </section>
       </div>
     </div>

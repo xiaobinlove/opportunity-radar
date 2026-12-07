@@ -193,6 +193,56 @@ def _to_public_opportunity(row: dict[str, Any] | None) -> dict[str, Any]:
     return {k: v for k, v in row.items() if k in PUBLIC_OPPORTUNITY_FIELDS}
 
 
+def _aggregate_platform_quality(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """按平台汇总机会总数、收藏率与高分误报率，反哺数据源调优。"""
+    stats: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        platforms = row.get("source_platforms") or []
+        fb = str(row.get("user_feedback") or "unreviewed")
+        score = int(row.get("total_score") or 0)
+        for plat in platforms:
+            if not plat:
+                continue
+            bucket = stats.setdefault(
+                str(plat),
+                {
+                    "total_opps": 0,
+                    "starred_count": 0,
+                    "dismissed_count": 0,
+                    "high_score_total": 0,
+                    "high_score_dismissed": 0,
+                },
+            )
+            bucket["total_opps"] += 1
+            if fb == "starred":
+                bucket["starred_count"] += 1
+            elif fb == "dismissed":
+                bucket["dismissed_count"] += 1
+            if score >= 75:
+                bucket["high_score_total"] += 1
+                if fb == "dismissed":
+                    bucket["high_score_dismissed"] += 1
+
+    out: dict[str, dict[str, Any]] = {}
+    for plat, b in stats.items():
+        reviewed = b["starred_count"] + b["dismissed_count"]
+        star_rate = round((b["starred_count"] / reviewed) * 100, 1) if reviewed > 0 else 0.0
+        fp_rate = (
+            round((b["high_score_dismissed"] / b["high_score_total"]) * 100, 1)
+            if b["high_score_total"] > 0
+            else 0.0
+        )
+        out[plat] = {
+            "total_opps": b["total_opps"],
+            "starred_count": b["starred_count"],
+            "dismissed_count": b["dismissed_count"],
+            "reviewed_count": reviewed,
+            "star_rate": star_rate,
+            "false_positive_rate": fp_rate,
+        }
+    return out
+
+
 ALLOWED_OPPORTUNITY_SORT_FIELDS = {
     "last_seen_at",
     "total_score",
@@ -415,7 +465,11 @@ class BaseRepository(ABC):
 
     @abstractmethod
     def update_opportunity_feedback(
-        self, opportunity_id: str, feedback: str, notes: str | None = None
+        self,
+        opportunity_id: str,
+        feedback: str,
+        notes: str | None = None,
+        feedback_tags: list[str] | None = None,
     ) -> dict[str, Any] | None: ...
 
     @abstractmethod
@@ -456,6 +510,7 @@ class BaseRepository(ABC):
         workflow_stage: str | None = None,
         user_notes: str | None = None,
         is_public: bool | None = None,
+        feedback_tags: list[str] | None = None,
     ) -> dict[str, Any] | None: ...
 
     @abstractmethod
@@ -542,6 +597,34 @@ class BaseRepository(ABC):
         limit: int = 30,
         opportunity_ids: list[str] | None = None,
     ) -> list[dict[str, Any]]: ...
+
+    @abstractmethod
+    def get_feedback_examples_by_embedding(
+        self,
+        *,
+        query_embedding: list[float],
+        feedback: str,
+        match_threshold: float = 0.68,
+        limit: int = 2,
+    ) -> list[dict[str, Any]]: ...
+
+    @abstractmethod
+    def list_feedback_samples(
+        self, *, feedback: str, limit: int = 20
+    ) -> list[dict[str, Any]]: ...
+
+    @abstractmethod
+    def get_preference_profile(
+        self, profile_key: str = "default"
+    ) -> dict[str, Any] | None: ...
+
+    @abstractmethod
+    def upsert_preference_profile(
+        self, profile_data: dict[str, Any], profile_key: str = "default"
+    ) -> dict[str, Any]: ...
+
+    @abstractmethod
+    def get_source_quality_metrics(self) -> dict[str, dict[str, Any]]: ...
 
 
 class PostgresRepository(BaseRepository):
@@ -721,7 +804,7 @@ class PostgresRepository(BaseRepository):
         self, min_score: int = 75, lookback_days: int = 30, limit: int = 5
     ) -> list[dict[str, Any]]:
         sql = """
-            SELECT id, title, category, total_score, pain_point_summary, user_notes
+            SELECT id, title, category, total_score, pain_point_summary, user_notes, feedback_tags
             FROM public.opportunities
             WHERE user_feedback = 'dismissed'
               AND total_score >= %s
@@ -1046,18 +1129,25 @@ class PostgresRepository(BaseRepository):
         reraise=True,
     )
     def update_opportunity_feedback(
-        self, opportunity_id: str, feedback: str, notes: str | None = None
+        self,
+        opportunity_id: str,
+        feedback: str,
+        notes: str | None = None,
+        feedback_tags: list[str] | None = None,
     ) -> dict[str, Any] | None:
         sql = """
             UPDATE public.opportunities
             SET user_feedback = %s,
-                user_notes = COALESCE(%s, user_notes)
+                user_notes = COALESCE(%s, user_notes),
+                feedback_tags = COALESCE(%s::text[], feedback_tags)
             WHERE id = %s::uuid
             RETURNING *
         """
         with self.pool.connection() as conn:
             with conn.transaction():
-                row = conn.execute(sql, (feedback, notes, opportunity_id)).fetchone()
+                row = conn.execute(
+                    sql, (feedback, notes, feedback_tags, opportunity_id)
+                ).fetchone()
         return _normalize_pg_row(row) if row else None
 
     @retry(
@@ -1195,6 +1285,7 @@ class PostgresRepository(BaseRepository):
         workflow_stage: str | None = None,
         user_notes: str | None = None,
         is_public: bool | None = None,
+        feedback_tags: list[str] | None = None,
     ) -> dict[str, Any] | None:
         sets: list[str] = []
         params: list[Any] = []
@@ -1210,6 +1301,9 @@ class PostgresRepository(BaseRepository):
         if is_public is not None:
             sets.append("is_public = %s")
             params.append(is_public)
+        if feedback_tags is not None:
+            sets.append("feedback_tags = %s::text[]")
+            params.append(list(feedback_tags))
 
         if not sets:
             return self.get_opportunity_by_id(opportunity_id)
@@ -1669,6 +1763,130 @@ class PostgresRepository(BaseRepository):
             rows = conn.execute(sql, params).fetchall()
         return [_to_public_opportunity(_normalize_pg_row(r)) for r in rows]
 
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def get_feedback_examples_by_embedding(
+        self,
+        *,
+        query_embedding: list[float],
+        feedback: str,
+        match_threshold: float = 0.68,
+        limit: int = 2,
+    ) -> list[dict[str, Any]]:
+        if not query_embedding:
+            return []
+        vec_literal = format_pgvector(query_embedding)
+        sql = """
+            SELECT id, title, category, total_score, pain_point_summary,
+                   user_notes, feedback_tags, user_feedback,
+                   1 - (embedding <=> %s::vector) AS similarity
+            FROM public.opportunities
+            WHERE user_feedback = %s
+              AND embedding IS NOT NULL
+              AND 1 - (embedding <=> %s::vector) >= %s
+            ORDER BY embedding <=> %s::vector
+            LIMIT %s
+        """
+        with self.pool.connection() as conn:
+            rows = conn.execute(
+                sql,
+                (vec_literal, feedback, vec_literal, match_threshold, vec_literal, max(1, int(limit))),
+            ).fetchall()
+        return [_normalize_pg_row(r) for r in rows]
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def list_feedback_samples(
+        self, *, feedback: str, limit: int = 20
+    ) -> list[dict[str, Any]]:
+        sql = """
+            SELECT id, title, category, total_score, pain_point_summary,
+                   user_notes, feedback_tags, user_feedback, source_platforms, last_seen_at
+            FROM public.opportunities
+            WHERE user_feedback = %s
+            ORDER BY last_seen_at DESC
+            LIMIT %s
+        """
+        with self.pool.connection() as conn:
+            rows = conn.execute(sql, (feedback, max(1, int(limit)))).fetchall()
+        return [_normalize_pg_row(r) for r in rows]
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def get_preference_profile(
+        self, profile_key: str = "default"
+    ) -> dict[str, Any] | None:
+        sql = "SELECT * FROM public.preference_profiles WHERE profile_key = %s LIMIT 1"
+        with self.pool.connection() as conn:
+            row = conn.execute(sql, (profile_key,)).fetchone()
+        return _normalize_pg_row(row) if row else None
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def upsert_preference_profile(
+        self, profile_data: dict[str, Any], profile_key: str = "default"
+    ) -> dict[str, Any]:
+        from psycopg.types.json import Jsonb
+
+        sql = """
+            INSERT INTO public.preference_profiles (
+                profile_key, summary_md, preferred_patterns,
+                rejected_patterns, suggested_blacklist, sample_counts, updated_at
+            )
+            VALUES (%s, %s, %s, %s, %s, %s, now())
+            ON CONFLICT (profile_key) DO UPDATE SET
+                summary_md = EXCLUDED.summary_md,
+                preferred_patterns = EXCLUDED.preferred_patterns,
+                rejected_patterns = EXCLUDED.rejected_patterns,
+                suggested_blacklist = EXCLUDED.suggested_blacklist,
+                sample_counts = EXCLUDED.sample_counts,
+                updated_at = now()
+            RETURNING *
+        """
+        params = (
+            profile_key,
+            str(profile_data.get("summary_md") or ""),
+            Jsonb(list(profile_data.get("preferred_patterns") or [])),
+            Jsonb(list(profile_data.get("rejected_patterns") or [])),
+            Jsonb(list(profile_data.get("suggested_blacklist") or [])),
+            Jsonb(dict(profile_data.get("sample_counts") or {})),
+        )
+        with self.pool.connection() as conn:
+            with conn.transaction():
+                row = conn.execute(sql, params).fetchone()
+        return _normalize_pg_row(row)
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def get_source_quality_metrics(self) -> dict[str, dict[str, Any]]:
+        sql = """
+            SELECT source_platforms, user_feedback, total_score
+            FROM public.opportunities
+        """
+        with self.pool.connection() as conn:
+            rows = conn.execute(sql).fetchall()
+        return _aggregate_platform_quality([_normalize_pg_row(r) for r in rows])
+
 
 class SupabaseRepository(BaseRepository):
     """基于 Supabase (PostgreSQL + pgvector) 的持久化仓库。"""
@@ -2001,7 +2219,7 @@ class SupabaseRepository(BaseRepository):
         since_iso = (_utc_now() - timedelta(days=lookback_days)).isoformat()
         resp = (
             self.client.table("opportunities")
-            .select("id, title, category, total_score, pain_point_summary, user_notes")
+            .select("id, title, category, total_score, pain_point_summary, user_notes, feedback_tags")
             .eq("user_feedback", "dismissed")
             .gte("total_score", min_score)
             .gte("last_seen_at", since_iso)
@@ -2439,11 +2657,17 @@ class SupabaseRepository(BaseRepository):
         reraise=True,
     )
     def update_opportunity_feedback(
-        self, opportunity_id: str, feedback: str, notes: str | None = None
+        self,
+        opportunity_id: str,
+        feedback: str,
+        notes: str | None = None,
+        feedback_tags: list[str] | None = None,
     ) -> dict[str, Any] | None:
         payload: dict[str, Any] = {"user_feedback": feedback}
         if notes is not None:
             payload["user_notes"] = notes
+        if feedback_tags is not None:
+            payload["feedback_tags"] = list(feedback_tags)
         resp = (
             self.client.table("opportunities")
             .update(payload)
@@ -2569,6 +2793,7 @@ class SupabaseRepository(BaseRepository):
         workflow_stage: str | None = None,
         user_notes: str | None = None,
         is_public: bool | None = None,
+        feedback_tags: list[str] | None = None,
     ) -> dict[str, Any] | None:
         payload: dict[str, Any] = {}
         if user_feedback is not None:
@@ -2579,6 +2804,8 @@ class SupabaseRepository(BaseRepository):
             payload["user_notes"] = user_notes
         if is_public is not None:
             payload["is_public"] = is_public
+        if feedback_tags is not None:
+            payload["feedback_tags"] = list(feedback_tags)
         if not payload:
             return self.get_opportunity_by_id(opportunity_id)
         resp = (
@@ -3250,6 +3477,121 @@ class SupabaseRepository(BaseRepository):
         )
         return [_to_public_opportunity(r) for r in (resp.data or [])]
 
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def get_feedback_examples_by_embedding(
+        self,
+        *,
+        query_embedding: list[float],
+        feedback: str,
+        match_threshold: float = 0.68,
+        limit: int = 2,
+    ) -> list[dict[str, Any]]:
+        if not query_embedding:
+            return []
+        resp = (
+            self.client.table("opportunities")
+            .select("id, title, category, total_score, pain_point_summary, user_notes, feedback_tags, user_feedback, embedding")
+            .eq("user_feedback", feedback)
+            .order("last_seen_at", desc=True)
+            .limit(80)
+            .execute()
+        )
+        matches: list[dict[str, Any]] = []
+        for row in resp.data or []:
+            emb = _parse_pgvector_text(row.get("embedding"))
+            if not emb:
+                continue
+            sim = _cosine_similarity(query_embedding, emb)
+            if sim >= match_threshold:
+                item = _strip_embedding(row)
+                item["similarity"] = round(sim, 4)
+                matches.append(item)
+        matches.sort(key=lambda r: float(r.get("similarity") or 0.0), reverse=True)
+        return matches[: max(1, int(limit))]
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def list_feedback_samples(
+        self, *, feedback: str, limit: int = 20
+    ) -> list[dict[str, Any]]:
+        resp = (
+            self.client.table("opportunities")
+            .select("id, title, category, total_score, pain_point_summary, user_notes, feedback_tags, user_feedback, source_platforms, last_seen_at")
+            .eq("user_feedback", feedback)
+            .order("last_seen_at", desc=True)
+            .limit(max(1, int(limit)))
+            .execute()
+        )
+        return resp.data or []
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def get_preference_profile(
+        self, profile_key: str = "default"
+    ) -> dict[str, Any] | None:
+        resp = (
+            self.client.table("preference_profiles")
+            .select("*")
+            .eq("profile_key", profile_key)
+            .limit(1)
+            .execute()
+        )
+        rows = resp.data or []
+        return rows[0] if rows else None
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def upsert_preference_profile(
+        self, profile_data: dict[str, Any], profile_key: str = "default"
+    ) -> dict[str, Any]:
+        payload = {
+            "profile_key": profile_key,
+            "summary_md": str(profile_data.get("summary_md") or ""),
+            "preferred_patterns": list(profile_data.get("preferred_patterns") or []),
+            "rejected_patterns": list(profile_data.get("rejected_patterns") or []),
+            "suggested_blacklist": list(profile_data.get("suggested_blacklist") or []),
+            "sample_counts": dict(profile_data.get("sample_counts") or {}),
+            "updated_at": _iso_now(),
+        }
+        resp = (
+            self.client.table("preference_profiles")
+            .upsert(payload, on_conflict="profile_key")
+            .execute()
+        )
+        return (resp.data or [payload])[0]
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def get_source_quality_metrics(self) -> dict[str, dict[str, Any]]:
+        resp = (
+            self.client.table("opportunities")
+            .select("source_platforms, user_feedback, total_score")
+            .limit(2000)
+            .execute()
+        )
+        return _aggregate_platform_quality(resp.data or [])
+
 
 class InMemoryRepository(BaseRepository):
     """内存仓库：用于 --dry-run 本地调试与单元测试，无需外部数据库。"""
@@ -3261,6 +3603,7 @@ class InMemoryRepository(BaseRepository):
         self.opportunities: dict[str, dict[str, Any]] = {}
         self.opportunity_reports: dict[str, list[dict[str, Any]]] = {}
         self.digest_editions: dict[str, dict[str, Any]] = {}
+        self.preference_profiles: dict[str, dict[str, Any]] = {}
         self.pipeline_runs: dict[str, dict[str, Any]] = {}
         self.blacklist: list[str] = list(
             initial_blacklist
@@ -3374,6 +3717,7 @@ class InMemoryRepository(BaseRepository):
                 "total_score": o.get("total_score", 0),
                 "pain_point_summary": o.get("pain_point_summary", ""),
                 "user_notes": o.get("user_notes"),
+                "feedback_tags": list(o.get("feedback_tags") or []),
             }
             for o in matched[:limit]
         ]
@@ -3515,6 +3859,7 @@ class InMemoryRepository(BaseRepository):
             "pushed_at": None,
             "user_feedback": "unreviewed",
             "user_notes": None,
+            "feedback_tags": [],
             "workflow_stage": "inbox",
             "deep_dive_status": "none",
             "is_public": False,
@@ -3548,7 +3893,11 @@ class InMemoryRepository(BaseRepository):
         return _strip_embedding(opp) if opp else None
 
     def update_opportunity_feedback(
-        self, opportunity_id: str, feedback: str, notes: str | None = None
+        self,
+        opportunity_id: str,
+        feedback: str,
+        notes: str | None = None,
+        feedback_tags: list[str] | None = None,
     ) -> dict[str, Any] | None:
         opp = self.opportunities.get(opportunity_id)
         if not opp:
@@ -3556,6 +3905,8 @@ class InMemoryRepository(BaseRepository):
         opp["user_feedback"] = feedback
         if notes is not None:
             opp["user_notes"] = notes
+        if feedback_tags is not None:
+            opp["feedback_tags"] = list(feedback_tags)
         return opp
 
     def update_opportunity_workflow_stage(
@@ -3631,6 +3982,7 @@ class InMemoryRepository(BaseRepository):
         workflow_stage: str | None = None,
         user_notes: str | None = None,
         is_public: bool | None = None,
+        feedback_tags: list[str] | None = None,
     ) -> dict[str, Any] | None:
         opp = self.opportunities.get(opportunity_id)
         if not opp:
@@ -3643,6 +3995,8 @@ class InMemoryRepository(BaseRepository):
             opp["user_notes"] = user_notes
         if is_public is not None:
             opp["is_public"] = is_public
+        if feedback_tags is not None:
+            opp["feedback_tags"] = list(feedback_tags)
         return _strip_embedding(opp)
 
     def get_linked_raw_signals(
@@ -3880,6 +4234,68 @@ class InMemoryRepository(BaseRepository):
             reverse=True,
         )
         return [_to_public_opportunity(r) for r in rows[: max(1, int(limit))]]
+
+    def get_feedback_examples_by_embedding(
+        self,
+        *,
+        query_embedding: list[float],
+        feedback: str,
+        match_threshold: float = 0.68,
+        limit: int = 2,
+    ) -> list[dict[str, Any]]:
+        if not query_embedding:
+            return []
+        matches: list[dict[str, Any]] = []
+        for opp in self.opportunities.values():
+            if opp.get("user_feedback") != feedback:
+                continue
+            emb = opp.get("embedding")
+            if not emb:
+                continue
+            sim = _cosine_similarity(query_embedding, emb)
+            if sim >= match_threshold:
+                item = _strip_embedding(opp)
+                item["similarity"] = round(sim, 4)
+                matches.append(item)
+        matches.sort(key=lambda r: float(r.get("similarity") or 0.0), reverse=True)
+        return matches[: max(1, int(limit))]
+
+    def list_feedback_samples(
+        self, *, feedback: str, limit: int = 20
+    ) -> list[dict[str, Any]]:
+        rows = [
+            _strip_embedding(o)
+            for o in self.opportunities.values()
+            if o.get("user_feedback") == feedback
+        ]
+        rows.sort(key=lambda r: str(r.get("last_seen_at") or ""), reverse=True)
+        return rows[: max(1, int(limit))]
+
+    def get_preference_profile(
+        self, profile_key: str = "default"
+    ) -> dict[str, Any] | None:
+        prof = self.preference_profiles.get(profile_key)
+        return dict(prof) if prof else None
+
+    def upsert_preference_profile(
+        self, profile_data: dict[str, Any], profile_key: str = "default"
+    ) -> dict[str, Any]:
+        existing = self.preference_profiles.get(profile_key)
+        row = {
+            "id": existing["id"] if existing else str(uuid.uuid4()),
+            "profile_key": profile_key,
+            "summary_md": str(profile_data.get("summary_md") or ""),
+            "preferred_patterns": list(profile_data.get("preferred_patterns") or []),
+            "rejected_patterns": list(profile_data.get("rejected_patterns") or []),
+            "suggested_blacklist": list(profile_data.get("suggested_blacklist") or []),
+            "sample_counts": dict(profile_data.get("sample_counts") or {}),
+            "updated_at": _iso_now(),
+        }
+        self.preference_profiles[profile_key] = row
+        return dict(row)
+
+    def get_source_quality_metrics(self) -> dict[str, dict[str, Any]]:
+        return _aggregate_platform_quality(list(self.opportunities.values()))
 
 
 def create_repository(settings: Settings, dry_run: bool = False) -> BaseRepository:
