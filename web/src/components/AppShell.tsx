@@ -89,9 +89,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   return (
     <ToastContext.Provider value={{ pushToast }}>
-      <div className="min-h-screen bg-[#090D16] text-slate-100 flex flex-col lg:flex-row">
+      <div className="min-h-screen lg:h-screen lg:overflow-hidden bg-[#090D16] text-slate-100 flex flex-col lg:flex-row">
         {/* Sidebar */}
-        <aside className="w-full lg:w-64 lg:min-h-screen bg-[#0B111E] border-b lg:border-b-0 lg:border-r border-slate-800/80 flex flex-col justify-between shrink-0">
+        <aside className="w-full lg:w-64 lg:h-full lg:overflow-y-auto bg-[#0B111E] border-b lg:border-b-0 lg:border-r border-slate-800/80 flex flex-col justify-between shrink-0">
           <div>
             <div className="px-5 py-5 border-b border-slate-800/80 flex items-center justify-between lg:justify-start gap-3">
               <Link href="/" className="flex items-center gap-3 group">
@@ -195,7 +195,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         </aside>
 
         {/* Main Content */}
-        <main className="flex-1 min-w-0">
+        <main className="flex-1 min-w-0 lg:h-full lg:overflow-y-auto">
           <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 lg:py-8">
             {children}
           </div>
