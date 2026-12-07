@@ -26,7 +26,7 @@ opportunity-radar/
 │   ├── collectors/              # 分级采集层（Tier A Reddit/GitHub · Tier B Firecrawl · Tier C Apify）
 │   ├── config/                  # settings.py（含 TELEGRAM_CHANNEL_ID）& sources.yaml
 │   ├── db/
-│   │   ├── migrations/          # 有序幂等 SQL 迁移（001–004：runs / reports / digest_editions）
+│   │   ├── migrations/          # 有序幂等 SQL 迁移（001–007：runs / reports / digests / learning / settings / signal run_id）
 │   │   ├── schema.sql           # PostgreSQL + pgvector 初始建表脚本
 │   │   └── repository.py        # PostgresRepository / SupabaseRepository / InMemoryRepository
 │   ├── pipeline/
@@ -43,7 +43,7 @@ opportunity-radar/
 ├── web/                         # Next.js 15 + Tailwind 机会工作台 (v0.3–v1.0)
 │   ├── src/
 │   │   ├── app/                 # 总览 / 探索器 / 详情页 / 出版工坊 (/studio) / 公开展示墙 (/digest) / 源健康台
-│   │   ├── components/          # AppShell / 五维 SVG 雷达图 / 评分与状态徽章
+│   │   ├── components/          # AppShell / 雷达图 / 运行进度与诊断 / 调度与 LLM 引擎在线配置
 │   │   └── lib/                 # TypeScript 类型与 API 客户端
 │   ├── Dockerfile
 │   └── package.json
@@ -143,5 +143,13 @@ docker compose --profile app --profile prod up -d --build
   - **带理由反馈闭环（Web + Telegram）**：收藏 / 毙掉时支持快捷原因标签（`feedback_tags`）与一句话补充，数据增量迁移 `005_v12_feedback_learning.sql`（公开接口 `/api/public/digest` 严格脱敏不泄露）；
   - **向量动态 Few-Shot 校准 & AI 选品偏好画像（`backend/agents/learner.py`）**：打分前按向量相似度动态检索 Top 2 相似历史收藏与毙掉案例，并将提炼出的个人选品偏好画像（`preference_profiles`）同时注入阶段 1 初筛与阶段 2 打分；
   - **源收藏率 / 高分误报率矩阵**：在 `/sources` 同屏监控各平台真实转化质量，并支持在线微调偏好画像与正反样本校准池。
+- **v1.3（已完成）**：
+  - **主力模型升级与思考 Token 精确计费**：升级为 **Gemini 4**（`gemini-4-hydrogen` 初筛 + `gemini-4-neon` 深评），接入 `thinking_level` 与 `thoughts_token_count` 累加计费；向量检索独立保留 `gemini-embedding-001`（`1536` 维）；
+  - **定时自动触发可视化配置（`006_v13_scheduler_settings.sql`）**：在首页与 `/sources` 支持一键开启/关闭自动采集与周报生成、配置周期与时区，热更新 `APScheduler` 并持久化至 `app_settings`；
+  - **ChatGPT 中转站接入与 AI 引擎在线切换**：支持 OpenAI Responses API（含自定义代理请求头），`/sources` 提供下拉切换预设/模型、拉取 `/v1/models` 实时列表与一键连通性测试。
+- **v1.4（已完成）**：
+  - **手动运行实时进度与诊断闭环（`007_v14_signal_run_id_and_rescue.sql`）**：首页新增 5 阶段实时进度条（运行结束自动刷新）、一句话结果诊断卡（区分新发现机会 / 归并已有机会 / 全部初筛淘汰 + Top 3 淘汰理由 / 无新增信号 / 预算熔断 / 失败），并在触发间隔 `< 2h` 时弹出预期提醒；
+  - **运行台账漏斗补全与信号明细下钻（`GET /api/runs/{id}/signals`）**：台账展示 `采集 → 新增 → 通过 → 入库` 全漏斗，点击任意运行可展开分源执行情况（含冷却跳过）及所有信号淘汰明细（兼容历史记录时间窗回退）；
+  - **误杀捞回与初筛自学习（`POST /api/signals/{id}/rescue`）**：支持一键将误淘汰信号捞回重评（直接放行进入阶段 2 并支持仅评估待处理信号），同时自动将人工捞回正样本注入后续初筛 Prompt。
 
 详细设计与排期请查阅 [产品版本设计与项目规划（ROADMAP.md）](docs/ROADMAP.md)。

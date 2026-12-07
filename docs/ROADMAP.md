@@ -251,6 +251,18 @@ flowchart LR
 2. **向量动态正反例 Few-Shot 校准**：基于 `pgvector` 实时匹配最相似的 Top 2 历史收藏与 Top 2 历史毙掉样本动态注入打分 Prompt。
 3. **全局选品偏好画像与源质量反哺**：`PreferenceLearner` 自动或手动提炼个人选品偏好画像注入初筛 + 打分；`/sources` 展示各源真实收藏率与高分误报率。
 
+### 阶段七：v1.3「Gemini 4 升级、调度在线配置与多模型引擎切换版」（已完成）
+
+1. **Gemini 4 主力升级与精确思考计费**：默认使用 `gemini-4-hydrogen`（LOW）+ `gemini-4-neon`（MEDIUM），计费累加 `thoughts_token_count`。
+2. **定时自动触发可视化配置**：支持开关后台定时采集与每周周报草稿，支持周期模板 / 自定义 Cron 与时区配置，热更新 `APScheduler` 并落库 `app_settings`。
+3. **ChatGPT 中转站与多引擎热切换**：兼容 OpenAI `Responses API`（含自定义代理头），支持在 `/sources` 通过下拉框切换模型、拉取 `/v1/models` 实时列表与一键连通测试。
+
+### 阶段八：v1.4「运行可观测、结果诊断与误杀捞回闭环版」（已完成）
+
+1. **实时进度追踪与自动刷新**：后台运行期间每 2.5s 同步采集/初筛/去重/评分阶段进度与实时计数，结束自动刷新并弹出结果诊断卡。
+2. **结构化结论诊断与预期提醒**：自动计算 `outcome`（新发现 / 归并 / 全部初筛淘汰 + Top 3 淘汰理由 / 无新增 / 熔断 / 失败），并在短间隔重复触发前发出预期提醒。
+3. **信号下钻与误杀捞回闭环**：`raw_signals` 关联 `run_id` 与 `rescued_at`，台账可展开查看分源表现与淘汰明细，支持一键捞回并反哺阶段 1 初筛 Prompt。
+
 ---
 
 ## 六、数据库增量模型规划（兼容现有 `db/schema.sql`）
@@ -264,6 +276,8 @@ flowchart LR
 | `opportunity_reports`（新增） | v0.4 | `id`, `opportunity_id`, `version`, `competitors_json`, `positioning_md`, `mvp_blueprint_md`, `gtm_assets_json`, `citations_json`, `estimated_cost_usd`, `created_at` |
 | `digest_editions`（新增） | v1.0 | `id`, `edition_key`, `title`, `subtitle`, `period_days`, `opportunity_ids`, `clusters_json`, `drafts_json`, `is_public`, `published_telegram_at`, `telegram_message_id`, `estimated_cost_usd`, `created_at`, `updated_at` |
 | `preference_profiles`（新增） | v1.2 | `id`, `profile_key`, `summary_md`, `preferred_patterns`, `rejected_patterns`, `suggested_blacklist`, `sample_counts`, `updated_at` |
+| `app_settings`（新增） | v1.3 | `setting_key`（`scheduler` / `llm`）, `value_json`, `updated_at`，持久化在线调度与大模型切换配置 |
+| `raw_signals`（增量字段） | v1.4 | 新增 `run_id`（关联 `pipeline_runs`）与 `rescued_at`（人工误杀捞回时间戳及索引） |
 
 ---
 

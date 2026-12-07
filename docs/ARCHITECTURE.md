@@ -88,7 +88,12 @@ class RawSignal(BaseModel):
 - **单源隔离**：`main.py` 遍历采集器时独立捕获异常并记录 `sources_config.last_error` 与 `pipeline_runs` 台账，单个数据源超时或报错**不得中断**其他源及当日日报推送。
 - **指数退避重试**：所有外部 API（采集器、LLM、数据库）统一使用 `tenacity` 重试 3 次（间隔 2s / 4s / 8s）。
 - **JSON 强校验**：阶段 1 与阶段 2 均开启 Structured Outputs / JSON Mode，并用 `Pydantic` 做字段类型与分数范围校验（强制用 5 维子分重新求和覆盖 `total_score`）。
-- **费用熔断**：硬编码 `MAX_DEEP_SCORE_PER_RUN = 50`，Apify 采集强制 `maxItems` 限制，v0.2 起 `pipeline_runs` 记录单次估算成本，超阈值触发告警。
+- **费用熔断**：硬编码 `MAX_DEEP_SCORE_PER_RUN = 50`，Apify 采集强制 `maxItems` 限制，v0.2 起 `pipeline_runs` 记录单次估算成本，v1.1 起支持 `DAILY_BUDGET_USD` 日预算自动熔断告警。
+
+### 3.5 运行时多模型路由与调度热更新（v1.3–v1.4）
+
+- **多模型热切换与独立向量路由（`pipeline/llm_client.py` + `app_settings`）**：支持在 Google Gemini 4 官方 SDK（`thinking_level` + `thoughts_token_count` 账单计入）、ChatGPT 中转站（OpenAI `Responses API` / `Chat Completions`，支持 `OPENAI_EXTRA_HEADERS`）与 DeepSeek 之间通过 `/sources` 面板在线热切换并持久化至 `app_settings['llm']`；向量检索始终独立使用 `gemini-embedding-001`（`1536` 维），切换聊天大模型不破坏历史向量空间。
+- **调度热更新与运行状态观测（`api/scheduler.py` + `raw_signals.run_id`）**：`APScheduler` 的周期与开关配置持久化在 `app_settings['scheduler']`，支持首页及 `/sources` 无重启热加载；运行过程中通过 `progress_callback` 上报阶段进度与当前数据源，结束时计算 `outcome` 诊断结论与 Top 3 淘汰理由；`raw_signals.run_id` 与 `rescued_at` 将单次运行与原始信号明细精确关联，支撑台账下钻与「误杀捞回」重评闭环。
 
 ## 4. 定时调度与部署架构演进
 
