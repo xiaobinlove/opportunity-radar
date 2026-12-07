@@ -81,9 +81,10 @@ class Settings(BaseSettings):
     scorer_concurrency: int = 3
     negative_sample_days: int = 30
     negative_sample_limit: int = 5
+    daily_budget_usd: float = 2.0
     log_level: str = "INFO"
 
-    # API & Scheduler (v0.3)
+    # API & Scheduler (v0.3–v1.1)
     api_host: str = "0.0.0.0"
     api_port: int = 8000
     api_token: str = ""
@@ -91,6 +92,8 @@ class Settings(BaseSettings):
     scheduler_enabled: bool = True
     scheduler_cron: str = "30 7 * * *"
     scheduler_timezone: str = "Asia/Shanghai"
+    weekly_digest_enabled: bool = True
+    weekly_digest_cron: str = "0 20 * * 0"
 
     # Deep Dive Agent & Web Public URL (v0.4)
     web_public_url: str = ""

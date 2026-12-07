@@ -9,6 +9,7 @@ import {
   Database,
   ExternalLink,
   Globe,
+  LogOut,
   Newspaper,
   Radar,
   SlidersHorizontal,
@@ -46,9 +47,11 @@ const NAV_ITEMS = [
 
 export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
-  const isPublicShowcase = pathname.startsWith("/digest");
+  const isPublicShowcase =
+    pathname.startsWith("/digest") || pathname.startsWith("/login");
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [healthError, setHealthError] = useState(false);
+  const [authEnabled, setAuthEnabled] = useState(false);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
   const pushToast = useCallback((message: string, tone: ToastTone = "info") => {
@@ -72,10 +75,26 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       .catch(() => {
         if (active) setHealthError(true);
       });
+    fetch("/api/auth/status", { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { auth_enabled?: boolean } | null) => {
+        if (active && data?.auth_enabled) {
+          setAuthEnabled(true);
+        }
+      })
+      .catch(() => {});
     return () => {
       active = false;
     };
   }, [isPublicShowcase]);
+
+  const handleLogout = async () => {
+    try {
+      await fetch("/api/auth/logout", { method: "POST" });
+    } finally {
+      window.location.href = "/login";
+    }
+  };
 
   if (isPublicShowcase) {
     return (
@@ -190,6 +209,16 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   </span>
                 </div>
               </>
+            )}
+            {authEnabled && (
+              <button
+                type="button"
+                onClick={handleLogout}
+                className="w-full mt-2 flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-slate-300 hover:text-white transition-colors"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span>退出登录</span>
+              </button>
             )}
           </div>
         </aside>

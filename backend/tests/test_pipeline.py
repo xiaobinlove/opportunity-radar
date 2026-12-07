@@ -189,7 +189,8 @@ def test_load_sources_config() -> None:
     assert enabled == {
         "reddit_pain_points",
         "github_trending_ai_tools",
-        "indiehackers_revenue_cases",
+        "hackernews_pain_points",
+        "producthunt_daily_launches",
         "shopify_app_low_ratings",
         "chrome_web_store_low_ratings",
     }

@@ -17,6 +17,30 @@ logger = logging.getLogger(__name__)
 JSON_FENCE_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL)
 TOKEN_RE = re.compile(r"[a-z0-9]+|[\u4e00-\u9fff]", re.IGNORECASE)
 
+# 每 1M tokens 的近似估算单价（USD: input, output）
+_MODEL_PRICING_PER_M: tuple[tuple[str, tuple[float, float]], ...] = (
+    ("reasoner", (0.55, 2.19)),
+    ("r1", (0.55, 2.19)),
+    ("v4-pro", (0.55, 2.19)),
+    ("deepseek", (0.27, 1.10)),
+    ("gemini-2.5-pro", (1.25, 5.00)),
+    ("gemini-1.5-pro", (1.25, 5.00)),
+    ("gemini", (0.10, 0.40)),
+    ("gpt-4o-mini", (0.15, 0.60)),
+    ("gpt-5-mini", (0.15, 0.60)),
+)
+
+
+def _estimate_model_cost(model: str, prompt_tokens: int, completion_tokens: int) -> float:
+    lower = (model or "").lower()
+    in_price, out_price = (0.50, 1.50)
+    for keyword, prices in _MODEL_PRICING_PER_M:
+        if keyword in lower:
+            in_price, out_price = prices
+            break
+    cost = (max(0, prompt_tokens) * in_price + max(0, completion_tokens) * out_price) / 1_000_000
+    return cost
+
 
 def normalize_openai_base_url(base_url: str) -> str:
     """兼容仅填域名（如 https://cpa.883168.xyz）或已带 /v1 的代理地址。"""
@@ -116,6 +140,37 @@ class LLMClient:
         self._deepseek_client: Any = None
         self._genai_client: Any = None
         self._remote_embedding_unsupported: bool = False
+        self._usage: dict[str, Any] = {
+            "calls": 0,
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "estimated_cost_usd": 0.0,
+        }
+
+    def reset_usage(self) -> None:
+        self._usage = {
+            "calls": 0,
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "estimated_cost_usd": 0.0,
+        }
+
+    @property
+    def usage_stats(self) -> dict[str, Any]:
+        return {
+            "calls": int(self._usage["calls"]),
+            "prompt_tokens": int(self._usage["prompt_tokens"]),
+            "completion_tokens": int(self._usage["completion_tokens"]),
+            "estimated_cost_usd": round(float(self._usage["estimated_cost_usd"]), 6),
+        }
+
+    def _record_usage(self, model: str, prompt_tokens: int, completion_tokens: int) -> None:
+        self._usage["calls"] += 1
+        self._usage["prompt_tokens"] += max(0, int(prompt_tokens))
+        self._usage["completion_tokens"] += max(0, int(completion_tokens))
+        self._usage["estimated_cost_usd"] += _estimate_model_cost(
+            model, prompt_tokens, completion_tokens
+        )
 
     def _get_openai_client(self) -> Any:
         if self._openai_client is None:
@@ -253,7 +308,7 @@ class LLMClient:
 
         client = self._get_genai_client()
 
-        def _invoke() -> str:
+        def _invoke() -> tuple[str, int, int]:
             resp = client.models.generate_content(
                 model=model,
                 contents=user_prompt,
@@ -263,9 +318,18 @@ class LLMClient:
                     response_mime_type="application/json",
                 ),
             )
-            return resp.text or ""
+            text_out = resp.text or ""
+            usage = getattr(resp, "usage_metadata", None)
+            p_tok = int(getattr(usage, "prompt_token_count", 0) or 0) if usage else 0
+            c_tok = int(getattr(usage, "candidates_token_count", 0) or 0) if usage else 0
+            if p_tok == 0:
+                p_tok = max(1, (len(system_prompt) + len(user_prompt)) // 4)
+            if c_tok == 0:
+                c_tok = max(1, len(text_out) // 4)
+            return text_out, p_tok, c_tok
 
-        raw = await asyncio.to_thread(_invoke)
+        raw, p_tok, c_tok = await asyncio.to_thread(_invoke)
+        self._record_usage(model, p_tok, c_tok)
         return extract_json_object(raw)
 
     async def _chat_json_openai_client(
@@ -320,6 +384,14 @@ class LLMClient:
             else:
                 raise
         raw = resp.choices[0].message.content or ""
+        usage = getattr(resp, "usage", None)
+        p_tok = int(getattr(usage, "prompt_tokens", 0) or 0) if usage else 0
+        c_tok = int(getattr(usage, "completion_tokens", 0) or 0) if usage else 0
+        if p_tok == 0:
+            p_tok = max(1, (len(system_prompt) + len(user_prompt)) // 4)
+        if c_tok == 0:
+            c_tok = max(1, len(raw) // 4)
+        self._record_usage(model, p_tok, c_tok)
         return extract_json_object(raw)
 
     async def embed(self, text: str) -> list[float]:

@@ -18,8 +18,19 @@ INTERNAL_PARAM_KEYS = {
     "hard_max_items",
     "max_star_rating",
     "min_review_chars",
+    "rotation_batch_size",
+    "min_interval_hours",
 }
 LIMIT_KEYS = ("maxItems", "maxReviews", "maxReviewsPerApp", "maxReviewsPerExtension")
+
+
+def _rotate_targets(items: list[Any], batch_size: int, ordinal: int) -> list[Any]:
+    """按日期序数确定性轮换切出本批次标的，避免每日重复抓取同一小批标的。"""
+    if batch_size <= 0 or len(items) <= batch_size:
+        return list(items)
+    total = len(items)
+    start = (ordinal * batch_size) % total
+    return [items[(start + i) % total] for i in range(batch_size)]
 
 
 def _append_query_param(url: str, key: str, value: str) -> str:
@@ -40,14 +51,28 @@ class ApifyCollector(BaseCollector):
         hard_cap = int(self.params.get("hard_max_items", global_cap))
         return max(1, min(global_cap, hard_cap))
 
-    def _build_actor_input(self) -> dict[str, Any]:
-        """根据 sources.yaml 构造 Apify Actor 输入并强制夹紧抓取条数上限。"""
+    def _build_actor_input(self, *, ordinal: int | None = None) -> dict[str, Any]:
+        """根据 sources.yaml 构造 Apify Actor 输入并强制夹紧抓取条数上限（支持标的轮换）。"""
         effective_max = self._effective_max_items()
         explicit_input = self.params.get("actor_input")
         if isinstance(explicit_input, dict):
             actor_input = dict(explicit_input)
         else:
             actor_input = {k: v for k, v in self.params.items() if k not in INTERNAL_PARAM_KEYS}
+
+        batch_raw = self.params.get("rotation_batch_size")
+        if batch_raw is not None:
+            try:
+                batch_size = int(batch_raw)
+            except (TypeError, ValueError):
+                batch_size = 0
+            day_ordinal = (
+                ordinal if ordinal is not None else datetime.now(timezone.utc).toordinal()
+            )
+            for list_key in ("appSlugs", "startUrls"):
+                val = actor_input.get(list_key)
+                if isinstance(val, list) and len(val) > batch_size > 0:
+                    actor_input[list_key] = _rotate_targets(val, batch_size, day_ordinal)
 
         has_limit_key = False
         for key in LIMIT_KEYS:

@@ -2,13 +2,14 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+from datetime import datetime, timedelta, timezone
 import logging
 import sys
 from typing import Any
 
 from collectors import build_collector
 from config.settings import Settings, SourceConfig, get_settings, load_sources_config
-from db.repository import BaseRepository, create_repository
+from db.repository import BaseRepository, _parse_datetime, create_repository
 from pipeline.dedup import run_semantic_dedup
 from pipeline.llm_client import LLMClient
 from pipeline.notifier import Notifier
@@ -26,11 +27,95 @@ def configure_logging(level: str = "INFO") -> None:
     )
 
 
+def _is_source_in_cooldown(
+    src: SourceConfig,
+    db_row: dict[str, Any] | None,
+    *,
+    now: datetime | None = None,
+) -> tuple[bool, float]:
+    """检查数据源是否仍在 min_interval_hours 冷却期内，返回 (是否跳过, 剩余小时数)。"""
+    raw_interval = src.params.get("min_interval_hours")
+    if raw_interval is None or not db_row:
+        return False, 0.0
+    try:
+        interval_hours = float(raw_interval)
+    except (TypeError, ValueError):
+        return False, 0.0
+    if interval_hours <= 0:
+        return False, 0.0
+
+    last_run_at = _parse_datetime(db_row.get("last_run_at"))
+    if last_run_at is None:
+        return False, 0.0
+
+    ref_now = now or datetime.now(timezone.utc)
+    elapsed_hours = (ref_now - last_run_at).total_seconds() / 3600.0
+    if elapsed_hours < interval_hours:
+        return True, round(interval_hours - elapsed_hours, 1)
+    return False, 0.0
+
+
+def _estimate_collector_cost(src: SourceConfig, collected_count: int) -> float:
+    ctype = src.collector.lower()
+    if ctype == "apify":
+        return round(0.008 + 0.0005 * max(0, collected_count), 4)
+    if ctype == "firecrawl":
+        return round(0.01 + 0.002 * max(0, collected_count), 4)
+    return 0.0
+
+
+def _compute_today_spend_usd(repository: BaseRepository) -> float:
+    try:
+        runs = repository.list_pipeline_runs(limit=30)
+    except Exception:
+        return 0.0
+    today_date = datetime.now(timezone.utc).date()
+    total = 0.0
+    for run in runs:
+        started = _parse_datetime(run.get("started_at"))
+        if started and started.astimezone(timezone.utc).date() == today_date:
+            total += float(run.get("estimated_cost_usd") or 0.0)
+    return round(total, 4)
+
+
+def _apply_db_source_overrides(
+    all_sources: list[SourceConfig],
+    db_rows: list[dict[str, Any]],
+    selected_names: set[str] | None,
+) -> list[SourceConfig]:
+    """结合数据库中的 enabled 与 config_json 覆盖项决定本次实际启用的源配置。"""
+    db_map = {str(r.get("source_name")): r for r in db_rows if r.get("source_name")}
+    resolved: list[SourceConfig] = []
+    for src in all_sources:
+        db_row = db_map.get(src.name)
+        effective_enabled = (
+            bool(db_row.get("enabled"))
+            if db_row and db_row.get("enabled") is not None
+            else src.enabled
+        )
+        effective_params = dict(src.params)
+        if db_row and isinstance(db_row.get("config_json"), dict) and db_row["config_json"]:
+            effective_params = dict(db_row["config_json"])
+
+        updated_src = src.model_copy(
+            update={"enabled": effective_enabled, "params": effective_params}
+        )
+        if selected_names is not None:
+            if updated_src.name in selected_names:
+                resolved.append(updated_src)
+        elif updated_src.enabled:
+            resolved.append(updated_src)
+    return resolved
+
+
 async def run_collectors(
     enabled_sources: list[SourceConfig],
     global_config: Any,
     settings: Settings,
     repository: BaseRepository,
+    *,
+    db_sources_map: dict[str, dict[str, Any]] | None = None,
+    respect_cooldown: bool = True,
 ) -> tuple[int, int, dict[str, dict[str, Any]]]:
     """单源隔离执行采集器并写入 raw_signals（URL 硬去重），返回分源统计。"""
     total_collected = 0
@@ -38,6 +123,18 @@ async def run_collectors(
     source_stats: dict[str, dict[str, Any]] = {}
 
     for src in enabled_sources:
+        if respect_cooldown and db_sources_map is not None:
+            in_cd, remain_h = _is_source_in_cooldown(src, db_sources_map.get(src.name))
+            if in_cd:
+                logger.info("数据源 %s 仍在冷却期（剩余 %.1fh），本次跳过抓取代替空跑。", src.name, remain_h)
+                source_stats[src.name] = {
+                    "platform": src.platform,
+                    "collected": 0,
+                    "inserted": 0,
+                    "skipped_reason": "cooldown",
+                    "error": None,
+                }
+                continue
         try:
             collector = build_collector(
                 src,
@@ -144,16 +241,20 @@ async def run_pipeline(args: argparse.Namespace) -> dict[str, Any]:
     notifier = Notifier(settings)
 
     selected_names = {s.strip() for s in args.sources.split(",") if s.strip()} if args.sources else None
-    enabled_sources = [
-        src
-        for src in sources_cfg.sources
-        if (src.name in selected_names if selected_names else src.enabled)
-    ]
 
     try:
         repository.sync_sources_config(sources_cfg.sources)
     except Exception as exc:
         logger.warning("同步 sources_config 失败（不影响主流程）: %s", exc)
+
+    try:
+        db_sources_rows = repository.list_sources_status()
+    except Exception:
+        db_sources_rows = []
+    db_sources_map = {str(r.get("source_name")): r for r in db_sources_rows if r.get("source_name")}
+    enabled_sources = _apply_db_source_overrides(
+        sources_cfg.sources, db_sources_rows, selected_names
+    )
 
     run_id: str | None = None
     try:
@@ -172,19 +273,59 @@ async def run_pipeline(args: argparse.Namespace) -> dict[str, Any]:
         "batch_merged": 0,
         "scored": 0,
         "pushed": 0,
+        "estimated_cost_usd": 0.0,
+        "budget_guard_triggered": False,
     }
     source_stats: dict[str, dict[str, Any]] = {}
+    collect_cost_usd = 0.0
+    llm_cost_usd = 0.0
 
     try:
+        # 0. 每日预算熔断校验
+        if not args.dry_run and settings.daily_budget_usd > 0:
+            today_spend = _compute_today_spend_usd(repository)
+            if today_spend >= settings.daily_budget_usd:
+                stats["budget_guard_triggered"] = True
+                msg = (
+                    f"今日累计花费已达 ${today_spend:.4f} >= 上限 ${settings.daily_budget_usd:.2f}，"
+                    "自动触发熔断，跳过本次付费采集与 AI 分析。"
+                )
+                logger.warning(msg)
+                await notifier.send_alert("触发每日预算熔断保护", msg)
+                if run_id:
+                    try:
+                        repository.finish_pipeline_run(
+                            run_id=run_id,
+                            status="completed",
+                            source_stats=source_stats,
+                            funnel_stats=stats,
+                            estimated_cost_usd=0.0,
+                        )
+                    except Exception as exc:
+                        logger.warning("回写预算熔断台账失败: %s", exc)
+                return stats
+
         # 1. 分级采集与 URL 硬去重
         if not args.skip_collect:
             collected, inserted, source_stats = await run_collectors(
-                enabled_sources, sources_cfg.global_config, settings, repository
+                enabled_sources,
+                sources_cfg.global_config,
+                settings,
+                repository,
+                db_sources_map=db_sources_map,
+                respect_cooldown=(selected_names is None),
             )
             stats["collected"] = collected
             stats["inserted"] = inserted
+            for src in enabled_sources:
+                s_info = source_stats.get(src.name) or {}
+                if not s_info.get("skipped_reason") and not s_info.get("error"):
+                    collect_cost_usd += _estimate_collector_cost(
+                        src, int(s_info.get("collected") or 0)
+                    )
 
         if args.only_collect:
+            stats["estimated_cost_usd"] = round(collect_cost_usd, 4)
             logger.info("已指定 --only-collect，采集阶段结束。统计: %s", stats)
             if run_id:
                 try:
@@ -193,6 +334,7 @@ async def run_pipeline(args: argparse.Namespace) -> dict[str, Any]:
                         status="completed",
                         source_stats=source_stats,
                         funnel_stats=stats,
+                        estimated_cost_usd=stats["estimated_cost_usd"],
                     )
                 except Exception as exc:
                     logger.warning("回写 pipeline_runs 台账失败: %s", exc)
@@ -227,6 +369,7 @@ async def run_pipeline(args: argparse.Namespace) -> dict[str, Any]:
                 novel_candidates, repository, llm_client, settings
             )
             stats["scored"] = len(created_opps)
+            llm_cost_usd = float(llm_client.usage_stats.get("estimated_cost_usd") or 0.0)
         else:
             logger.info("当前没有待处理的 pending 信号，跳过 AI 漏斗。")
 
@@ -250,6 +393,9 @@ async def run_pipeline(args: argparse.Namespace) -> dict[str, Any]:
                         logger.warning("回写机会 %s telegram_message_id 失败: %s", opp_id, exc)
             stats["pushed"] = len(opps_to_push)
 
+        total_cost_usd = round(collect_cost_usd + llm_cost_usd, 4)
+        stats["estimated_cost_usd"] = total_cost_usd
+
         if run_id:
             try:
                 repository.finish_pipeline_run(
@@ -257,6 +403,7 @@ async def run_pipeline(args: argparse.Namespace) -> dict[str, Any]:
                     status="completed",
                     source_stats=source_stats,
                     funnel_stats=stats,
+                    estimated_cost_usd=total_cost_usd,
                 )
             except Exception as exc:
                 logger.warning("回写 pipeline_runs 台账失败: %s", exc)

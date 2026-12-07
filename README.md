@@ -7,6 +7,7 @@
 ## 文档导航
 
 - [产品版本设计与项目规划（v0.2 → v1.0）](docs/ROADMAP.md)：战略定位、VPS 自托管演进架构、数据源重构与 8 周里程碑排期
+- [VPS 部署与运维指南（v1.1）](docs/DEPLOYMENT.md)：内置密码登录配置、宿主机 Caddy 泛域名接入、数据源轮换/在线调优与日常升级命令
 - [技术架构与工程设计](docs/ARCHITECTURE.md)：系统分层架构、采集策略、三层去重、VPS 常驻部署与成本控制
 - [两段式 LLM 提示词规范](docs/PROMPTS.md)：阶段 1 初筛、阶段 2 五维评分（含 v0.2 SaaS/插件专属校准与负样本反例注入）
 - [高信噪比信息源清单](docs/DATA_SOURCES.md)：聚焦 SaaS/插件的 P0/P1/P2 数据源矩阵、深度下钻与避坑原则
@@ -133,5 +134,10 @@ docker compose --profile app --profile prod up -d --build
 - **v1.0（已完成）**：
   - **周度向量聚类 & 多渠道情报出版工坊（`/studio`、`backend/agents/publisher.py`）**：基于 `embedding` 余弦相似度的 Top 3 趋势聚类、`004_v10_digest_editions.sql` 期刊落库，以及 Telegram 频道（`TELEGRAM_CHANNEL_ID` 严格与私域 `TELEGRAM_CHAT_ID` 隔离，需人工确认发布）/ 小红书 / 公众号 / 知识星球 4 渠道草稿编辑与复制；
   - **公开商业情报展示墙（`/digest`、`GET /api/public/digest`）**：免鉴权只读页面，`is_public` 默认 `false` 且接口采用严格白名单脱敏（剥离 `user_notes` / `embedding` / `evidence_urls` / `telegram_message_id`）。
+- **v1.1（已完成）**：
+  - **管理台内置密码保护（`ADMIN_PASSWORD`）**：基于 Next.js Edge Middleware + HMAC-SHA256 `HttpOnly` Cookie 拦截全部管理页（`/login` 登录），始终放行 `/digest` 公开页与 `/api/public/*`；
+  - **免费高信噪比数据源扩容 & Apify 智能省钱**：新增 `HackerNewsCollector`（`Ask HN` / `Show HN`）与 `ProductHuntCollector`（Atom Feed），扩充 Shopify 12 款 / Chrome 9 款差评标的池并支持按日轮换（`rotation_batch_size`）与冷却周期（`min_interval_hours: 48`）；
+  - **真实成本记账与每日预算熔断（`DAILY_BUDGET_USD`）**：累计每次 LLM Token 与采集调用估算花销写入 `pipeline_runs.estimated_cost_usd`，超额自动跳过付费链路并告警；
+  - **在线数据源调优 & 周报定时草稿**：`/sources` 新增 JSON 参数编辑器且不覆盖重启同步；新增每周日定时生成周报草稿并向私域 Bot 发送审稿提醒。
 
 详细设计与排期请查阅 [产品版本设计与项目规划（ROADMAP.md）](docs/ROADMAP.md)。

@@ -47,6 +47,17 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
   }
 
   if (!res.ok) {
+    if (
+      res.status === 401 &&
+      typeof window !== "undefined" &&
+      !window.location.pathname.startsWith("/digest") &&
+      !window.location.pathname.startsWith("/login")
+    ) {
+      const next = encodeURIComponent(
+        window.location.pathname + window.location.search
+      );
+      window.location.href = `/login?next=${next}`;
+    }
     const detail =
       parsed && typeof parsed === "object" && "detail" in parsed
         ? String((parsed as { detail: unknown }).detail)
@@ -153,11 +164,18 @@ export function fetchSources() {
 }
 
 export function toggleSource(sourceName: string, enabled: boolean) {
+  return updateSourceConfig(sourceName, { enabled });
+}
+
+export function updateSourceConfig(
+  sourceName: string,
+  payload: { enabled?: boolean; config_json?: Record<string, unknown> }
+) {
   return requestJson<SourceHealth>(
     `/api/sources/${encodeURIComponent(sourceName)}`,
     {
       method: "PATCH",
-      body: JSON.stringify({ enabled }),
+      body: JSON.stringify(payload),
     }
   );
 }

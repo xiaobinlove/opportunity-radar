@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -20,7 +20,8 @@ class BlacklistCreateRequest(BaseModel):
 
 
 class SourceToggleRequest(BaseModel):
-    enabled: bool
+    enabled: bool | None = None
+    config_json: dict[str, Any] | None = None
 
 
 class ManualRunRequest(BaseModel):

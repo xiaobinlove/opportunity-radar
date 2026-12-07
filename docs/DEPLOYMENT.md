@@ -1,0 +1,150 @@
+# Opportunity Radar 部署与运维指南（v1.1）
+
+本文档说明如何将 Opportunity Radar 部署到自有 Linux VPS，并配置后台内置密码登录、HTTPS 泛域名反向代理、数据源轮换/调优、成本熔断及 Telegram 交互 Bot。
+
+---
+
+## 1. 环境准备
+
+- Docker Engine（24+）与 Docker Compose v2/v5
+- Git
+- 可选域名与 Caddy（如与宿主机其他站点共用 `global_caddy`，**不要**启用本项目内置 `--profile prod`，仅启动 `--profile app` 并接入公共网关网络）
+
+---
+
+## 2. 首次部署步骤
+
+```bash
+git clone https://github.com/xiaobinlove/opportunity-radar.git /opt/opportunity-radar
+cd /opt/opportunity-radar
+cp .env.example .env
+chmod 600 .env
+```
+
+编辑 `/opt/opportunity-radar/.env`，重点确认以下生产参数：
+
+### 2.1 数据库与端口安全
+```env
+POSTGRES_USER=radar
+POSTGRES_PASSWORD=<强随机密码>
+POSTGRES_DB=opportunity_radar
+POSTGRES_PORT=127.0.0.1:5432
+WEB_PORT=127.0.0.1:3000
+API_PORT=8000
+```
+> 注意：`API_PORT` 必须为纯整数 `8000`（后端 Pydantic `Settings` 会解析该整数）。如需限制 8000 仅监听回环地址，请使用 `docker-compose.override.yml` 的 `!override` 覆盖 `ports`。
+
+### 2.2 后台访问保护（内置密码登录）
+```env
+# 设置后台访问密码后自动开启登录拦截；留空则免登录。
+# 公开页面 /digest 与公开接口 /api/public/* 始终免密访问。
+ADMIN_PASSWORD=<你的后台访问密码>
+# 可选：Cookie 会话签名密钥（留空自动基于 ADMIN_PASSWORD + API_TOKEN 派生）
+AUTH_SESSION_SECRET=<可选长随机字符串>
+# 内部代理鉴权 Token（API_TOKEN 建议设置为 32 位以上随机 hex）
+API_TOKEN=<随机Token>
+```
+
+工作机制：
+- Next.js `middleware.ts` 使用 Web Crypto HMAC-SHA256 校验 `HttpOnly` Cookie（`radar_session`，有效期 7 天）。
+- 未登录访问 `/`、`/opportunities`、`/studio`、`/sources` 会自动跳转 `/login`；未登录访问 `/api/backend/*`（除 `/api/backend/api/public/*` 与 `/health` 外）直接返回 `401`。
+- 公开情报墙 `/digest` 不受登录拦截，且只暴露脱敏字段（无 `user_notes` / `embedding` / `evidence_urls`）。
+
+### 2.3 LLM、采集源与预算护栏
+```env
+# 预算熔断（当日累计花费 >= 阈值时跳过付费抓取与 AI 分析并告警）
+DAILY_BUDGET_USD=2.0
+
+# 每日定时采集 & 每周日晚自动生成周报草稿（保持 is_public=false，仅发私域审稿提醒）
+SCHEDULER_ENABLED=true
+SCHEDULER_CRON=0 8 * * *
+SCHEDULER_TIMEZONE=Asia/Shanghai
+WEEKLY_DIGEST_ENABLED=true
+WEEKLY_DIGEST_CRON=0 20 * * 0
+WEB_PUBLIC_URL=https://radar.yourdomain.com
+```
+
+### 2.4 Telegram Bot 与对外频道隔离
+```env
+# 私域交互 Bot（用于接收每日 Top N、Deep Dive 摘要、审稿提醒及按钮回调）
+# 注意：同一个 Bot Token 不能同时在多个进程或主机上运行 getUpdates，否则会报 409 Conflict！
+TELEGRAM_BOT_TOKEN=
+TELEGRAM_CHAT_ID=
+
+# 可选：对外公开/付费会员频道 ID（需先将 Bot 设为该频道管理员）
+TELEGRAM_CHANNEL_ID=
+```
+
+---
+
+## 3. 共用宿主机 Caddy 网关接入示例
+
+若 VPS 已有全局 Caddy 容器（例如共用 `web_gw` 网络），在 `/opt/opportunity-radar/docker-compose.override.yml` 写入：
+
+```yaml
+services:
+  api:
+    ports: !override
+      - "127.0.0.1:8000:8000"
+
+  web:
+    networks:
+      - default
+      - web_gw
+
+networks:
+  web_gw:
+    external: true
+```
+
+在宿主机 Caddyfile 中添加：
+
+```caddyfile
+    @radar host radar.yourdomain.com
+    handle @radar {
+        reverse_proxy opportunity_radar_web:3000
+    }
+```
+
+串行构建与启动（适合 2–4GB 内存机器）：
+
+```bash
+cd /opt/opportunity-radar
+docker compose --profile app build api
+docker compose --profile app build web
+docker compose --profile app up -d
+```
+
+---
+
+## 4. 数据源管理与在线调优（v1.1）
+
+- **免费主力源（每日抓取）**：
+  - `reddit_pain_points`（Arctic Shift + Top 10 评论区下钻）
+  - `github_trending_ai_tools`（GitHub Trending + README 摘要）
+  - `hackernews_pain_points`（Algolia HN 官方免费 API：`Ask HN` / `Show HN`）
+  - `producthunt_daily_launches`（Product Hunt 官方 Atom Feed）
+- **Apify 差评源（自动轮换 + 冷却省钱）**：
+  - `shopify_app_low_ratings`：12 款热门插件每日按 `rotation_batch_size: 4` 轮换，`min_interval_hours: 48` 冷却。
+  - `chrome_web_store_low_ratings`：9 款插件每日按 `rotation_batch_size: 3` 轮换，`min_interval_hours: 48` 冷却。
+- **Web 在线编辑**：进入 `/sources` 点击任意数据源右侧的 **「参数」** 按钮即可修改 JSON 配置（如 `min_interval_hours`、`rotation_batch_size`、`subreddits`、`appSlugs`），保存后写入 PostgreSQL `sources_config` 并即时生效，重启不会被 `sources.yaml` 覆盖。
+
+---
+
+## 5. 日常升级与排查
+
+```bash
+# 拉取最新代码并串行更新容器
+cd /opt/opportunity-radar
+git pull --ff-only
+docker compose --profile app build api
+docker compose --profile app build web
+docker compose --profile app up -d
+
+# 如需补跑增量 SQL 迁移（幂等可重复执行）
+docker exec -i opportunity_radar_postgres psql -U radar -d opportunity_radar < backend/db/migrations/004_v10_digest_editions.sql
+
+# 查看 API / Bot 日志
+docker logs --tail 50 opportunity_radar_api
+docker logs --tail 50 opportunity_radar_bot
+```

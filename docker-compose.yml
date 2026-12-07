@@ -63,6 +63,8 @@ services:
     environment:
       INTERNAL_API_URL: http://api:8000
       API_TOKEN: ${API_TOKEN:-}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      AUTH_SESSION_SECRET: ${AUTH_SESSION_SECRET:-}
     ports:
       - "${WEB_PORT:-3000}:3000"
     depends_on:

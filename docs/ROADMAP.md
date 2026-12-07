@@ -238,6 +238,15 @@ flowchart LR
 
 ---
 
+### 阶段五：v1.1「运维加固、免费源扩容与成本护栏版」（已完成 · 上线后调优）
+
+1. **Web 管理台内置密码鉴权**：通过 `.env` 配置 `ADMIN_PASSWORD`，基于 Next.js Edge Middleware 与 HMAC-SHA256 `HttpOnly` Cookie 保护全部内部管理面，公开墙 `/digest` 保持免密访问。
+2. **免费社区源扩容 & Apify 轮换省钱**：接入官方免费 `HackerNewsCollector`（`Ask HN` / `Show HN`）与 `ProductHuntCollector`（Atom Feed），扩充 Shopify 12 款 / Chrome 9 款差评标的池并启用日轮换 + `48h` 冷却周期。
+3. **真实成本记账与每日预算熔断**：统计 LLM Token 与采集调用花销写入 `pipeline_runs.estimated_cost_usd`，超出 `DAILY_BUDGET_USD` 自动熔断告警。
+4. **数据源参数在线编辑 & 周报定时提醒**：`/sources` 支持直接编辑 JSON 运行参数且不覆盖重启同步；每周日定时生成周报草稿并向私域 Bot 提醒审稿。
+
+---
+
 ## 六、数据库增量模型规划（兼容现有 `db/schema.sql`）
 
 现有 `db/schema.sql` 基于标准 PostgreSQL + `pgvector`，后续仅做**非破坏性增量迁移**：

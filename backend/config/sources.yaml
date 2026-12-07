@@ -63,11 +63,41 @@ sources:
       fetch_readme: true
       readme_max_chars: 2000
 
+  - name: hackernews_pain_points
+    platform: hackernews
+    collector: api_rss
+    enabled: true
+    description: "Hacker News Ask HN / Show HN 与高赞开发者痛点讨论（官方免费 Algolia API）"
+    params:
+      tags:
+        - ask_hn
+        - show_hn
+      hits_per_page: 40
+      min_points: 5
+      min_comments: 3
+      query_keywords:
+        - "alternative"
+        - "looking for"
+        - "tool"
+        - "workflow"
+        - "automation"
+        - "extension"
+        - "plugin"
+        - "saas"
+
+  - name: producthunt_daily_launches
+    platform: producthunt
+    collector: api_rss
+    enabled: true
+    description: "Product Hunt 官方 Atom 新品流，追踪微工具与 AI 生产力新品风向（免 Key）"
+    params:
+      feed_url: "https://www.producthunt.com/feed"
+
   - name: indiehackers_revenue_cases
     platform: indiehackers
     collector: firecrawl
-    enabled: true
-    description: "海外带收入披露的小而美产品案例（URL 去重后二级下钻抓正文）"
+    enabled: false
+    description: "海外带收入披露的小而美产品案例（默认停用：转化偏低，可在控制台按需开启）"
     params:
       target_pages:
         - "https://www.indiehackers.com/milestones"
@@ -86,18 +116,28 @@ sources:
     platform: shopify_app_store
     collector: apify
     enabled: true
-    description: "高收费 Shopify 插件的 1-3 星最新差评，直接提取微工具平替机会"
+    description: "高收费 Shopify 插件的 1-3 星最新差评（12 款热门插件每日 4 个轮换 + 48 小时冷却）"
     params:
       apify_actor: "automation-lab/shopify-app-store-reviews-scraper"
       hard_max_items: 30
       max_star_rating: 3
       min_review_chars: 60
+      rotation_batch_size: 4
+      min_interval_hours: 48
       actor_input:
         appSlugs:
           - "klaviyo-email-marketing"
           - "loox"
           - "pagefly"
           - "judge-me"
+          - "privy"
+          - "recharge-subscriptions"
+          - "gorgias"
+          - "smile-io"
+          - "tidio-chat"
+          - "aftership"
+          - "bold-upsell"
+          - "zipify-pages"
         maxReviews: 30
         maxPagesPerApp: 2
         includeDeveloperReplies: true
@@ -106,17 +146,25 @@ sources:
     platform: chrome_web_store
     collector: apify
     enabled: true
-    description: "高频效率/跨境/AI Chrome 插件 1-3 星最新差评，挖掘失修或涨价插件平替机会"
+    description: "高频效率/跨境/AI Chrome 插件 1-3 星最新差评（9 款插件每批 3 个轮换 + 48 小时冷却）"
     params:
       apify_actor: "automation-lab/chrome-web-store-reviews-scraper"
       hard_max_items: 30
       max_star_rating: 3
       min_review_chars: 60
+      rotation_batch_size: 3
+      min_interval_hours: 48
       actor_input:
         startUrls:
           - url: "https://chromewebstore.google.com/detail/grammarly-ai-writing-and/kbfnbcaeplbcioakkpcpgfkobkghlhen/reviews"
           - url: "https://chromewebstore.google.com/detail/loom-%E2%80%93-screen-recorder-an/liecbddmkiiihnedobmlmillhodjkdmb/reviews"
           - url: "https://chromewebstore.google.com/detail/notion-web-clipper/knheggckgoiihginacbkhaalnibhilkk/reviews"
+          - url: "https://chromewebstore.google.com/detail/scribe-ai-documentation-s/okfkdaglfjjjfefdcppliegebpoegaii/reviews"
+          - url: "https://chromewebstore.google.com/detail/dark-reader/eimadpbcbfnmbkopoojfekhnkhdbieeh/reviews"
+          - url: "https://chromewebstore.google.com/detail/momentum/laookkfknpbbblfpciffpaejjkokdgca/reviews"
+          - url: "https://chromewebstore.google.com/detail/onetab/chphlpgkkbolifaimnlloiipkdnihall/reviews"
+          - url: "https://chromewebstore.google.com/detail/todoist-for-chrome/jldhpllghnbhlbpcmnajkpdmadaolakh/reviews"
+          - url: "https://chromewebstore.google.com/detail/tango-%E2%80%94-how-to-guides-s/lggdbpblkekjbfobadblfndcegfhikcd/reviews"
         sortBy: "newest"
         maxReviewsPerExtension: 20
         language: "en"

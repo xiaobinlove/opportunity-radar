@@ -468,3 +468,32 @@ class Notifier:
             "message_id": str(msg_id) if msg_id is not None else None,
             "channel_id": self.settings.telegram_channel_id,
         }
+
+    async def send_digest_ready_notice(self, edition: dict[str, Any]) -> None:
+        """周报草稿定时生成完成后，仅向私域运营 CHAT_ID 发送审稿提醒（不外发频道）。"""
+        if not self.settings.has_telegram:
+            return
+        from html import escape
+
+        ed_key = str(edition.get("edition_key") or "")
+        title = str(edition.get("title") or "")
+        clusters = edition.get("clusters_json") or []
+        studio_url = ""
+        if self.settings.web_public_url:
+            studio_url = f"\n👉 前往审稿发布：<a href=\"{escape(self.settings.web_public_url.rstrip('/'))}/studio\">Content Studio</a>"
+        text = (
+            f"📰 <b>本周商机情报周报草稿已就绪 ({escape(ed_key)})</b>\n"
+            f"标题：<b>{escape(title)}</b>\n"
+            f"聚类趋势：{len(clusters)} 条核心方向（当前为未公开草稿状态）"
+            f"{studio_url}"
+        )
+        tg_url = f"https://api.telegram.org/bot{self.settings.telegram_bot_token}/sendMessage"
+        await self._post_json(
+            tg_url,
+            {
+                "chat_id": self.settings.telegram_chat_id,
+                "text": text,
+                "parse_mode": "HTML",
+                "disable_web_page_preview": True,
+            },
+        )

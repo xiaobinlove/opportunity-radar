@@ -475,6 +475,15 @@ class BaseRepository(ABC):
     ) -> dict[str, Any] | None: ...
 
     @abstractmethod
+    def update_source_config(
+        self,
+        source_name: str,
+        *,
+        enabled: bool | None = None,
+        config_json: dict[str, Any] | None = None,
+    ) -> dict[str, Any] | None: ...
+
+    @abstractmethod
     def list_blacklist_rules(
         self, include_inactive: bool = False
     ) -> list[dict[str, Any]]: ...
@@ -568,12 +577,7 @@ class PostgresRepository(BaseRepository):
             INSERT INTO public.sources_config
                 (source_name, source_platform, collector_type, config_json, enabled, updated_at)
             VALUES (%s, %s, %s, %s, %s, now())
-            ON CONFLICT (source_name) DO UPDATE SET
-                source_platform = EXCLUDED.source_platform,
-                collector_type = EXCLUDED.collector_type,
-                config_json = EXCLUDED.config_json,
-                enabled = EXCLUDED.enabled,
-                updated_at = now()
+            ON CONFLICT (source_name) DO NOTHING
         """
         params = [
             (src.name, src.platform, src.collector, Jsonb(src.params), src.enabled)
@@ -1282,15 +1286,48 @@ class PostgresRepository(BaseRepository):
     def set_source_enabled(
         self, source_name: str, enabled: bool
     ) -> dict[str, Any] | None:
-        sql = """
+        return self.update_source_config(source_name, enabled=enabled)
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def update_source_config(
+        self,
+        source_name: str,
+        *,
+        enabled: bool | None = None,
+        config_json: dict[str, Any] | None = None,
+    ) -> dict[str, Any] | None:
+        from psycopg.types.json import Jsonb
+
+        sets: list[str] = []
+        params: list[Any] = []
+        if enabled is not None:
+            sets.append("enabled = %s")
+            params.append(bool(enabled))
+        if config_json is not None:
+            sets.append("config_json = %s")
+            params.append(Jsonb(config_json))
+        if not sets:
+            sql = "SELECT * FROM public.sources_config WHERE source_name = %s LIMIT 1"
+            with self.pool.connection() as conn:
+                row = conn.execute(sql, (source_name,)).fetchone()
+            return _normalize_pg_row(row) if row else None
+
+        sets.append("updated_at = now()")
+        params.append(source_name)
+        sql = f"""
             UPDATE public.sources_config
-            SET enabled = %s, updated_at = now()
+            SET {', '.join(sets)}
             WHERE source_name = %s
             RETURNING *
         """
         with self.pool.connection() as conn:
             with conn.transaction():
-                row = conn.execute(sql, (enabled, source_name)).fetchone()
+                row = conn.execute(sql, tuple(params)).fetchone()
         return _normalize_pg_row(row) if row else None
 
     @retry(
@@ -1648,7 +1685,13 @@ class SupabaseRepository(BaseRepository):
         reraise=True,
     )
     def sync_sources_config(self, sources: list[SourceConfig]) -> None:
-        rows = [
+        if not sources:
+            return
+        existing_resp = self.client.table("sources_config").select("source_name").execute()
+        existing_names = {
+            str(r.get("source_name")) for r in (existing_resp.data or []) if r.get("source_name")
+        }
+        new_rows = [
             {
                 "source_name": src.name,
                 "source_platform": src.platform,
@@ -1658,10 +1701,10 @@ class SupabaseRepository(BaseRepository):
                 "updated_at": _iso_now(),
             }
             for src in sources
+            if src.name not in existing_names
         ]
-        if not rows:
-            return
-        self.client.table("sources_config").upsert(rows, on_conflict="source_name").execute()
+        if new_rows:
+            self.client.table("sources_config").insert(new_rows).execute()
 
     @retry(
         stop=stop_after_attempt(3),
@@ -2799,9 +2842,41 @@ class SupabaseRepository(BaseRepository):
     def set_source_enabled(
         self, source_name: str, enabled: bool
     ) -> dict[str, Any] | None:
+        return self.update_source_config(source_name, enabled=enabled)
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def update_source_config(
+        self,
+        source_name: str,
+        *,
+        enabled: bool | None = None,
+        config_json: dict[str, Any] | None = None,
+    ) -> dict[str, Any] | None:
+        payload: dict[str, Any] = {}
+        if enabled is not None:
+            payload["enabled"] = bool(enabled)
+        if config_json is not None:
+            payload["config_json"] = config_json
+        if not payload:
+            resp = (
+                self.client.table("sources_config")
+                .select("*")
+                .eq("source_name", source_name)
+                .limit(1)
+                .execute()
+            )
+            rows = resp.data or []
+            return _strip_embedding(rows[0]) if rows else None
+
+        payload["updated_at"] = _iso_now()
         resp = (
             self.client.table("sources_config")
-            .update({"enabled": enabled, "updated_at": _iso_now()})
+            .update(payload)
             .eq("source_name", source_name)
             .execute()
         )
@@ -3209,11 +3284,13 @@ class InMemoryRepository(BaseRepository):
 
     def sync_sources_config(self, sources: list[SourceConfig]) -> None:
         for src in sources:
+            if src.name in self.sources_config:
+                continue
             self.sources_config[src.name] = {
                 "source_name": src.name,
                 "source_platform": src.platform,
                 "collector_type": src.collector,
-                "config_json": src.params,
+                "config_json": dict(src.params),
                 "enabled": src.enabled,
                 "last_run_at": None,
                 "last_error": None,
@@ -3605,10 +3682,22 @@ class InMemoryRepository(BaseRepository):
     def set_source_enabled(
         self, source_name: str, enabled: bool
     ) -> dict[str, Any] | None:
+        return self.update_source_config(source_name, enabled=enabled)
+
+    def update_source_config(
+        self,
+        source_name: str,
+        *,
+        enabled: bool | None = None,
+        config_json: dict[str, Any] | None = None,
+    ) -> dict[str, Any] | None:
         src = self.sources_config.get(source_name)
         if not src:
             return None
-        src["enabled"] = enabled
+        if enabled is not None:
+            src["enabled"] = bool(enabled)
+        if config_json is not None:
+            src["config_json"] = dict(config_json)
         src["updated_at"] = _iso_now()
         return dict(src)
 

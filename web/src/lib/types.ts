@@ -131,6 +131,9 @@ export interface SchedulerStatus {
   last_trigger_at: string | null;
   last_finished_at: string | null;
   last_error: string | null;
+  weekly_digest_enabled?: boolean;
+  weekly_digest_cron?: string;
+  next_weekly_digest_time?: string | null;
 }
 
 export interface HealthResponse {
@@ -182,6 +185,7 @@ export interface SourceHealth {
   source_platform: string;
   collector_type: string;
   enabled: boolean;
+  config_json?: Record<string, unknown>;
   last_run_at: string | null;
   last_error: string | null;
   metrics: {

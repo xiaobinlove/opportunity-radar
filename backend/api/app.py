@@ -110,12 +110,27 @@ def create_app(
 
         try:
             cfg = load_sources_config()
-            if not repo.list_sources_status():
-                repo.sync_sources_config(cfg.sources)
+            repo.sync_sources_config(cfg.sources)
         except Exception as exc:
             logger.warning("初始化同步 sources_config 失败（忽略继续）: %s", exc)
 
-        scheduler = RadarScheduler(resolved_settings, pipeline_runner=pipeline_runner)
+        async def _default_weekly_digest_runner() -> dict[str, Any]:
+            from pipeline.notifier import Notifier
+
+            publisher = (
+                publisher_factory(resolved_settings, repo)
+                if publisher_factory is not None
+                else ContentPublisher(resolved_settings, repo)
+            )
+            edition = await publisher.generate_digest(days=7)
+            await Notifier(resolved_settings).send_digest_ready_notice(edition)
+            return edition
+
+        scheduler = RadarScheduler(
+            resolved_settings,
+            pipeline_runner=pipeline_runner,
+            weekly_digest_runner=_default_weekly_digest_runner,
+        )
         app_instance.state.scheduler = scheduler
         if should_start_scheduler:
             scheduler.start()
@@ -359,7 +374,11 @@ def create_app(
         payload: SourceToggleRequest,
         repo: BaseRepository = Depends(get_repository),
     ) -> dict[str, Any]:
-        updated = repo.set_source_enabled(source_name, payload.enabled)
+        updated = repo.update_source_config(
+            source_name,
+            enabled=payload.enabled,
+            config_json=payload.config_json,
+        )
         if not updated:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
