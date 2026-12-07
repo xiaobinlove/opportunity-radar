@@ -5,6 +5,7 @@ import asyncio
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+import pytest
 from fastapi.testclient import TestClient
 
 from api.app import create_app
@@ -334,3 +335,68 @@ def test_adaptive_cooldown_backoff_recovery_and_cursor_rotation() -> None:
     assert p5 is not None
     assert p5["_adaptive"]["current_interval_hours"] == 24.0
     assert p5["_adaptive"]["last_adjustment"] == "reset_active"
+
+
+def test_gemini_4_official_pricing_and_thinking_level_mapping() -> None:
+    from pipeline.llm_client import _estimate_model_cost, _resolve_gemini_thinking_level
+
+    # 1M input + 1M output 的官方单价验证
+    assert _estimate_model_cost("gemini-4-hydrogen", 1_000_000, 1_000_000) == pytest.approx(9.00)
+    assert _estimate_model_cost("gemini-4-neon", 1_000_000, 1_000_000) == pytest.approx(18.00)
+    assert _estimate_model_cost("gemini-4-carbon", 1_000_000, 1_000_000) == pytest.approx(24.00)
+    assert _estimate_model_cost("gemini-3.8-flash", 1_000_000, 1_000_000) == pytest.approx(4.50)
+    assert _estimate_model_cost("gemini-3.5-flash-lite", 1_000_000, 1_000_000) == pytest.approx(2.80)
+
+    # thinking_level 映射仅对 Gemini 4 生效
+    assert _resolve_gemini_thinking_level("gemini-4-hydrogen", "none") == "LOW"
+    assert _resolve_gemini_thinking_level("gemini-4-hydrogen", "low") == "LOW"
+    assert _resolve_gemini_thinking_level("gemini-4-neon", "medium") == "MEDIUM"
+    assert _resolve_gemini_thinking_level("gemini-4-neon", "high") == "HIGH"
+    assert _resolve_gemini_thinking_level("gemini-4-neon", "max") == "XHIGH"
+    assert _resolve_gemini_thinking_level("gemini-3.8-flash", "low") is None
+
+
+def test_gemini_usage_includes_thoughts_tokens() -> None:
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+
+    from config.settings import Settings
+    from pipeline.llm_client import LLMClient
+
+    captured_configs: list[object] = []
+
+    class FakeModels:
+        def generate_content(self, *, model, contents, config):
+            captured_configs.append(config)
+            return SimpleNamespace(
+                text='{"ok": true}',
+                usage_metadata=SimpleNamespace(
+                    prompt_token_count=100,
+                    candidates_token_count=40,
+                    thoughts_token_count=260,
+                ),
+            )
+
+    client = LLMClient(Settings(llm_provider="gemini", gemini_api_key="dummy-key"))
+    client._genai_client = SimpleNamespace(models=FakeModels())
+
+    out = asyncio.run(
+        client.chat_json(
+            model="gemini-4-neon",
+            system_prompt="Return JSON",
+            user_prompt="Test",
+            reasoning_effort="medium",
+        )
+    )
+    assert out == {"ok": True}
+    assert len(captured_configs) == 1
+    thinking_cfg = getattr(captured_configs[0], "thinking_config", None)
+    assert thinking_cfg is not None
+    assert str(getattr(thinking_cfg, "thinking_level", "")).endswith("MEDIUM")
+
+    stats = client.usage_stats
+    assert stats["prompt_tokens"] == 100
+    assert stats["completion_tokens"] == 300  # 40 candidates + 260 thoughts
+    expected_cost = (100 * 3.00 + 300 * 15.00) / 1_000_000
+    assert stats["estimated_cost_usd"] == pytest.approx(expected_cost, rel=1e-4)

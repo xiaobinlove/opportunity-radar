@@ -47,10 +47,10 @@ class Settings(BaseSettings):
 
     # LLM & Embedding
     llm_provider: str = "gemini"  # auto | openai_compatible | gemini | deepseek
-    llm_triage_model: str = "gemini-3.8-flash"
-    llm_scorer_model: str = "gemini-4-hydrogen"
-    llm_triage_reasoning_effort: str = "none"  # none | low | high | max
-    llm_scorer_reasoning_effort: str = "high"  # none | low | high | max
+    llm_triage_model: str = "gemini-4-hydrogen"
+    llm_scorer_model: str = "gemini-4-neon"
+    llm_triage_reasoning_effort: str = "low"  # none | low | medium | high | max (Gemini 4: LOW/MEDIUM/HIGH/XHIGH)
+    llm_scorer_reasoning_effort: str = "medium"  # none | low | medium | high | max
     embedding_model: str = "gemini-embedding-001"
     embedding_dimensions: int = 1536
     openai_api_key: str = ""

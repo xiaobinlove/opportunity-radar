@@ -17,23 +17,40 @@ logger = logging.getLogger(__name__)
 JSON_FENCE_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL)
 TOKEN_RE = re.compile(r"[a-z0-9]+|[\u4e00-\u9fff]", re.IGNORECASE)
 
-# 每 1M tokens 的近似估算单价（USD: input, output）
+# 每 1M tokens 的近似估算单价（USD: input, output；Gemini 3.8/4 输出含思考 token）
 _MODEL_PRICING_PER_M: tuple[tuple[str, tuple[float, float]], ...] = (
     ("reasoner", (0.55, 2.19)),
     ("r1", (0.55, 2.19)),
     ("v4-pro", (0.55, 2.19)),
     ("deepseek", (0.27, 1.10)),
-    ("gemini-4-neon", (1.25, 5.00)),
-    ("gemini-4-hydrogen", (0.30, 1.20)),
-    ("gemini-4-carbon", (0.15, 0.60)),
-    ("gemini-3.8-flash", (0.15, 0.60)),
-    ("gemini-3.5-flash-lite", (0.08, 0.30)),
+    ("gemini-4-carbon", (4.00, 20.00)),
+    ("gemini-4-neon", (3.00, 15.00)),
+    ("gemini-4-hydrogen", (1.50, 7.50)),
+    ("gemini-3.8-flash", (0.75, 3.75)),  # 2026-12-31 前优惠价；2027-01-01 起标准价 1.50 / 7.50
+    ("gemini-3.5-flash-lite", (0.30, 2.50)),
     ("gemini-2.5-pro", (1.25, 5.00)),
     ("gemini-1.5-pro", (1.25, 5.00)),
-    ("gemini", (0.15, 0.60)),
+    ("gemini", (1.50, 7.50)),
     ("gpt-4o-mini", (0.15, 0.60)),
     ("gpt-5-mini", (0.15, 0.60)),
 )
+
+
+def _resolve_gemini_thinking_level(model: str, reasoning_effort: str | None) -> str | None:
+    """将统一 reasoning_effort 映射为 Gemini 4 的 thinking_level（LOW/MEDIUM/HIGH/XHIGH）。"""
+    if "gemini-4" not in (model or "").lower():
+        return None
+    effort = (reasoning_effort or "").strip().lower()
+    mapping = {
+        "none": "LOW",
+        "minimal": "LOW",
+        "low": "LOW",
+        "medium": "MEDIUM",
+        "high": "HIGH",
+        "max": "XHIGH",
+        "xhigh": "XHIGH",
+    }
+    return mapping.get(effort)
 
 
 def _estimate_model_cost(model: str, prompt_tokens: int, completion_tokens: int) -> float:
@@ -281,7 +298,13 @@ class LLMClient:
     ) -> dict[str, Any]:
         backend = self._resolve_chat_backend(model)
         if backend == "gemini":
-            return await self._chat_json_gemini(model, system_prompt, user_prompt, temperature)
+            return await self._chat_json_gemini(
+                model,
+                system_prompt,
+                user_prompt,
+                temperature,
+                reasoning_effort=reasoning_effort,
+            )
         if backend == "deepseek":
             return await self._chat_json_openai_client(
                 self._get_deepseek_client(),
@@ -308,25 +331,34 @@ class LLMClient:
         system_prompt: str,
         user_prompt: str,
         temperature: float,
+        reasoning_effort: str | None = None,
     ) -> dict[str, Any]:
         from google.genai import types
 
         client = self._get_genai_client()
+        thinking_level = _resolve_gemini_thinking_level(model, reasoning_effort)
 
         def _invoke() -> tuple[str, int, int]:
+            config_kwargs: dict[str, Any] = {
+                "system_instruction": system_prompt,
+                "temperature": temperature,
+                "response_mime_type": "application/json",
+            }
+            if thinking_level and hasattr(types, "ThinkingConfig"):
+                config_kwargs["thinking_config"] = types.ThinkingConfig(
+                    thinking_level=thinking_level
+                )
             resp = client.models.generate_content(
                 model=model,
                 contents=user_prompt,
-                config=types.GenerateContentConfig(
-                    system_instruction=system_prompt,
-                    temperature=temperature,
-                    response_mime_type="application/json",
-                ),
+                config=types.GenerateContentConfig(**config_kwargs),
             )
             text_out = resp.text or ""
             usage = getattr(resp, "usage_metadata", None)
             p_tok = int(getattr(usage, "prompt_token_count", 0) or 0) if usage else 0
-            c_tok = int(getattr(usage, "candidates_token_count", 0) or 0) if usage else 0
+            cand_tok = int(getattr(usage, "candidates_token_count", 0) or 0) if usage else 0
+            thought_tok = int(getattr(usage, "thoughts_token_count", 0) or 0) if usage else 0
+            c_tok = cand_tok + thought_tok
             if p_tok == 0:
                 p_tok = max(1, (len(system_prompt) + len(user_prompt)) // 4)
             if c_tok == 0:

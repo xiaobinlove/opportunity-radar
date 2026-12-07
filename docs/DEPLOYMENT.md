@@ -165,8 +165,8 @@ docker logs --tail 50 opportunity_radar_bot
 
 ### 7.1 主力 Gemini 模型配置
 - `LLM_PROVIDER=gemini`
-- `LLM_TRIAGE_MODEL=gemini-3.8-flash`（阶段 1 初筛，响应快、JSON 稳定）
-- `LLM_SCORER_MODEL=gemini-4-hydrogen`（阶段 2 深评、Deep Dive、周报出版与偏好提炼；可选 `gemini-4-neon` 追求极致推理）
+- `LLM_TRIAGE_MODEL=gemini-4-hydrogen` + `LLM_TRIAGE_REASONING_EFFORT=low`（阶段 1 初筛，映射到 Gemini 4 `thinking_level=LOW`，约 `$1.50 / $7.50` per 1M tokens，含思考 token）
+- `LLM_SCORER_MODEL=gemini-4-neon` + `LLM_SCORER_REASONING_EFFORT=medium`（阶段 2 深评、Deep Dive、周报出版与偏好提炼，映射到 `thinking_level=MEDIUM`，约 `$3.00 / $15.00` per 1M tokens，含思考 token；若希望进一步压低费用可改为 `gemini-4-hydrogen`）
 - `EMBEDDING_MODEL=gemini-embedding-001`（`1536` 维，与线上库现有向量完全兼容）
 
 ### 7.2 Mac 本地调试直连 VPS PostgreSQL（SSH 隧道）
