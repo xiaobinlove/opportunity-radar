@@ -31,7 +31,7 @@ _MODEL_PRICING_PER_M: tuple[tuple[str, tuple[float, float]], ...] = (
     ("gemini-2.5-pro", (1.25, 5.00)),
     ("gemini-1.5-pro", (1.25, 5.00)),
     ("gemini", (1.50, 7.50)),
-    ("gpt-6.2-terra", (2.50, 12.50)),
+    ("gpt-6.1-terra", (2.50, 12.50)),
     ("gpt-6.2-sol", (2.00, 10.00)),
     ("gpt-6.2-astra", (1.20, 6.00)),
     ("gpt-6", (2.00, 10.00)),

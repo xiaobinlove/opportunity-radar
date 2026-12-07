@@ -51,7 +51,7 @@ const MODEL_SUGGESTIONS: Record<LlmProviderType, string[]> = {
   openai_compatible: [
     "gpt-6.2-sol",
     "gpt-6.2-astra",
-    "gpt-6.2-terra",
+    "gpt-6.1-terra",
     "gpt-6.1-sol",
     "gpt-6-sol",
     "gpt-6-astra",
@@ -490,7 +490,7 @@ export function LlmSettingsPanel({
               type="text"
               value={scorerModel}
               onChange={(e) => setScorerModel(e.target.value)}
-              placeholder="例如: gpt-6.2-astra / gpt-6.2-terra / gemini-4-neon"
+              placeholder="例如: gpt-6.2-astra / gpt-6.1-terra / gemini-4-neon"
               className="w-full px-3 py-2 rounded-lg bg-[#0F1623] border border-slate-700 text-xs font-mono text-white focus:outline-none focus:border-emerald-500/60"
             />
           </div>

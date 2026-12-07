@@ -590,7 +590,7 @@ def test_llm_api_get_patch_persist_and_restore() -> None:
             json={
                 "llm_provider": "openai_compatible",
                 "llm_triage_model": "gpt-6.2-sol",
-                "llm_scorer_model": "gpt-6.2-terra",
+                "llm_scorer_model": "gpt-6.1-terra",
                 "llm_triage_reasoning_effort": "low",
                 "llm_scorer_reasoning_effort": "medium",
                 "openai_wire_api": "responses",
@@ -600,7 +600,7 @@ def test_llm_api_get_patch_persist_and_restore() -> None:
         data1 = r1.json()
         assert data1["llm_provider"] == "openai_compatible"
         assert data1["llm_triage_model"] == "gpt-6.2-sol"
-        assert data1["llm_scorer_model"] == "gpt-6.2-terra"
+        assert data1["llm_scorer_model"] == "gpt-6.1-terra"
 
     # 重建应用应自动从 app_settings['llm'] 恢复
     fresh_settings = Settings(
@@ -617,5 +617,5 @@ def test_llm_api_get_patch_persist_and_restore() -> None:
         restored = client2.get("/api/llm", headers=headers).json()
         assert restored["llm_provider"] == "openai_compatible"
         assert restored["llm_triage_model"] == "gpt-6.2-sol"
-        assert restored["llm_scorer_model"] == "gpt-6.2-terra"
+        assert restored["llm_scorer_model"] == "gpt-6.1-terra"
         assert restored["openai_wire_api"] == "responses"

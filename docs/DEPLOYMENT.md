@@ -170,7 +170,7 @@ docker logs --tail 50 opportunity_radar_bot
 - `LLM_TRIAGE_MODEL=gemini-4-hydrogen` + `LLM_TRIAGE_REASONING_EFFORT=low`（阶段 1 初筛，映射到 Gemini 4 `thinking_level=LOW`，约 `$1.50 / $7.50` per 1M tokens，含思考 token）
 - `LLM_SCORER_MODEL=gemini-4-neon` + `LLM_SCORER_REASONING_EFFORT=medium`（阶段 2 深评、Deep Dive、周报出版与偏好提炼，映射到 `thinking_level=MEDIUM`，约 `$3.00 / $15.00` per 1M tokens，含思考 token；若希望进一步压低费用可改为 `gemini-4-hydrogen`）
 - `EMBEDDING_MODEL=gemini-embedding-001`（`1536` 维，与线上库现有向量完全兼容）
-- **ChatGPT 中转站（OpenAI Responses API）接入与在线切换**：在 `.env` 配置 `OPENAI_BASE_URL`、`OPENAI_API_KEY`、`OPENAI_WIRE_API=responses`（支持通过 `OPENAI_EXTRA_HEADERS` 注入自定义认证头 JSON），即可在 `/sources` 页面 **「AI 模型引擎切换」** 面板一键于 Gemini 4、ChatGPT 中转站（如 `gpt-6.2-sol` / `gpt-6.2-astra` / `gpt-6.2-terra`）及 DeepSeek 间手动切换、实测连通性并持久化到 `app_settings` 表。
+- **ChatGPT 中转站（OpenAI Responses API）接入与在线切换**：在 `.env` 配置 `OPENAI_BASE_URL`、`OPENAI_API_KEY`、`OPENAI_WIRE_API=responses`（支持通过 `OPENAI_EXTRA_HEADERS` 注入自定义认证头 JSON），即可在 `/sources` 页面 **「AI 模型引擎切换」** 面板一键于 Gemini 4、ChatGPT 中转站（如 `gpt-6.2-sol` / `gpt-6.2-astra` / `gpt-6.1-terra`）及 DeepSeek 间手动切换、实测连通性并持久化到 `app_settings` 表。
 
 ### 7.2 Mac 本地调试直连 VPS PostgreSQL（SSH 隧道）
 VPS 上的 `5432` 端口仅监听在 `127.0.0.1`，不暴露公网。本地 Mac 调试后端或工作台时，先启动本地端口转发：
