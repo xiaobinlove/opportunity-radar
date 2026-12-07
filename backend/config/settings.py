@@ -46,9 +46,9 @@ class Settings(BaseSettings):
     supabase_service_role_key: str = ""
 
     # LLM & Embedding
-    llm_provider: str = "auto"  # auto | openai_compatible | gemini | deepseek
-    llm_triage_model: str = "deepseek-flash"
-    llm_scorer_model: str = "deepseek-v4-pro"
+    llm_provider: str = "gemini"  # auto | openai_compatible | gemini | deepseek
+    llm_triage_model: str = "gemini-3.8-flash"
+    llm_scorer_model: str = "gemini-4-hydrogen"
     llm_triage_reasoning_effort: str = "none"  # none | low | high | max
     llm_scorer_reasoning_effort: str = "high"  # none | low | high | max
     embedding_model: str = "gemini-embedding-001"

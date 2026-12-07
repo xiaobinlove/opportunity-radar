@@ -158,3 +158,23 @@ docker logs --tail 50 opportunity_radar_bot
 - 在 Web 列表/详情页或 Telegram 卡片点击 `⭐ 收藏` / `👎 毙掉` 时，建议顺手点选 1–2 个快捷理由标签或附带一句话说明；
 - 系统会自动在阶段 2 打分前检索向量最相似的 Top 2 正例与 Top 2 反例动态注入 Prompt；
 - 进入 `/sources` 页面可查看各平台真实 **收藏率 / 高分误报率**，并点击 **「一键从反馈提炼」** 更新或手动编辑个人选品偏好画像（同步影响阶段 1 初筛与阶段 2 打分）。
+
+---
+
+## 7. 主力模型（Gemini）与 Mac 本地直连 VPS 数据库调试
+
+### 7.1 主力 Gemini 模型配置
+- `LLM_PROVIDER=gemini`
+- `LLM_TRIAGE_MODEL=gemini-3.8-flash`（阶段 1 初筛，响应快、JSON 稳定）
+- `LLM_SCORER_MODEL=gemini-4-hydrogen`（阶段 2 深评、Deep Dive、周报出版与偏好提炼；可选 `gemini-4-neon` 追求极致推理）
+- `EMBEDDING_MODEL=gemini-embedding-001`（`1536` 维，与线上库现有向量完全兼容）
+
+### 7.2 Mac 本地调试直连 VPS PostgreSQL（SSH 隧道）
+VPS 上的 `5432` 端口仅监听在 `127.0.0.1`，不暴露公网。本地 Mac 调试后端或工作台时，先启动本地端口转发：
+
+```bash
+chmod +x scripts/dev_tunnel.sh
+./scripts/dev_tunnel.sh
+```
+
+该脚本会在后台建立幂等隧道 `127.0.0.1:15432 -> md:127.0.0.1:5432`。本地 `.env` 的 `DATABASE_URL` 指向 `postgresql://radar:<POSTGRES_PASSWORD>@127.0.0.1:15432/opportunity_radar` 后，即可直接运行后端单步调试、FastAPI 或流水线命令并读写线上真实数据。
