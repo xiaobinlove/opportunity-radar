@@ -51,10 +51,11 @@ const MODEL_SUGGESTIONS: Record<LlmProviderType, string[]> = {
   openai_compatible: [
     "gpt-6.2-sol",
     "gpt-6.2-astra",
-    "gpt-6.1-terra",
     "gpt-6.1-sol",
+    "gpt-6.1-terra",
     "gpt-6-sol",
     "gpt-6-astra",
+    "gpt-5.6-sol",
   ],
   deepseek: ["deepseek-chat", "deepseek-reasoner"],
   auto: ["gemini-4-hydrogen", "gemini-4-neon", "gpt-6.2-sol", "gpt-6.2-astra"],
@@ -241,10 +242,39 @@ export function LlmSettingsPanel({
     },
   ];
 
-  const availableChips =
+  const baseModels =
     provider === "openai_compatible" && proxyModels.length > 0
       ? proxyModels
       : MODEL_SUGGESTIONS[provider] || MODEL_SUGGESTIONS.gemini;
+
+  const triageOptions = baseModels.includes(triageModel)
+    ? baseModels
+    : [triageModel, ...baseModels].filter(Boolean);
+  const scorerOptions = baseModels.includes(scorerModel)
+    ? baseModels
+    : [scorerModel, ...baseModels].filter(Boolean);
+
+  const handleProviderChange = (next: LlmProviderType) => {
+    setProvider(next);
+    setTestResult(null);
+    if (next === "gemini") {
+      setTriageModel("gemini-4-hydrogen");
+      setScorerModel("gemini-4-neon");
+      setTriageEffort("low");
+      setScorerEffort("medium");
+    } else if (next === "openai_compatible") {
+      setTriageModel("gpt-6.2-sol");
+      setScorerModel("gpt-6.2-sol");
+      setTriageEffort("low");
+      setScorerEffort("medium");
+      setWireApi("responses");
+    } else if (next === "deepseek") {
+      setTriageModel("deepseek-chat");
+      setScorerModel("deepseek-reasoner");
+      setTriageEffort("none");
+      setScorerEffort("high");
+    }
+  };
 
   return (
     <section className="rounded-2xl bg-[#0F1623] border border-slate-800/80 p-5 space-y-5">
@@ -293,7 +323,7 @@ export function LlmSettingsPanel({
             <Sparkles className="w-3.5 h-3.5 text-amber-400" />
             <span>一键方案预设</span>
           </div>
-          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-2.5">
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
             {configData.presets.map((preset) => {
               const isSelected =
                 provider === preset.llm_provider &&
@@ -342,11 +372,9 @@ export function LlmSettingsPanel({
             </label>
             <select
               value={provider}
-              onChange={(e) => {
-                const next = e.target.value as LlmProviderType;
-                setProvider(next);
-                setTestResult(null);
-              }}
+              onChange={(e) =>
+                handleProviderChange(e.target.value as LlmProviderType)
+              }
               className="w-full px-3 py-2 rounded-lg bg-[#0F1623] border border-slate-700 text-xs text-white focus:outline-none focus:border-emerald-500/60"
             >
               <option value="gemini">Google Gemini 官方 (gemini)</option>
@@ -419,13 +447,17 @@ export function LlmSettingsPanel({
                 <span>测试连通</span>
               </button>
             </div>
-            <input
-              type="text"
+            <select
               value={triageModel}
               onChange={(e) => setTriageModel(e.target.value)}
-              placeholder="例如: gpt-6.2-sol 或 gemini-4-hydrogen"
               className="w-full px-3 py-2 rounded-lg bg-[#0F1623] border border-slate-700 text-xs font-mono text-white focus:outline-none focus:border-emerald-500/60"
-            />
+            >
+              {triageOptions.map((m) => (
+                <option key={`t-${m}`} value={m}>
+                  {m}
+                </option>
+              ))}
+            </select>
           </div>
 
           <div>
@@ -445,23 +477,6 @@ export function LlmSettingsPanel({
                 </option>
               ))}
             </select>
-          </div>
-
-          <div className="flex flex-wrap gap-1.5">
-            {availableChips.slice(0, 6).map((m) => (
-              <button
-                key={`t-${m}`}
-                type="button"
-                onClick={() => setTriageModel(m)}
-                className={`px-2 py-0.5 rounded text-[11px] font-mono border ${
-                  triageModel === m
-                    ? "bg-emerald-500/20 border-emerald-500/40 text-emerald-200"
-                    : "bg-[#0F1623] border-slate-800 text-slate-400 hover:text-slate-200"
-                }`}
-              >
-                {m}
-              </button>
-            ))}
           </div>
         </div>
 
@@ -486,13 +501,17 @@ export function LlmSettingsPanel({
                 <span>测试连通</span>
               </button>
             </div>
-            <input
-              type="text"
+            <select
               value={scorerModel}
               onChange={(e) => setScorerModel(e.target.value)}
-              placeholder="例如: gpt-6.2-astra / gpt-6.1-terra / gemini-4-neon"
               className="w-full px-3 py-2 rounded-lg bg-[#0F1623] border border-slate-700 text-xs font-mono text-white focus:outline-none focus:border-emerald-500/60"
-            />
+            >
+              {scorerOptions.map((m) => (
+                <option key={`s-${m}`} value={m}>
+                  {m}
+                </option>
+              ))}
+            </select>
           </div>
 
           <div>
@@ -512,23 +531,6 @@ export function LlmSettingsPanel({
                 </option>
               ))}
             </select>
-          </div>
-
-          <div className="flex flex-wrap gap-1.5">
-            {availableChips.slice(0, 6).map((m) => (
-              <button
-                key={`s-${m}`}
-                type="button"
-                onClick={() => setScorerModel(m)}
-                className={`px-2 py-0.5 rounded text-[11px] font-mono border ${
-                  scorerModel === m
-                    ? "bg-cyan-500/20 border-cyan-500/40 text-cyan-200"
-                    : "bg-[#0F1623] border-slate-800 text-slate-400 hover:text-slate-200"
-                }`}
-              >
-                {m}
-              </button>
-            ))}
           </div>
         </div>
       </div>
