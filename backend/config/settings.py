@@ -1,11 +1,15 @@
 from __future__ import annotations
 
+import json
+import logging
 from pathlib import Path
 from typing import Any
 
 import yaml
 from pydantic import BaseModel, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+logger = logging.getLogger("opportunity_radar.settings")
 
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent
@@ -55,6 +59,8 @@ class Settings(BaseSettings):
     embedding_dimensions: int = 1536
     openai_api_key: str = ""
     openai_base_url: str = ""
+    openai_wire_api: str = "chat_completions"  # chat_completions | responses
+    openai_extra_headers: str = ""  # JSON 对象字符串，如 {"x-openai-actor-authorization":"..."}
     deepseek_api_key: str = ""
     deepseek_base_url: str = "https://api.deepseek.com"
     gemini_api_key: str = ""
@@ -123,6 +129,63 @@ class Settings(BaseSettings):
     @property
     def cors_origin_list(self) -> list[str]:
         return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
+
+    @property
+    def openai_extra_headers_dict(self) -> dict[str, str]:
+        raw = (self.openai_extra_headers or "").strip()
+        if not raw:
+            return {}
+        try:
+            parsed = json.loads(raw)
+        except Exception:
+            logger.warning("OPENAI_EXTRA_HEADERS 不是合法 JSON 对象，已忽略。")
+            return {}
+        if not isinstance(parsed, dict):
+            return {}
+        return {
+            str(k).strip(): str(v).strip()
+            for k, v in parsed.items()
+            if str(k).strip() and v is not None
+        }
+
+
+def apply_runtime_llm_settings(settings: Settings, repository: Any) -> Settings:
+    """从数据库 app_settings['llm'] 加载前端切换的大模型配置，热覆盖运行态 Settings。"""
+    try:
+        saved = repository.get_app_setting("llm")
+    except Exception as exc:
+        logger.debug("读取 app_settings['llm'] 跳过: %s", exc)
+        return settings
+
+    if not saved or not isinstance(saved.get("value_json"), dict):
+        return settings
+
+    val = saved["value_json"]
+    provider = str(val.get("llm_provider") or "").strip().lower()
+    if provider in ("gemini", "openai_compatible", "deepseek", "auto"):
+        settings.llm_provider = provider
+
+    triage_model = str(val.get("llm_triage_model") or "").strip()
+    if triage_model:
+        settings.llm_triage_model = triage_model
+
+    scorer_model = str(val.get("llm_scorer_model") or "").strip()
+    if scorer_model:
+        settings.llm_scorer_model = scorer_model
+
+    triage_effort = str(val.get("llm_triage_reasoning_effort") or "").strip().lower()
+    if triage_effort in ("none", "low", "medium", "high", "max"):
+        settings.llm_triage_reasoning_effort = triage_effort
+
+    scorer_effort = str(val.get("llm_scorer_reasoning_effort") or "").strip().lower()
+    if scorer_effort in ("none", "low", "medium", "high", "max"):
+        settings.llm_scorer_reasoning_effort = scorer_effort
+
+    wire_api = str(val.get("openai_wire_api") or "").strip().lower()
+    if wire_api in ("responses", "chat_completions"):
+        settings.openai_wire_api = wire_api
+
+    return settings
 
 
 def load_sources_config(path: Path | None = None) -> SourcesFileConfig:

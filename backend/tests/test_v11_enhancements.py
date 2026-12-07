@@ -498,3 +498,124 @@ def test_scheduler_hot_reload_jobs() -> None:
             sched.shutdown()
 
     asyncio.run(_run())
+
+
+def test_openai_responses_api_and_extra_headers() -> None:
+    from types import SimpleNamespace
+
+    from pipeline.llm_client import LLMClient
+
+    captured: list[dict[str, Any]] = []
+
+    class FakeResponses:
+        async def create(self, **kwargs: Any) -> Any:
+            captured.append(kwargs)
+            return SimpleNamespace(
+                output_text='{"ok": true, "note": "responses ok"}',
+                usage=SimpleNamespace(input_tokens=40, output_tokens=60),
+            )
+
+    settings = Settings(
+        llm_provider="openai_compatible",
+        openai_api_key="sk-test-proxy",
+        openai_base_url="https://proxy.example.com/v1",
+        openai_wire_api="responses",
+        openai_extra_headers='{"x-openai-actor-authorization": "local-image-extension"}',
+    )
+    assert settings.openai_extra_headers_dict == {
+        "x-openai-actor-authorization": "local-image-extension"
+    }
+
+    client = LLMClient(settings)
+    openai_cli = client._get_openai_client()
+    assert openai_cli.default_headers.get("x-openai-actor-authorization") == "local-image-extension"
+    client._openai_client = SimpleNamespace(responses=FakeResponses())
+
+    out = asyncio.run(
+        client.chat_json(
+            model="gpt-6.2-sol",
+            system_prompt="Return JSON",
+            user_prompt="Check proxy",
+            reasoning_effort="low",
+        )
+    )
+    assert out == {"ok": True, "note": "responses ok"}
+    assert len(captured) == 1
+    assert captured[0]["model"] == "gpt-6.2-sol"
+    assert captured[0]["store"] is False
+    assert captured[0]["reasoning"] == {"effort": "low"}
+    assert client.usage_stats["prompt_tokens"] == 40
+    assert client.usage_stats["completion_tokens"] == 60
+
+
+def test_llm_api_get_patch_persist_and_restore() -> None:
+    repo = InMemoryRepository()
+    settings = Settings(
+        api_token="secret-token",
+        llm_provider="gemini",
+        llm_triage_model="gemini-4-hydrogen",
+        llm_scorer_model="gemini-4-neon",
+        gemini_api_key="gm-secret-should-never-leak",
+        openai_api_key="sk-secret-should-never-leak",
+        openai_base_url="https://proxy.example.com/v1",
+        openai_wire_api="responses",
+        deepseek_api_key="",
+    )
+    headers = {"Authorization": "Bearer secret-token"}
+
+    app1 = create_app(settings=settings, repository=repo, enable_scheduler=False)
+    with TestClient(app1) as client:
+        r0 = client.get("/api/llm", headers=headers)
+        assert r0.status_code == 200
+        raw_text = r0.text
+        assert "gm-secret" not in raw_text
+        assert "sk-secret" not in raw_text
+        data0 = r0.json()
+        assert data0["llm_provider"] == "gemini"
+        assert data0["providers"]["openai_compatible"]["configured"] is True
+        assert data0["providers"]["deepseek"]["configured"] is False
+
+        # 未配置 deepseek key 应拒绝切换
+        r_bad = client.patch(
+            "/api/llm",
+            headers=headers,
+            json={"llm_provider": "deepseek", "llm_triage_model": "deepseek-chat"},
+        )
+        assert r_bad.status_code == 400
+
+        # 切换到 ChatGPT 中转站模型
+        r1 = client.patch(
+            "/api/llm",
+            headers=headers,
+            json={
+                "llm_provider": "openai_compatible",
+                "llm_triage_model": "gpt-6.2-sol",
+                "llm_scorer_model": "gpt-6.2-terra",
+                "llm_triage_reasoning_effort": "low",
+                "llm_scorer_reasoning_effort": "medium",
+                "openai_wire_api": "responses",
+            },
+        )
+        assert r1.status_code == 200
+        data1 = r1.json()
+        assert data1["llm_provider"] == "openai_compatible"
+        assert data1["llm_triage_model"] == "gpt-6.2-sol"
+        assert data1["llm_scorer_model"] == "gpt-6.2-terra"
+
+    # 重建应用应自动从 app_settings['llm'] 恢复
+    fresh_settings = Settings(
+        api_token="secret-token",
+        llm_provider="gemini",
+        llm_triage_model="gemini-4-hydrogen",
+        llm_scorer_model="gemini-4-neon",
+        gemini_api_key="gm-secret",
+        openai_api_key="sk-secret",
+        openai_base_url="https://proxy.example.com/v1",
+    )
+    app2 = create_app(settings=fresh_settings, repository=repo, enable_scheduler=False)
+    with TestClient(app2) as client2:
+        restored = client2.get("/api/llm", headers=headers).json()
+        assert restored["llm_provider"] == "openai_compatible"
+        assert restored["llm_triage_model"] == "gpt-6.2-sol"
+        assert restored["llm_scorer_model"] == "gpt-6.2-terra"
+        assert restored["openai_wire_api"] == "responses"

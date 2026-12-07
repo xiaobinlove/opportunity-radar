@@ -66,3 +66,19 @@ class SchedulerConfigUpdateRequest(BaseModel):
     timezone: str | None = Field(default=None, min_length=1, max_length=64)
     weekly_digest_enabled: bool | None = None
     weekly_digest_cron: str | None = Field(default=None, min_length=5, max_length=64)
+
+
+class LlmConfigUpdateRequest(BaseModel):
+    llm_provider: Literal["gemini", "openai_compatible", "deepseek", "auto"] | None = None
+    llm_triage_model: str | None = Field(default=None, min_length=1, max_length=120)
+    llm_scorer_model: str | None = Field(default=None, min_length=1, max_length=120)
+    llm_triage_reasoning_effort: Literal["none", "low", "medium", "high", "max"] | None = None
+    llm_scorer_reasoning_effort: Literal["none", "low", "medium", "high", "max"] | None = None
+    openai_wire_api: Literal["responses", "chat_completions"] | None = None
+
+
+class LlmTestRequest(BaseModel):
+    llm_provider: Literal["gemini", "openai_compatible", "deepseek", "auto"] | None = None
+    model: str | None = Field(default=None, min_length=1, max_length=120)
+    reasoning_effort: Literal["none", "low", "medium", "high", "max"] | None = None
+    openai_wire_api: Literal["responses", "chat_completions"] | None = None

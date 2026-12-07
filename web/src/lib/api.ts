@@ -4,7 +4,11 @@ import type {
   DigestDrafts,
   DigestEdition,
   HealthResponse,
+  LlmConfigStatus,
+  LlmProviderType,
+  LlmTestResult,
   NegativeSample,
+  OpenAiWireApiType,
   Opportunity,
   OpportunityDetail,
   OpportunityReport,
@@ -12,6 +16,7 @@ import type {
   PreferenceProfile,
   PreferencesResponse,
   PublicDigestResponse,
+  ReasoningEffortType,
   SchedulerStatus,
   SourceHealth,
   UserFeedback,
@@ -204,6 +209,42 @@ export function updateSchedulerConfig(payload: {
     method: "PATCH",
     body: JSON.stringify(payload),
   });
+}
+
+export function fetchLlmConfig() {
+  return requestJson<LlmConfigStatus>("/api/llm");
+}
+
+export function updateLlmConfig(payload: {
+  llm_provider?: LlmProviderType;
+  llm_triage_model?: string;
+  llm_scorer_model?: string;
+  llm_triage_reasoning_effort?: ReasoningEffortType;
+  llm_scorer_reasoning_effort?: ReasoningEffortType;
+  openai_wire_api?: OpenAiWireApiType;
+}) {
+  return requestJson<LlmConfigStatus>("/api/llm", {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function testLlmConnection(payload: {
+  llm_provider?: LlmProviderType;
+  model?: string;
+  reasoning_effort?: ReasoningEffortType;
+  openai_wire_api?: OpenAiWireApiType;
+}) {
+  return requestJson<LlmTestResult>("/api/llm/test", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function fetchOpenAiProxyModels() {
+  return requestJson<{ base_url: string; models: string[]; total: number }>(
+    "/api/llm/openai-models"
+  );
 }
 
 export function triggerManualRun(payload: {

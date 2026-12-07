@@ -16,7 +16,7 @@ import {
 } from "lucide-react";
 import { fetchHealth } from "@/lib/api";
 import { formatCronHuman } from "@/lib/cron";
-import type { HealthResponse, SchedulerStatus } from "@/lib/types";
+import type { HealthResponse, LlmConfigStatus, SchedulerStatus } from "@/lib/types";
 
 type ToastTone = "info" | "success" | "error";
 
@@ -93,10 +93,29 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         );
       }
     };
+    const onLlmUpdated = (evt: Event) => {
+      const customEvt = evt as CustomEvent<LlmConfigStatus>;
+      if (customEvt.detail) {
+        setHealth((prev) =>
+          prev
+            ? {
+                ...prev,
+                llm: {
+                  provider: customEvt.detail.llm_provider,
+                  triage_model: customEvt.detail.llm_triage_model,
+                  scorer_model: customEvt.detail.llm_scorer_model,
+                },
+              }
+            : prev
+        );
+      }
+    };
     window.addEventListener("radar:scheduler-updated", onSchedulerUpdated);
+    window.addEventListener("radar:llm-updated", onLlmUpdated);
     return () => {
       active = false;
       window.removeEventListener("radar:scheduler-updated", onSchedulerUpdated);
+      window.removeEventListener("radar:llm-updated", onLlmUpdated);
     };
   }, [isPublicShowcase]);
 
@@ -221,6 +240,18 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                       : "已关闭"}
                   </Link>
                 </div>
+                {health.llm && (
+                  <div className="flex items-center justify-between text-slate-400">
+                    <span>AI 引擎</span>
+                    <Link
+                      href="/sources"
+                      className="font-mono text-[11px] text-emerald-300 hover:underline truncate max-w-[130px]"
+                      title={`${health.llm.triage_model} / ${health.llm.scorer_model}`}
+                    >
+                      {health.llm.scorer_model}
+                    </Link>
+                  </div>
+                )}
               </>
             )}
             {authEnabled && (

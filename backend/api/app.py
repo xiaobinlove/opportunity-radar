@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 from typing import Any
 
+import httpx
 from fastapi import Depends, FastAPI, HTTPException, Query, status
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -23,15 +25,22 @@ from api.schemas import (
     DigestGenerateRequest,
     DigestPatchRequest,
     DigestTelegramPublishRequest,
+    LlmConfigUpdateRequest,
+    LlmTestRequest,
     ManualRunRequest,
     OpportunityPatchRequest,
     PreferenceProfileUpdateRequest,
     SchedulerConfigUpdateRequest,
     SourceToggleRequest,
 )
-from config.settings import Settings, get_settings, load_sources_config
+from config.settings import (
+    Settings,
+    apply_runtime_llm_settings,
+    get_settings,
+    load_sources_config,
+)
 from db.repository import BaseRepository, create_repository
-from pipeline.llm_client import LLMClient
+from pipeline.llm_client import LLMClient, normalize_openai_base_url
 
 logger = logging.getLogger("opportunity_radar.api")
 
@@ -107,6 +116,83 @@ def _aggregate_sources_with_runs(
     return enriched
 
 
+def _build_llm_status_payload(cfg: Settings) -> dict[str, Any]:
+    """构建脱敏后的 LLM 引擎配置、凭证就绪状态与一键切换方案（绝不返回 API Key）。"""
+    return {
+        "llm_provider": cfg.llm_provider,
+        "llm_triage_model": cfg.llm_triage_model,
+        "llm_scorer_model": cfg.llm_scorer_model,
+        "llm_triage_reasoning_effort": cfg.llm_triage_reasoning_effort,
+        "llm_scorer_reasoning_effort": cfg.llm_scorer_reasoning_effort,
+        "embedding_model": cfg.embedding_model,
+        "openai_wire_api": cfg.openai_wire_api,
+        "openai_base_url": cfg.openai_base_url,
+        "providers": {
+            "gemini": {
+                "configured": bool(cfg.gemini_api_key.strip()),
+                "label": "Google Gemini 官方",
+            },
+            "openai_compatible": {
+                "configured": bool(cfg.openai_api_key.strip()),
+                "base_url": cfg.openai_base_url,
+                "wire_api": cfg.openai_wire_api,
+                "label": "OpenAI / ChatGPT 中转站",
+            },
+            "deepseek": {
+                "configured": bool(cfg.deepseek_api_key.strip()),
+                "base_url": cfg.deepseek_base_url,
+                "label": "DeepSeek 官方",
+            },
+        },
+        "presets": [
+            {
+                "id": "gemini4",
+                "name": "Gemini 4 主力（Hydrogen + Neon）",
+                "description": "Google 官方 SDK 直连：Hydrogen(LOW) 快筛 + Neon(MEDIUM) 深评",
+                "llm_provider": "gemini",
+                "llm_triage_model": "gemini-4-hydrogen",
+                "llm_scorer_model": "gemini-4-neon",
+                "llm_triage_reasoning_effort": "low",
+                "llm_scorer_reasoning_effort": "medium",
+                "openai_wire_api": cfg.openai_wire_api,
+            },
+            {
+                "id": "openai_gpt62_sol_astra",
+                "name": "ChatGPT 中转站（gpt-6.2-sol + gpt-6.2-astra）",
+                "description": "中转站 Responses API 实测全通组合，稳定高速",
+                "llm_provider": "openai_compatible",
+                "llm_triage_model": "gpt-6.2-sol",
+                "llm_scorer_model": "gpt-6.2-astra",
+                "llm_triage_reasoning_effort": "low",
+                "llm_scorer_reasoning_effort": "medium",
+                "openai_wire_api": "responses",
+            },
+            {
+                "id": "openai_gpt62_sol_terra",
+                "name": "ChatGPT 中转站（gpt-6.2-sol + gpt-6.2-terra）",
+                "description": "中转站 Responses API：sol 初筛 + terra 深评（需分组支持 terra）",
+                "llm_provider": "openai_compatible",
+                "llm_triage_model": "gpt-6.2-sol",
+                "llm_scorer_model": "gpt-6.2-terra",
+                "llm_triage_reasoning_effort": "low",
+                "llm_scorer_reasoning_effort": "medium",
+                "openai_wire_api": "responses",
+            },
+            {
+                "id": "deepseek",
+                "name": "DeepSeek 官方（极省预算）",
+                "description": "deepseek-chat 初筛 + deepseek-reasoner 深评",
+                "llm_provider": "deepseek",
+                "llm_triage_model": "deepseek-chat",
+                "llm_scorer_model": "deepseek-reasoner",
+                "llm_triage_reasoning_effort": "none",
+                "llm_scorer_reasoning_effort": "high",
+                "openai_wire_api": cfg.openai_wire_api,
+            },
+        ],
+    }
+
+
 def create_app(
     *,
     settings: Settings | None = None,
@@ -123,6 +209,7 @@ def create_app(
     async def lifespan(app_instance: FastAPI):
         owns_repo = repository is None
         repo = repository or create_repository(resolved_settings, dry_run=False)
+        apply_runtime_llm_settings(resolved_settings, repo)
         app_instance.state.settings = resolved_settings
         app_instance.state.repository = repo
         app_instance.state.owns_repository = owns_repo
@@ -202,11 +289,17 @@ def create_app(
     def health_check(
         repo: BaseRepository = Depends(get_repository),
         scheduler: RadarScheduler = Depends(get_scheduler),
+        cfg: Settings = Depends(get_app_settings),
     ) -> dict[str, Any]:
         return {
             "status": "ok",
             "repository_type": type(repo).__name__,
             "scheduler": scheduler.status(),
+            "llm": {
+                "provider": cfg.llm_provider,
+                "triage_model": cfg.llm_triage_model,
+                "scorer_model": cfg.llm_scorer_model,
+            },
         }
 
     @application.get("/api/dashboard", dependencies=[Depends(verify_api_token)])
@@ -492,6 +585,146 @@ def create_app(
             ) from exc
         repo.upsert_app_setting("scheduler", scheduler.export_config())
         return updated
+
+    @application.get("/api/llm", dependencies=[Depends(verify_api_token)])
+    def get_llm_config(
+        cfg: Settings = Depends(get_app_settings),
+    ) -> dict[str, Any]:
+        return _build_llm_status_payload(cfg)
+
+    @application.patch("/api/llm", dependencies=[Depends(verify_api_token)])
+    def update_llm_config(
+        payload: LlmConfigUpdateRequest,
+        repo: BaseRepository = Depends(get_repository),
+        cfg: Settings = Depends(get_app_settings),
+    ) -> dict[str, Any]:
+        target_provider = (
+            payload.llm_provider if payload.llm_provider is not None else cfg.llm_provider
+        ).strip().lower()
+        if target_provider == "gemini" and not cfg.gemini_api_key.strip():
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="未配置 GEMINI_API_KEY，无法切换到 Gemini 引擎",
+            )
+        if target_provider == "openai_compatible" and not cfg.openai_api_key.strip():
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="未配置 OPENAI_API_KEY，无法切换到 ChatGPT 中转站",
+            )
+        if target_provider == "deepseek" and not cfg.deepseek_api_key.strip():
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="未配置 DEEPSEEK_API_KEY，无法切换到 DeepSeek",
+            )
+
+        cfg.llm_provider = target_provider
+        if payload.llm_triage_model is not None:
+            cfg.llm_triage_model = payload.llm_triage_model.strip()
+        if payload.llm_scorer_model is not None:
+            cfg.llm_scorer_model = payload.llm_scorer_model.strip()
+        if payload.llm_triage_reasoning_effort is not None:
+            cfg.llm_triage_reasoning_effort = payload.llm_triage_reasoning_effort
+        if payload.llm_scorer_reasoning_effort is not None:
+            cfg.llm_scorer_reasoning_effort = payload.llm_scorer_reasoning_effort
+        if payload.openai_wire_api is not None:
+            cfg.openai_wire_api = payload.openai_wire_api
+
+        repo.upsert_app_setting(
+            "llm",
+            {
+                "llm_provider": cfg.llm_provider,
+                "llm_triage_model": cfg.llm_triage_model,
+                "llm_scorer_model": cfg.llm_scorer_model,
+                "llm_triage_reasoning_effort": cfg.llm_triage_reasoning_effort,
+                "llm_scorer_reasoning_effort": cfg.llm_scorer_reasoning_effort,
+                "openai_wire_api": cfg.openai_wire_api,
+            },
+        )
+        return _build_llm_status_payload(cfg)
+
+    @application.get("/api/llm/openai-models", dependencies=[Depends(verify_api_token)])
+    async def list_openai_proxy_models(
+        cfg: Settings = Depends(get_app_settings),
+    ) -> dict[str, Any]:
+        if not cfg.openai_api_key.strip():
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="未配置 OPENAI_API_KEY",
+            )
+        base = normalize_openai_base_url(cfg.openai_base_url) or "https://api.openai.com/v1"
+        headers = {
+            "Authorization": f"Bearer {cfg.openai_api_key.strip()}",
+            **cfg.openai_extra_headers_dict,
+        }
+        try:
+            async with httpx.AsyncClient(timeout=15.0) as client:
+                resp = await client.get(f"{base}/models", headers=headers)
+                resp.raise_for_status()
+                body = resp.json()
+        except Exception as exc:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=f"拉取中转站模型列表失败: {exc}",
+            ) from exc
+
+        models = [
+            str(m.get("id"))
+            for m in (body.get("data") or [])
+            if isinstance(m, dict) and m.get("id")
+        ]
+        return {
+            "base_url": base,
+            "models": models,
+            "total": len(models),
+        }
+
+    @application.post("/api/llm/test", dependencies=[Depends(verify_api_token)])
+    async def test_llm_connection(
+        payload: LlmTestRequest,
+        cfg: Settings = Depends(get_app_settings),
+    ) -> dict[str, Any]:
+        provider = (payload.llm_provider or cfg.llm_provider).strip().lower()
+        model = (payload.model or cfg.llm_triage_model).strip()
+        effort = payload.reasoning_effort or cfg.llm_triage_reasoning_effort
+        wire_api = payload.openai_wire_api or cfg.openai_wire_api
+
+        test_cfg = cfg.model_copy(
+            update={
+                "llm_provider": provider,
+                "openai_wire_api": wire_api,
+            }
+        )
+        llm = LLMClient(test_cfg)
+        t0 = time.perf_counter()
+        try:
+            out = await llm.chat_json(
+                model=model,
+                system_prompt='Return strictly JSON: {"ok": true, "note": "一句话中文连通测试"}',
+                user_prompt="Evaluate briefly: Shopify merchants complain Klaviyo billing spikes.",
+                temperature=0.1,
+                reasoning_effort=effort,
+            )
+            return {
+                "ok": True,
+                "latency_ms": round((time.perf_counter() - t0) * 1000),
+                "provider": provider,
+                "model": model,
+                "wire_api": wire_api if provider == "openai_compatible" else "native",
+                "usage": llm.usage_stats,
+                "note": str(out.get("note") or out)[:180],
+                "error": None,
+            }
+        except Exception as exc:
+            return {
+                "ok": False,
+                "latency_ms": round((time.perf_counter() - t0) * 1000),
+                "provider": provider,
+                "model": model,
+                "wire_api": wire_api if provider == "openai_compatible" else "native",
+                "usage": llm.usage_stats,
+                "note": None,
+                "error": str(exc)[:300],
+            }
 
     @application.get("/api/blacklist", dependencies=[Depends(verify_api_token)])
     def get_blacklist(

@@ -17,12 +17,14 @@ import {
   Trash2,
 } from "lucide-react";
 import { useToast } from "@/components/AppShell";
+import { LlmSettingsPanel } from "@/components/LlmSettingsPanel";
 import { SchedulerSettingsPanel } from "@/components/SchedulerSettingsPanel";
 import {
   addBlacklistRule,
   deleteBlacklistRule,
   distillPreferenceProfile,
   fetchBlacklist,
+  fetchLlmConfig,
   fetchNegativeSamples,
   fetchPreferences,
   fetchScheduler,
@@ -34,6 +36,7 @@ import {
 } from "@/lib/api";
 import type {
   BlacklistRule,
+  LlmConfigStatus,
   NegativeSample,
   PreferenceProfile,
   SchedulerStatus,
@@ -65,23 +68,28 @@ export default function SourcesAndCalibrationPage() {
   const [configDraftText, setConfigDraftText] = useState("");
   const [savingConfig, setSavingConfig] = useState(false);
   const [schedulerStatus, setSchedulerStatus] = useState<SchedulerStatus | null>(null);
+  const [llmConfig, setLlmConfig] = useState<LlmConfigStatus | null>(null);
 
   const loadAll = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const [srcRes, blRes, negRes, prefRes, schedRes] = await Promise.all([
+      const [srcRes, blRes, negRes, prefRes, schedRes, llmRes] = await Promise.all([
         fetchSources(),
         fetchBlacklist(false),
         fetchNegativeSamples(),
         fetchPreferences().catch(() => null),
         fetchScheduler().catch(() => null),
+        fetchLlmConfig().catch(() => null),
       ]);
       setSources(srcRes.items);
       setBlacklist(blRes.items);
       setNegSamples(negRes.items);
       if (schedRes) {
         setSchedulerStatus(schedRes);
+      }
+      if (llmRes) {
+        setLlmConfig(llmRes);
       }
       if (prefRes) {
         setPrefProfile(prefRes.profile);
@@ -265,6 +273,12 @@ export default function SourcesAndCalibrationPage() {
       <SchedulerSettingsPanel
         initialStatus={schedulerStatus}
         onSaved={(updated) => setSchedulerStatus(updated)}
+      />
+
+      {/* 0.5 AI Model & Proxy Switcher */}
+      <LlmSettingsPanel
+        initialConfig={llmConfig}
+        onSaved={(updated) => setLlmConfig(updated)}
       />
 
       {/* 1. Sources Health Matrix */}

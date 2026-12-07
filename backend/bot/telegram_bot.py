@@ -12,7 +12,7 @@ from typing import Any
 import httpx
 
 from agents.deep_dive import DeepDiveAgent
-from config.settings import Settings, get_settings
+from config.settings import Settings, apply_runtime_llm_settings, get_settings
 from db.repository import BaseRepository, create_repository
 from pipeline.notifier import (
     TELEGRAM_QUICK_REASON_MAP,
@@ -200,7 +200,10 @@ class TelegramFeedbackBot:
                     if self._deep_dive_runner is not None:
                         await self._deep_dive_runner(opp_id)
                     else:
-                        agent = DeepDiveAgent(self.settings, self.repository)
+                        runtime_settings = apply_runtime_llm_settings(
+                            self.settings.model_copy(), self.repository
+                        )
+                        agent = DeepDiveAgent(runtime_settings, self.repository)
                         await agent.run(opp_id, notify_telegram=True)
                 except Exception as exc:
                     logger.exception("Telegram 触发 Deep Dive 失败 (opp=%s): %s", opp_id, exc)

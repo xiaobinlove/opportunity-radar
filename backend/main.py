@@ -8,7 +8,13 @@ import sys
 from typing import Any
 
 from collectors import build_collector
-from config.settings import Settings, SourceConfig, get_settings, load_sources_config
+from config.settings import (
+    Settings,
+    SourceConfig,
+    apply_runtime_llm_settings,
+    get_settings,
+    load_sources_config,
+)
 from db.repository import BaseRepository, _parse_datetime, create_repository
 from pipeline.dedup import run_semantic_dedup
 from pipeline.llm_client import LLMClient
@@ -349,6 +355,7 @@ async def run_pipeline(args: argparse.Namespace) -> dict[str, Any]:
 
     sources_cfg = load_sources_config()
     repository = create_repository(settings, dry_run=args.dry_run)
+    apply_runtime_llm_settings(settings, repository)
     notifier = Notifier(settings)
 
     selected_names = {s.strip() for s in args.sources.split(",") if s.strip()} if args.sources else None

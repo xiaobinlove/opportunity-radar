@@ -31,6 +31,10 @@ _MODEL_PRICING_PER_M: tuple[tuple[str, tuple[float, float]], ...] = (
     ("gemini-2.5-pro", (1.25, 5.00)),
     ("gemini-1.5-pro", (1.25, 5.00)),
     ("gemini", (1.50, 7.50)),
+    ("gpt-6.2-terra", (2.50, 12.50)),
+    ("gpt-6.2-sol", (2.00, 10.00)),
+    ("gpt-6.2-astra", (1.20, 6.00)),
+    ("gpt-6", (2.00, 10.00)),
     ("gpt-4o-mini", (0.15, 0.60)),
     ("gpt-5-mini", (0.15, 0.60)),
 )
@@ -138,6 +142,9 @@ def _is_retryable_llm_error(exc: BaseException) -> bool:
         "INVALID_ARGUMENT",
         "Authentication Fails",
         "Insufficient Balance",
+        "model_not_found",
+        "is not supported",
+        "invalid_api_key",
     )
     return not any(marker in msg for marker in non_retryable_markers)
 
@@ -207,6 +214,9 @@ class LLMClient:
             base_url = normalize_openai_base_url(self.settings.openai_base_url)
             if base_url:
                 kwargs["base_url"] = base_url
+            extra_headers = self.settings.openai_extra_headers_dict
+            if extra_headers:
+                kwargs["default_headers"] = extra_headers
             self._openai_client = AsyncOpenAI(**kwargs)
         return self._openai_client
 
@@ -315,6 +325,16 @@ class LLMClient:
                 reasoning_effort=reasoning_effort,
                 is_deepseek=True,
             )
+        wire_api = (self.settings.openai_wire_api or "chat_completions").strip().lower()
+        if wire_api == "responses":
+            return await self._chat_json_openai_responses(
+                self._get_openai_client(),
+                model,
+                system_prompt,
+                user_prompt,
+                temperature,
+                reasoning_effort=reasoning_effort,
+            )
         return await self._chat_json_openai_client(
             self._get_openai_client(),
             model,
@@ -324,6 +344,85 @@ class LLMClient:
             reasoning_effort=reasoning_effort,
             is_deepseek=False,
         )
+
+    @staticmethod
+    def _extract_responses_text(resp: Any) -> str:
+        output_text = getattr(resp, "output_text", None)
+        if isinstance(output_text, str) and output_text.strip():
+            return output_text
+        parts: list[str] = []
+        for item in getattr(resp, "output", None) or []:
+            for block in getattr(item, "content", None) or []:
+                text_val = getattr(block, "text", None)
+                if isinstance(text_val, str) and text_val:
+                    parts.append(text_val)
+        return "\n".join(parts)
+
+    async def _chat_json_openai_responses(
+        self,
+        client: Any,
+        model: str,
+        system_prompt: str,
+        user_prompt: str,
+        temperature: float,
+        reasoning_effort: str | None = None,
+    ) -> dict[str, Any]:
+        effort = (reasoning_effort or "").strip().lower()
+        req_kwargs: dict[str, Any] = {
+            "model": model,
+            "instructions": system_prompt,
+            "input": user_prompt,
+            "store": False,
+        }
+        if effort in ("low", "medium", "high"):
+            req_kwargs["reasoning"] = {"effort": effort}
+        elif effort in ("max", "xhigh"):
+            req_kwargs["reasoning"] = {"effort": "high"}
+
+        try:
+            resp = await client.responses.create(**req_kwargs)
+        except Exception as exc:
+            err_lower = str(exc).lower()
+            status_code = getattr(exc, "status_code", None)
+            if (
+                status_code in (404, 405, 501)
+                and "model_not_found" not in err_lower
+                and "is not supported" not in err_lower
+            ):
+                logger.warning(
+                    "上游 OpenAI 接口暂不支持 /responses (%s)，自动降级为 /chat/completions。",
+                    exc,
+                )
+                return await self._chat_json_openai_client(
+                    client,
+                    model,
+                    system_prompt,
+                    user_prompt,
+                    temperature,
+                    reasoning_effort=reasoning_effort,
+                    is_deepseek=False,
+                )
+            if (
+                ("reasoning" in err_lower or "unsupported" in err_lower)
+                and "model_not_found" not in err_lower
+                and "reasoning" in req_kwargs
+            ):
+                logger.warning("模型 %s 不兼容 responses reasoning 参数，移除后重试。", model)
+                req_kwargs.pop("reasoning", None)
+                resp = await client.responses.create(**req_kwargs)
+            else:
+                raise
+
+        raw = self._extract_responses_text(resp)
+        usage = getattr(resp, "usage", None)
+        p_tok = int(getattr(usage, "input_tokens", 0) or 0) if usage else 0
+        c_tok = int(getattr(usage, "output_tokens", 0) or 0) if usage else 0
+        if p_tok == 0:
+            p_tok = max(1, (len(system_prompt) + len(user_prompt)) // 4)
+        if c_tok == 0:
+            c_tok = max(1, len(raw) // 4)
+        self._record_usage(model, p_tok, c_tok)
+        return extract_json_object(raw)
 
     async def _chat_json_gemini(
         self,

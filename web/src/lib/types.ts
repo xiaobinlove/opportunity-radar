@@ -141,6 +141,11 @@ export interface HealthResponse {
   status: string;
   repository_type: string;
   scheduler: SchedulerStatus;
+  llm?: {
+    provider: string;
+    triage_model: string;
+    scorer_model: string;
+  };
 }
 
 export interface SourceRunMetric {
@@ -323,4 +328,58 @@ export interface PublicDigestResponse {
   editions: PublicDigestEdition[];
   opportunities: PublicOpportunity[];
   total_opportunities: number;
+}
+
+export type LlmProviderType = "gemini" | "openai_compatible" | "deepseek" | "auto";
+export type ReasoningEffortType = "none" | "low" | "medium" | "high" | "max";
+export type OpenAiWireApiType = "responses" | "chat_completions";
+
+export interface LlmPreset {
+  id: string;
+  name: string;
+  description: string;
+  llm_provider: LlmProviderType;
+  llm_triage_model: string;
+  llm_scorer_model: string;
+  llm_triage_reasoning_effort: ReasoningEffortType;
+  llm_scorer_reasoning_effort: ReasoningEffortType;
+  openai_wire_api: OpenAiWireApiType;
+}
+
+export interface LlmConfigStatus {
+  llm_provider: LlmProviderType;
+  llm_triage_model: string;
+  llm_scorer_model: string;
+  llm_triage_reasoning_effort: ReasoningEffortType;
+  llm_scorer_reasoning_effort: ReasoningEffortType;
+  embedding_model: string;
+  openai_wire_api: OpenAiWireApiType;
+  openai_base_url: string;
+  providers: {
+    gemini: { configured: boolean; label: string };
+    openai_compatible: {
+      configured: boolean;
+      base_url: string;
+      wire_api: string;
+      label: string;
+    };
+    deepseek: { configured: boolean; base_url: string; label: string };
+  };
+  presets: LlmPreset[];
+}
+
+export interface LlmTestResult {
+  ok: boolean;
+  latency_ms: number;
+  provider: string;
+  model: string;
+  wire_api: string;
+  usage: {
+    calls: number;
+    prompt_tokens: number;
+    completion_tokens: number;
+    estimated_cost_usd: number;
+  };
+  note: string | null;
+  error: string | null;
 }
