@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 import logging
 from typing import Any, Literal
 
@@ -58,16 +59,37 @@ class TriagedSignal(BaseModel):
     triage: TriageResult
 
 
-def format_triage_preference_profile(profile: dict[str, Any] | None) -> str:
-    if not profile:
-        return ""
-    summary = str(profile.get("summary_md") or "").strip()
-    if not summary:
-        return ""
-    return (
-        "\n# 用户历史沉淀的个人选品偏好（请结合以上放行标准严格把关）\n"
-        f"{summary}\n"
-    )
+def format_triage_preference_profile(
+    profile: dict[str, Any] | None,
+    rescued_signals: list[dict[str, Any]] | None = None,
+) -> str:
+    sections: list[str] = []
+    if profile:
+        summary = str(profile.get("summary_md") or "").strip()
+        if summary:
+            sections.append(
+                "\n# 用户历史沉淀的个人选品偏好（请结合以上放行标准严格把关）\n"
+                f"{summary}\n"
+            )
+    if rescued_signals:
+        lines = [
+            "\n# 人工从误杀中捞回的正样本（以下被初筛误拒的信号用户认为有价值，遇到同类请予以放行）"
+        ]
+        for idx, item in enumerate(rescued_signals[:5], start=1):
+            title = str(item.get("title") or "").strip()[:100]
+            platform = str(item.get("source_platform") or "").strip()
+            note = str(item.get("rescue_note") or item.get("triage_core_evidence") or "").strip()
+            prev_reason = str(item.get("triage_reject_reason") or "").strip()
+            extra = []
+            if prev_reason:
+                extra.append(f"原拒因：{prev_reason}")
+            if note:
+                extra.append(f"人工说明：{note}")
+            lines.append(
+                f"{idx}. [{platform}] {title}" + (f"（{'；'.join(extra)}）" if extra else "")
+            )
+        sections.append("\n".join(lines) + "\n")
+    return "".join(sections)
 
 
 async def triage_single_signal(
@@ -101,6 +123,8 @@ async def run_triage(
     repository: BaseRepository,
     llm_client: LLMClient,
     settings: Settings,
+    *,
+    progress_callback: Callable[[int, int, int], None] | None = None,
 ) -> tuple[list[TriagedSignal], int, int]:
     """
     阶段 1：并发初筛去噪。
@@ -115,17 +139,59 @@ async def run_triage(
         pref_profile = repository.get_preference_profile("default")
     except Exception:
         pref_profile = None
-    pref_text = format_triage_preference_profile(pref_profile)
+    try:
+        rescued_samples = repository.list_rescued_signals(limit=5)
+    except Exception:
+        rescued_samples = []
+    pref_text = format_triage_preference_profile(
+        pref_profile, rescued_signals=rescued_samples
+    )
     if pref_text:
-        logger.info("阶段 1 初筛已注入个人选品偏好画像。")
+        logger.info("阶段 1 初筛已注入个人选品偏好与人工捞回正样本。")
     semaphore = asyncio.Semaphore(max(1, settings.triage_concurrency))
 
     passed_items: list[TriagedSignal] = []
     rejected_count = 0
     error_count = 0
+    done_count = 0
+    valid_signal_types = {"付费痛点", "竞品差评", "产品化案例", "开源生态红利"}
+
+    def _emit_progress() -> None:
+        if progress_callback:
+            try:
+                progress_callback(done_count, len(signals), len(passed_items))
+            except Exception:
+                pass
 
     async def _worker(sig: dict[str, Any]) -> None:
-        nonlocal rejected_count, error_count
+        nonlocal rejected_count, error_count, done_count
+        # 若该信号由人工明确「误杀捞回」，直接尊重人工判断放行至阶段 2
+        if sig.get("rescued_at"):
+            meta = sig.get("engagement_meta") if isinstance(sig.get("engagement_meta"), dict) else {}
+            prev_type = str(sig.get("triage_signal_type") or "")
+            eff_type = prev_type if prev_type in valid_signal_types else "付费痛点"
+            evidence = (
+                str(meta.get("rescue_note") or "").strip()
+                or str(sig.get("triage_core_evidence") or "").strip()
+                or str(sig.get("title") or "").strip()[:120]
+            )
+            passed_items.append(
+                TriagedSignal(
+                    raw_signal=sig,
+                    triage=TriageResult(
+                        **{
+                            "pass": True,
+                            "signal_type": eff_type,
+                            "reject_reason": None,
+                            "core_evidence": evidence,
+                        }
+                    ),
+                )
+            )
+            done_count += 1
+            _emit_progress()
+            return
+
         async with semaphore:
             try:
                 result = await triage_single_signal(
@@ -141,6 +207,9 @@ async def run_triage(
                 logger.exception("阶段 1 初筛异常 (signal_id=%s): %s", sig.get("id"), exc)
                 repository.mark_signal_error(sig["id"], f"triage_error: {exc}")
                 error_count += 1
+            finally:
+                done_count += 1
+                _emit_progress()
 
     await asyncio.gather(*(_worker(sig) for sig in signals))
     logger.info(

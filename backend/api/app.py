@@ -31,6 +31,7 @@ from api.schemas import (
     OpportunityPatchRequest,
     PreferenceProfileUpdateRequest,
     SchedulerConfigUpdateRequest,
+    SignalRescueRequest,
     SourceToggleRequest,
 )
 from config.settings import (
@@ -518,6 +519,51 @@ def create_app(
         return {
             "items": repo.list_pipeline_runs(limit=limit),
             "scheduler": scheduler.status(),
+        }
+
+    @application.get("/api/runs/{run_id}/signals", dependencies=[Depends(verify_api_token)])
+    def list_run_signals(
+        run_id: str,
+        status_filter: str | None = Query(default=None, alias="status"),
+        limit: int = Query(default=200, ge=1, le=500),
+        repo: BaseRepository = Depends(get_repository),
+    ) -> dict[str, Any]:
+        run_row = repo.get_pipeline_run(run_id)
+        if not run_row:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Pipeline run not found",
+            )
+        result = repo.list_run_signals(
+            run_id, status_filter=status_filter, limit=limit
+        )
+        return {
+            "run": run_row,
+            "items": result["items"],
+            "counts": result["counts"],
+            "fallback_by_time": result["fallback_by_time"],
+        }
+
+    @application.post(
+        "/api/signals/{signal_id}/rescue",
+        dependencies=[Depends(verify_api_token)],
+    )
+    def rescue_signal(
+        signal_id: str,
+        payload: SignalRescueRequest | None = None,
+        repo: BaseRepository = Depends(get_repository),
+    ) -> dict[str, Any]:
+        updated = repo.rescue_raw_signal(
+            signal_id, note=(payload.note if payload else None)
+        )
+        if not updated:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Signal not found",
+            )
+        return {
+            "signal": updated,
+            "message": "已从淘汰列表捞回并重置为待评估，同时纳入初筛正样本学习",
         }
 
     @application.post(

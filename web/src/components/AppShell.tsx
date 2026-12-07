@@ -14,7 +14,7 @@ import {
   Radar,
   SlidersHorizontal,
 } from "lucide-react";
-import { fetchHealth } from "@/lib/api";
+import { fetchHealth, fetchScheduler } from "@/lib/api";
 import { formatCronHuman } from "@/lib/cron";
 import type { HealthResponse, LlmConfigStatus, SchedulerStatus } from "@/lib/types";
 
@@ -118,6 +118,21 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       window.removeEventListener("radar:llm-updated", onLlmUpdated);
     };
   }, [isPublicShowcase]);
+
+  useEffect(() => {
+    if (isPublicShowcase || !health?.scheduler?.is_running) return;
+    const timer = setInterval(() => {
+      fetchScheduler()
+        .then((sched) => {
+          setHealth((prev) => (prev ? { ...prev, scheduler: sched } : prev));
+          window.dispatchEvent(
+            new CustomEvent("radar:scheduler-updated", { detail: sched })
+          );
+        })
+        .catch(() => {});
+    }, 4000);
+    return () => clearInterval(timer);
+  }, [isPublicShowcase, health?.scheduler?.is_running]);
 
   const handleLogout = async () => {
     try {

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import inspect
 import logging
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
@@ -65,6 +66,9 @@ class RadarScheduler:
         self._last_trigger_at: str | None = None
         self._last_finished_at: str | None = None
         self._last_error: str | None = None
+        self._progress: dict[str, Any] | None = None
+        self._last_run_id: str | None = None
+        self._last_run_summary: dict[str, Any] | None = None
         self._last_weekly_digest_at: str | None = None
         self._last_weekly_digest_error: str | None = None
         self._active_task: asyncio.Task[Any] | None = None
@@ -198,18 +202,81 @@ class RadarScheduler:
             self._last_weekly_digest_error = str(exc)
             logger.exception("每周周报定时生成异常: %s", exc)
 
+    def _runner_accepts_progress(self) -> bool:
+        try:
+            sig = inspect.signature(self.pipeline_runner)
+            if "progress_callback" in sig.parameters:
+                return True
+            return any(
+                p.kind == inspect.Parameter.VAR_KEYWORD
+                for p in sig.parameters.values()
+            )
+        except Exception:
+            return False
+
+    def _on_pipeline_progress(self, payload: dict[str, Any]) -> None:
+        current = dict(self._progress or {})
+        current.update(payload)
+        current["updated_at"] = datetime.now(timezone.utc).isoformat()
+        self._progress = current
+
     async def _execute_pipeline(self, ns: argparse.Namespace) -> None:
         async with self._lock:
             self._is_running = True
-            self._last_trigger_at = self._last_trigger_at or datetime.now(timezone.utc).isoformat()
+            now_iso = datetime.now(timezone.utc).isoformat()
+            self._last_trigger_at = self._last_trigger_at or now_iso
             self._last_error = None
+            self._progress = {
+                "stage": "starting",
+                "stage_label": "正在准备数据源与 AI 模型...",
+                "started_at": now_iso,
+                "updated_at": now_iso,
+                "collected": 0,
+                "inserted": 0,
+            }
             try:
-                await self.pipeline_runner(ns)
+                if self._runner_accepts_progress():
+                    result = await self.pipeline_runner(
+                        ns, progress_callback=self._on_pipeline_progress
+                    )
+                else:
+                    result = await self.pipeline_runner(ns)
+                finished_iso = datetime.now(timezone.utc).isoformat()
+                if isinstance(result, dict):
+                    run_id = result.get("run_id")
+                    if run_id:
+                        self._last_run_id = str(run_id)
+                    self._last_run_summary = {
+                        "run_id": run_id,
+                        "status": "completed",
+                        "outcome": result.get("outcome"),
+                        "outcome_label": result.get("outcome_label"),
+                        "outcome_detail": result.get("outcome_detail"),
+                        "top_reject_reasons": result.get("top_reject_reasons") or [],
+                        "error_sources": result.get("error_sources") or [],
+                        "duration_seconds": result.get("duration_seconds"),
+                        "funnel_stats": result,
+                        "finished_at": finished_iso,
+                    }
             except Exception as exc:
                 self._last_error = str(exc)
+                finished_iso = datetime.now(timezone.utc).isoformat()
+                self._last_run_summary = {
+                    "run_id": None,
+                    "status": "failed",
+                    "outcome": "failed",
+                    "outcome_label": "运行失败",
+                    "outcome_detail": f"流程异常：{str(exc)[:180]}",
+                    "top_reject_reasons": [],
+                    "error_sources": [],
+                    "duration_seconds": None,
+                    "funnel_stats": None,
+                    "finished_at": finished_iso,
+                }
                 logger.exception("后台管道任务运行异常: %s", exc)
             finally:
                 self._is_running = False
+                self._progress = None
                 self._last_finished_at = datetime.now(timezone.utc).isoformat()
 
     def trigger_run(
@@ -225,8 +292,17 @@ class RadarScheduler:
             return False
 
         self._is_running = True
-        self._last_trigger_at = datetime.now(timezone.utc).isoformat()
+        now_iso = datetime.now(timezone.utc).isoformat()
+        self._last_trigger_at = now_iso
         self._last_error = None
+        self._progress = {
+            "stage": "starting",
+            "stage_label": "已加入执行队列，正在启动...",
+            "started_at": now_iso,
+            "updated_at": now_iso,
+            "collected": 0,
+            "inserted": 0,
+        }
         ns = argparse.Namespace(
             dry_run=dry_run,
             only_collect=False,
@@ -259,6 +335,9 @@ class RadarScheduler:
             "last_trigger_at": self._last_trigger_at,
             "last_finished_at": self._last_finished_at,
             "last_error": self._last_error,
+            "progress": self._progress,
+            "last_run_id": self._last_run_id,
+            "last_run_summary": self._last_run_summary,
             "weekly_digest_enabled": self.weekly_digest_enabled,
             "weekly_digest_cron": self.weekly_digest_cron,
             "next_weekly_digest_time": next_weekly_digest_time,

@@ -82,3 +82,7 @@ class LlmTestRequest(BaseModel):
     model: str | None = Field(default=None, min_length=1, max_length=120)
     reasoning_effort: Literal["none", "low", "medium", "high", "max"] | None = None
     openai_wire_api: Literal["responses", "chat_completions"] | None = None
+
+
+class SignalRescueRequest(BaseModel):
+    note: str | None = Field(default=None, max_length=240)

@@ -2,9 +2,12 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+from collections import Counter
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 import logging
 import sys
+import time
 from typing import Any
 
 from collectors import build_collector
@@ -218,13 +221,35 @@ async def run_collectors(
     *,
     db_sources_map: dict[str, dict[str, Any]] | None = None,
     respect_cooldown: bool = True,
+    run_id: str | None = None,
+    progress_callback: Callable[[dict[str, Any]], None] | None = None,
 ) -> tuple[int, int, dict[str, dict[str, Any]]]:
     """单源隔离执行采集器并写入 raw_signals（URL 硬去重），返回分源统计。"""
     total_collected = 0
     total_inserted = 0
     source_stats: dict[str, dict[str, Any]] = {}
+    total_sources = len(enabled_sources)
 
-    for src in enabled_sources:
+    def _emit(idx: int, src_name: str, state: str = "running") -> None:
+        if progress_callback:
+            try:
+                progress_callback(
+                    {
+                        "stage": "collecting",
+                        "stage_label": f"正在采集数据源 ({idx}/{total_sources})",
+                        "current_source": src_name,
+                        "source_index": idx,
+                        "source_total": total_sources,
+                        "source_state": state,
+                        "collected": total_collected,
+                        "inserted": total_inserted,
+                    }
+                )
+            except Exception:
+                pass
+
+    for idx, src in enumerate(enabled_sources, start=1):
+        _emit(idx, src.name, "running")
         if respect_cooldown and db_sources_map is not None:
             in_cd, remain_h = _is_source_in_cooldown(src, db_sources_map.get(src.name))
             if in_cd:
@@ -234,8 +259,10 @@ async def run_collectors(
                     "collected": 0,
                     "inserted": 0,
                     "skipped_reason": "cooldown",
+                    "cooldown_remaining_hours": remain_h,
                     "error": None,
                 }
+                _emit(idx, src.name, "cooldown")
                 continue
         try:
             collector = build_collector(
@@ -247,7 +274,7 @@ async def run_collectors(
             logger.info("开始采集数据源: %s (%s / %s)", src.name, src.platform, src.collector)
             raw_signals = await collector.collect()
             db_rows = [sig.to_db_dict(global_config.max_content_chars) for sig in raw_signals]
-            inserted = repository.insert_raw_signals(db_rows)
+            inserted = repository.insert_raw_signals(db_rows, run_id=run_id)
             repository.update_source_run_status(src.name, error=None)
 
             collected_cnt = len(raw_signals)
@@ -275,6 +302,7 @@ async def run_collectors(
                     logger.warning("持久化数据源 %s 自适应状态失败: %s", src.name, exc)
 
             source_stats[src.name] = stat_entry
+            _emit(idx, src.name, "done")
             logger.info(
                 "数据源 %s 完成：抓到 %d 条，URL 硬去重后新增 %d 条",
                 src.name,
@@ -289,6 +317,7 @@ async def run_collectors(
                 "inserted": 0,
                 "error": str(exc)[:300],
             }
+            _emit(idx, src.name, "error")
             try:
                 repository.update_source_run_status(src.name, error=str(exc))
             except Exception:
@@ -349,9 +378,119 @@ def compute_source_triage_stats(
     return merged_stats
 
 
-async def run_pipeline(args: argparse.Namespace) -> dict[str, Any]:
+def _collect_top_reject_reasons(
+    repository: BaseRepository,
+    run_id: str | None,
+    limit: int = 3,
+) -> list[dict[str, Any]]:
+    if not run_id:
+        return []
+    try:
+        res = repository.list_run_signals(run_id, status_filter="rejected", limit=200)
+        counter: Counter[str] = Counter()
+        for item in res.get("items") or []:
+            reason = str(item.get("triage_reject_reason") or "").strip()
+            if reason:
+                counter[reason] += 1
+        return [
+            {"reason": reason, "count": count}
+            for reason, count in counter.most_common(limit)
+        ]
+    except Exception:
+        return []
+
+
+def _build_outcome_diagnosis(
+    stats: dict[str, Any],
+    source_stats: dict[str, dict[str, Any]],
+    *,
+    duration_seconds: int,
+    top_reject_reasons: list[dict[str, Any]],
+    only_collect: bool = False,
+    error_summary: str | None = None,
+) -> dict[str, Any]:
+    collected = int(stats.get("collected") or 0)
+    inserted = int(stats.get("inserted") or 0)
+    pending = int(stats.get("pending_processed") or 0)
+    triage_passed = int(stats.get("triage_passed") or 0)
+    triage_rejected = int(stats.get("triage_rejected") or 0)
+    merged_total = int(stats.get("merged") or 0) + int(stats.get("batch_merged") or 0)
+    scored = int(stats.get("scored") or 0)
+    pushed = int(stats.get("pushed") or 0)
+    error_sources = [
+        {"source": name, "error": str(info.get("error"))}
+        for name, info in source_stats.items()
+        if info.get("error")
+    ]
+    cooldown_sources = [
+        name
+        for name, info in source_stats.items()
+        if info.get("skipped_reason") == "cooldown"
+    ]
+
+    if error_summary:
+        outcome = "failed"
+        label = "运行失败"
+        detail = f"用时 {duration_seconds}s · 流程异常中断：{error_summary[:140]}"
+    elif stats.get("budget_guard_triggered"):
+        outcome = "budget_guard"
+        label = "触发预算熔断"
+        detail = "今日累计 AI/采集花费已达到每日预算上限，已自动跳过执行。"
+    elif only_collect:
+        outcome = "collected_only"
+        label = f"采集完成（新增 {inserted} 条）"
+        detail = f"用时 {duration_seconds}s · 共抓到 {collected} 条，去重后新增 {inserted} 条待处理信号。"
+    elif scored > 0:
+        outcome = "new_opportunities"
+        label = f"发现 {scored} 个新机会"
+        extra_merge = f"，另归并 {merged_total} 条至已有机会" if merged_total > 0 else ""
+        extra_push = f"，已推送 {pushed} 条" if pushed > 0 else ""
+        detail = f"用时 {duration_seconds}s · 抓到 {collected} 条，新增 {inserted} 条，初筛通过 {triage_passed} 条，成功生成 {scored} 个新机会{extra_merge}{extra_push}。"
+    elif merged_total > 0:
+        outcome = "merged_only"
+        label = f"归并 {merged_total} 条热度"
+        detail = f"用时 {duration_seconds}s · 新增 {inserted} 条，{triage_passed} 条通过初筛并全部合并进已有相似机会（热度 +1）。"
+    elif pending > 0 and triage_passed == 0:
+        outcome = "all_rejected"
+        label = "全部初筛淘汰"
+        dup_cnt = max(0, collected - inserted)
+        prefix = f"抓到 {collected} 条（其中 {dup_cnt} 条已见过），" if collected > 0 else ""
+        detail = f"用时 {duration_seconds}s · {prefix}本轮处理 {pending} 条信号，全部 {triage_rejected} 条未通过初筛。"
+    else:
+        outcome = "no_new_signals"
+        label = "无新增信号"
+        if collected > 0:
+            detail = f"用时 {duration_seconds}s · 抓到 {collected} 条但全部在历史运行中见过，去重后新增 0 条。"
+        elif cooldown_sources:
+            detail = f"用时 {duration_seconds}s · 本轮未抓到新内容（{len(cooldown_sources)} 个数据源处于冷却期）。"
+        else:
+            detail = f"用时 {duration_seconds}s · 各数据源暂未返回新内容。"
+
+    return {
+        "duration_seconds": duration_seconds,
+        "outcome": outcome,
+        "outcome_label": label,
+        "outcome_detail": detail,
+        "top_reject_reasons": top_reject_reasons,
+        "error_sources": error_sources,
+    }
+
+
+async def run_pipeline(
+    args: argparse.Namespace,
+    *,
+    progress_callback: Callable[[dict[str, Any]], None] | None = None,
+) -> dict[str, Any]:
+    started_mono = time.monotonic()
     settings = get_settings()
     configure_logging(settings.log_level)
+
+    def _emit_progress(payload: dict[str, Any]) -> None:
+        if progress_callback:
+            try:
+                progress_callback(payload)
+            except Exception:
+                pass
 
     sources_cfg = load_sources_config()
     repository = create_repository(settings, dry_run=args.dry_run)
@@ -398,6 +537,9 @@ async def run_pipeline(args: argparse.Namespace) -> dict[str, Any]:
     collect_cost_usd = 0.0
     llm_cost_usd = 0.0
 
+    def _elapsed_sec() -> int:
+        return max(0, int(round(time.monotonic() - started_mono)))
+
     try:
         # 0. 每日预算熔断校验
         if not args.dry_run and settings.daily_budget_usd > 0:
@@ -410,7 +552,16 @@ async def run_pipeline(args: argparse.Namespace) -> dict[str, Any]:
                 )
                 logger.warning(msg)
                 await notifier.send_alert("触发每日预算熔断保护", msg)
+                stats.update(
+                    _build_outcome_diagnosis(
+                        stats,
+                        source_stats,
+                        duration_seconds=_elapsed_sec(),
+                        top_reject_reasons=[],
+                    )
+                )
                 if run_id:
+                    stats["run_id"] = run_id
                     try:
                         repository.finish_pipeline_run(
                             run_id=run_id,
@@ -432,6 +583,8 @@ async def run_pipeline(args: argparse.Namespace) -> dict[str, Any]:
                 repository,
                 db_sources_map=db_sources_map,
                 respect_cooldown=(selected_names is None),
+                run_id=run_id,
+                progress_callback=_emit_progress,
             )
             stats["collected"] = collected
             stats["inserted"] = inserted
@@ -444,6 +597,17 @@ async def run_pipeline(args: argparse.Namespace) -> dict[str, Any]:
 
         if args.only_collect:
             stats["estimated_cost_usd"] = round(collect_cost_usd, 4)
+            stats.update(
+                _build_outcome_diagnosis(
+                    stats,
+                    source_stats,
+                    duration_seconds=_elapsed_sec(),
+                    top_reject_reasons=[],
+                    only_collect=True,
+                )
+            )
+            if run_id:
+                stats["run_id"] = run_id
             logger.info("已指定 --only-collect，采集阶段结束。统计: %s", stats)
             if run_id:
                 try:
@@ -461,13 +625,49 @@ async def run_pipeline(args: argparse.Namespace) -> dict[str, Any]:
         # 2. 读取待处理信号并运行两段式 AI 漏斗
         pending_signals = repository.get_pending_raw_signals(limit=args.max_pending)
         stats["pending_processed"] = len(pending_signals)
+        if run_id and pending_signals:
+            try:
+                repository.attach_signals_to_run(
+                    [str(s.get("id")) for s in pending_signals if s.get("id")],
+                    run_id,
+                )
+            except Exception as exc:
+                logger.warning("关联 pending 信号到 run_id=%s 失败: %s", run_id, exc)
 
         if pending_signals:
             llm_client = LLMClient(settings)
+            _emit_progress(
+                {
+                    "stage": "triage",
+                    "stage_label": f"阶段 1 AI 初筛中 (0/{len(pending_signals)})",
+                    "collected": stats["collected"],
+                    "inserted": stats["inserted"],
+                    "pending_total": len(pending_signals),
+                    "triage_done": 0,
+                    "triage_passed": 0,
+                }
+            )
 
             # 阶段 1：轻量模型初筛
+            def _on_triage_progress(done: int, total: int, passed: int) -> None:
+                _emit_progress(
+                    {
+                        "stage": "triage",
+                        "stage_label": f"阶段 1 AI 初筛中 ({done}/{total})",
+                        "collected": stats["collected"],
+                        "inserted": stats["inserted"],
+                        "pending_total": total,
+                        "triage_done": done,
+                        "triage_passed": passed,
+                    }
+                )
+
             triaged_list, rejected_count, _ = await run_triage(
-                pending_signals, repository, llm_client, settings
+                pending_signals,
+                repository,
+                llm_client,
+                settings,
+                progress_callback=_on_triage_progress,
             )
             stats["triage_passed"] = len(triaged_list)
             stats["triage_rejected"] = rejected_count
@@ -476,6 +676,18 @@ async def run_pipeline(args: argparse.Namespace) -> dict[str, Any]:
             )
 
             # 阶段 2 前置：跨日 + 同批次向量语义去重与共振归并
+            if triaged_list:
+                _emit_progress(
+                    {
+                        "stage": "dedup",
+                        "stage_label": f"向量语义去重中 ({len(triaged_list)} 条)",
+                        "collected": stats["collected"],
+                        "inserted": stats["inserted"],
+                        "pending_total": len(pending_signals),
+                        "triage_done": len(pending_signals),
+                        "triage_passed": len(triaged_list),
+                    }
+                )
             novel_candidates, db_merged_count, batch_merged_count, _ = await run_semantic_dedup(
                 triaged_list, repository, llm_client, settings
             )
@@ -483,6 +695,18 @@ async def run_pipeline(args: argparse.Namespace) -> dict[str, Any]:
             stats["batch_merged"] = batch_merged_count
 
             # 阶段 2：强模型 5 维深度评分（含负样本反例注入）
+            if novel_candidates:
+                _emit_progress(
+                    {
+                        "stage": "scoring",
+                        "stage_label": f"阶段 2 深度评分与建卡中 ({len(novel_candidates)} 个候选)",
+                        "collected": stats["collected"],
+                        "inserted": stats["inserted"],
+                        "pending_total": len(pending_signals),
+                        "triage_done": len(pending_signals),
+                        "triage_passed": len(triaged_list),
+                    }
+                )
             created_opps, _ = await run_deep_scoring(
                 novel_candidates, repository, llm_client, settings
             )
@@ -493,6 +717,16 @@ async def run_pipeline(args: argparse.Namespace) -> dict[str, Any]:
 
         # 3. 筛选每日 Top N 并推送
         if not args.no_push:
+            _emit_progress(
+                {
+                    "stage": "notifying",
+                    "stage_label": "检查推送与写入运行台账",
+                    "collected": stats["collected"],
+                    "inserted": stats["inserted"],
+                    "triage_passed": stats["triage_passed"],
+                    "scored": stats["scored"],
+                }
+            )
             opps_to_push = repository.get_opportunities_to_push(
                 min_score=settings.min_push_score,
                 limit=settings.max_push_items,
@@ -514,7 +748,21 @@ async def run_pipeline(args: argparse.Namespace) -> dict[str, Any]:
         total_cost_usd = round(collect_cost_usd + llm_cost_usd, 4)
         stats["estimated_cost_usd"] = total_cost_usd
 
+        top_reject_reasons = (
+            _collect_top_reject_reasons(repository, run_id, limit=3)
+            if stats["triage_rejected"] > 0
+            else []
+        )
+        stats.update(
+            _build_outcome_diagnosis(
+                stats,
+                source_stats,
+                duration_seconds=_elapsed_sec(),
+                top_reject_reasons=top_reject_reasons,
+            )
+        )
         if run_id:
+            stats["run_id"] = run_id
             try:
                 repository.finish_pipeline_run(
                     run_id=run_id,
@@ -529,7 +777,17 @@ async def run_pipeline(args: argparse.Namespace) -> dict[str, Any]:
         logger.info("Opportunity Radar 本次运行完成。统计: %s", stats)
         return stats
     except Exception as exc:
+        stats.update(
+            _build_outcome_diagnosis(
+                stats,
+                source_stats,
+                duration_seconds=_elapsed_sec(),
+                top_reject_reasons=[],
+                error_summary=str(exc),
+            )
+        )
         if run_id:
+            stats["run_id"] = run_id
             try:
                 repository.finish_pipeline_run(
                     run_id=run_id,

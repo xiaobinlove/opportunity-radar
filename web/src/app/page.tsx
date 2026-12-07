@@ -1,9 +1,12 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {
+  AlertTriangle,
   ArrowRight,
+  ChevronDown,
+  ChevronRight,
   Clock,
   DollarSign,
   Flame,
@@ -17,6 +20,13 @@ import {
   X,
 } from "lucide-react";
 import { useToast } from "@/components/AppShell";
+import {
+  getOutcomeBadgeStyle,
+  inferRunDiagnosis,
+  RunDetailDrawer,
+  RunProgressPanel,
+  RunResultCard,
+} from "@/components/RunDiagnostics";
 import { SchedulerSettingsPanel } from "@/components/SchedulerSettingsPanel";
 import {
   FeedbackBadge,
@@ -29,12 +39,20 @@ import {
   ApiError,
   fetchDashboard,
   fetchOpportunities,
+  fetchScheduler,
   formatRelativeTime,
   patchOpportunity,
   triggerManualRun,
 } from "@/lib/api";
 import { formatCronHuman } from "@/lib/cron";
-import type { DashboardSummary, Opportunity, UserFeedback } from "@/lib/types";
+import type {
+  DashboardSummary,
+  Opportunity,
+  RunOutcomeSummary,
+  UserFeedback,
+} from "@/lib/types";
+
+const SKIP_RECENT_RUN_WARN_KEY = "radar_skip_recent_run_warning";
 
 export default function DashboardPage() {
   const { pushToast } = useToast();
@@ -45,6 +63,14 @@ export default function DashboardPage() {
   const [dryRunTrigger, setDryRunTrigger] = useState(false);
   const [triggering, setTriggering] = useState(false);
   const [scheduleModalOpen, setScheduleModalOpen] = useState(false);
+  const [latestResultCard, setLatestResultCard] =
+    useState<RunOutcomeSummary | null>(null);
+  const [expandedRunId, setExpandedRunId] = useState<string | null>(null);
+  const [confirmRecentRunModalOpen, setConfirmRecentRunModalOpen] =
+    useState(false);
+  const [dontWarnRecentRun, setDontWarnRecentRun] = useState(false);
+  const wasRunningRef = useRef(false);
+  const runsTableRef = useRef<HTMLDivElement | null>(null);
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -67,26 +93,109 @@ export default function DashboardPage() {
     loadData();
   }, [loadData]);
 
-  const handleTrigger = async () => {
+  // 追踪运行态：在 is_running 时每 2.5s 轮询进度，结束时自动刷新页面并弹出结果诊断卡
+  useEffect(() => {
+    const isRunning = Boolean(summary?.scheduler?.is_running);
+    if (isRunning) {
+      wasRunningRef.current = true;
+      const timer = setInterval(async () => {
+        try {
+          const sched = await fetchScheduler();
+          setSummary((prev) => (prev ? { ...prev, scheduler: sched } : prev));
+          window.dispatchEvent(
+            new CustomEvent("radar:scheduler-updated", { detail: sched })
+          );
+          if (!sched.is_running && wasRunningRef.current) {
+            wasRunningRef.current = false;
+            if (sched.last_run_summary) {
+              setLatestResultCard(sched.last_run_summary);
+            }
+            await loadData();
+          }
+        } catch {
+          // 忽略单次轮询波动
+        }
+      }, 2500);
+      return () => clearInterval(timer);
+    }
+    return undefined;
+  }, [summary?.scheduler?.is_running, loadData]);
+
+  const executeRunNow = async (opts: { skip_collect?: boolean } = {}) => {
     setTriggering(true);
     try {
-      await triggerManualRun({ dry_run: dryRunTrigger });
+      const res = await triggerManualRun({
+        dry_run: dryRunTrigger,
+        skip_collect: Boolean(opts.skip_collect),
+      });
+      wasRunningRef.current = true;
+      setLatestResultCard(null);
+      setSummary((prev) =>
+        prev ? { ...prev, scheduler: res.scheduler } : prev
+      );
+      window.dispatchEvent(
+        new CustomEvent("radar:scheduler-updated", { detail: res.scheduler })
+      );
       pushToast(
-        dryRunTrigger
+        opts.skip_collect
+          ? "已触发待处理信号重评（跳过采集）"
+          : dryRunTrigger
           ? "已启动 Dry-run 试运行采集任务（不写库）"
-          : "已触发后台雷达采集与评分任务",
+          : "已触发后台雷达采集与评分任务，正在实时追踪进度...",
         "success"
       );
-      await loadData();
     } catch (err) {
       if (err instanceof ApiError && err.status === 409) {
-        pushToast("已有采集任务正在后台运行中，请稍候", "info");
+        pushToast("已有采集任务正在后台运行中，正在同步进度", "info");
+        loadData();
       } else {
         pushToast(err instanceof Error ? err.message : "触发任务失败", "error");
       }
     } finally {
       setTriggering(false);
     }
+  };
+
+  const recentRunMinutesAgo = (() => {
+    const latestRun = summary?.recent_runs?.[0];
+    const refTime = latestRun?.finished_at || latestRun?.started_at;
+    if (!refTime) return null;
+    const diffMin = Math.floor(
+      (Date.now() - new Date(refTime).getTime()) / 60000
+    );
+    return Number.isNaN(diffMin) || diffMin < 0 ? null : diffMin;
+  })();
+
+  const handleTrigger = async () => {
+    if (
+      !dryRunTrigger &&
+      recentRunMinutesAgo !== null &&
+      recentRunMinutesAgo < 120
+    ) {
+      try {
+        const skipWarn =
+          typeof window !== "undefined" &&
+          window.localStorage.getItem(SKIP_RECENT_RUN_WARN_KEY) === "1";
+        if (!skipWarn) {
+          setDontWarnRecentRun(false);
+          setConfirmRecentRunModalOpen(true);
+          return;
+        }
+      } catch {
+        // 忽略 localStorage 读取异常
+      }
+    }
+    await executeRunNow();
+  };
+
+  const handleInspectRun = (runId: string) => {
+    setExpandedRunId(runId);
+    setTimeout(() => {
+      runsTableRef.current?.scrollIntoView({
+        behavior: "smooth",
+        block: "start",
+      });
+    }, 60);
   };
 
   const handleQuickFeedback = async (oppId: string, feedback: UserFeedback) => {
@@ -184,6 +293,20 @@ export default function DashboardPage() {
         </div>
       )}
 
+      {/* P1: 运行实时进度条 */}
+      {summary?.scheduler?.is_running && (
+        <RunProgressPanel progress={summary.scheduler.progress} />
+      )}
+
+      {/* P2: 运行结束后的结果诊断卡 */}
+      {!summary?.scheduler?.is_running && latestResultCard && (
+        <RunResultCard
+          summary={latestResultCard}
+          onDismiss={() => setLatestResultCard(null)}
+          onInspectRun={handleInspectRun}
+        />
+      )}
+
       {/* KPI Cards */}
       <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-4">
         <KpiCard
@@ -257,9 +380,17 @@ export default function DashboardPage() {
           )}
         </div>
 
-        <div className="lg:col-span-7 rounded-2xl bg-[#0F1623] border border-slate-800/80 p-5">
+        <div
+          ref={runsTableRef}
+          className="lg:col-span-7 rounded-2xl bg-[#0F1623] border border-slate-800/80 p-5"
+        >
           <div className="flex items-center justify-between mb-4">
-            <h2 className="text-sm font-semibold text-white">近期管道运行台账</h2>
+            <div className="flex items-center gap-2">
+              <h2 className="text-sm font-semibold text-white">近期管道运行台账</h2>
+              <span className="text-[11px] text-slate-500">
+                点击任意行展开分源统计与淘汰明细
+              </span>
+            </div>
             <Link
               href="/sources"
               className="text-xs text-cyan-400 hover:text-cyan-300 inline-flex items-center gap-1"
@@ -277,40 +408,96 @@ export default function DashboardPage() {
                 <thead>
                   <tr className="border-b border-slate-800 text-slate-400">
                     <th className="pb-2.5 font-medium">时间</th>
-                    <th className="pb-2.5 font-medium">状态</th>
-                    <th className="pb-2.5 font-medium">漏斗转化（采集 → 初筛 → 入库）</th>
-                    <th className="pb-2.5 font-medium text-right">估算费用</th>
+                    <th className="pb-2.5 font-medium">运行结论</th>
+                    <th className="pb-2.5 font-medium">
+                      漏斗（采集 → 新增 → 通过 → 入库）
+                    </th>
+                    <th className="pb-2.5 font-medium text-right">耗时 / 费用</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800/60">
                   {summary.recent_runs.slice(0, 6).map((run) => {
                     const f = run.funnel_stats_json || {};
+                    const diag = inferRunDiagnosis(run);
+                    const isExpanded = expandedRunId === run.id;
                     return (
-                      <tr key={run.id} className="hover:bg-slate-800/25">
-                        <td className="py-2.5 text-slate-300 whitespace-nowrap">
-                          {formatRelativeTime(run.started_at)}
-                        </td>
-                        <td className="py-2.5">
-                          <span
-                            className={`inline-flex px-2 py-0.5 rounded text-[11px] font-medium border ${
-                              run.status === "completed"
-                                ? "bg-emerald-500/10 text-emerald-300 border-emerald-500/30"
-                                : run.status === "failed"
-                                ? "bg-rose-500/10 text-rose-300 border-rose-500/30"
-                                : "bg-amber-500/10 text-amber-300 border-amber-500/30"
-                            }`}
-                          >
-                            {run.status}
-                          </span>
-                        </td>
-                        <td className="py-2.5 font-mono tabular-nums text-slate-300">
-                          {f.collected ?? 0} → {f.triage_passed ?? 0} →{" "}
-                          <span className="text-emerald-300 font-semibold">{f.scored ?? 0}</span>
-                        </td>
-                        <td className="py-2.5 text-right font-mono tabular-nums text-slate-400">
-                          ${Number(run.estimated_cost_usd || 0).toFixed(3)}
-                        </td>
-                      </tr>
+                      <Fragment key={run.id}>
+                        <tr
+                          onClick={() =>
+                            setExpandedRunId(isExpanded ? null : run.id)
+                          }
+                          className={`cursor-pointer transition-colors ${
+                            isExpanded
+                              ? "bg-slate-800/45"
+                              : "hover:bg-slate-800/25"
+                          }`}
+                        >
+                          <td className="py-2.5 text-slate-300 whitespace-nowrap">
+                            <div className="inline-flex items-center gap-1.5">
+                              {isExpanded ? (
+                                <ChevronDown className="w-3.5 h-3.5 text-cyan-400" />
+                              ) : (
+                                <ChevronRight className="w-3.5 h-3.5 text-slate-500" />
+                              )}
+                              <span>{formatRelativeTime(run.started_at)}</span>
+                            </div>
+                          </td>
+                          <td className="py-2.5 whitespace-nowrap">
+                            <span
+                              className={`inline-flex px-2 py-0.5 rounded text-[11px] font-medium border ${getOutcomeBadgeStyle(
+                                diag.outcome
+                              )}`}
+                              title={diag.detail}
+                            >
+                              {diag.label}
+                            </span>
+                          </td>
+                          <td className="py-2.5 font-mono tabular-nums text-slate-300 whitespace-nowrap">
+                            <span>{f.collected ?? 0}</span>
+                            <span className="text-slate-500"> → </span>
+                            <span className="text-cyan-300">{f.inserted ?? 0}</span>
+                            <span className="text-slate-500"> → </span>
+                            <span>{f.triage_passed ?? 0}</span>
+                            <span className="text-slate-500"> → </span>
+                            <span className="text-emerald-300 font-semibold">
+                              {f.scored ?? 0}
+                            </span>
+                            {((f.merged ?? 0) + (f.batch_merged ?? 0)) > 0 && (
+                              <span className="text-cyan-400/90 text-[11px] ml-1">
+                                (+{(f.merged ?? 0) + (f.batch_merged ?? 0)}合并)
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-2.5 text-right font-mono tabular-nums text-slate-400 whitespace-nowrap">
+                            {diag.durationSeconds !== null
+                              ? `${diag.durationSeconds}s · `
+                              : ""}
+                            ${Number(run.estimated_cost_usd || 0).toFixed(3)}
+                          </td>
+                        </tr>
+                        {isExpanded && (
+                          <tr>
+                            <td colSpan={4} className="p-0">
+                              <RunDetailDrawer
+                                run={run}
+                                onRescueSuccess={() => {
+                                  pushToast(
+                                    "已将该信号捞回为待评估，并写入初筛正样本学习",
+                                    "success"
+                                  );
+                                }}
+                                onTriggerPendingOnly={() =>
+                                  executeRunNow({ skip_collect: true })
+                                }
+                                triggeringPending={
+                                  triggering ||
+                                  Boolean(summary?.scheduler?.is_running)
+                                }
+                              />
+                            </td>
+                          </tr>
+                        )}
+                      </Fragment>
                     );
                   })}
                 </tbody>
@@ -416,6 +603,69 @@ export default function DashboardPage() {
           </div>
         )}
       </div>
+
+      {confirmRecentRunModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 backdrop-blur-sm p-4"
+          onClick={() => setConfirmRecentRunModalOpen(false)}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl bg-[#0F1623] border border-amber-500/40 shadow-2xl p-5 space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start gap-3">
+              <div className="w-9 h-9 rounded-xl bg-amber-500/15 border border-amber-500/35 flex items-center justify-center text-amber-300 shrink-0">
+                <AlertTriangle className="w-4 h-4" />
+              </div>
+              <div className="space-y-1.5">
+                <h3 className="text-sm font-semibold text-white">
+                  距上次运行仅 {recentRunMinutesAgo ?? 0} 分钟
+                </h3>
+                <p className="text-xs text-slate-300 leading-relaxed">
+                  大多数数据源内容与上次高度重合（且 Apify 差评源在冷却期内会自动跳过），本次预计去重后新增极少、大概率不会产出新机会。是否仍要立即运行？
+                </p>
+              </div>
+            </div>
+
+            <label className="flex items-center gap-2 text-xs text-slate-400 cursor-pointer select-none pl-1">
+              <input
+                type="checkbox"
+                checked={dontWarnRecentRun}
+                onChange={(e) => setDontWarnRecentRun(e.target.checked)}
+                className="rounded border-slate-600 bg-slate-900 text-emerald-500 focus:ring-0"
+              />
+              <span>以后短时间内运行不再提醒</span>
+            </label>
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setConfirmRecentRunModalOpen(false)}
+                className="px-3.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-300"
+              >
+                先不运行
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (dontWarnRecentRun && typeof window !== "undefined") {
+                    try {
+                      window.localStorage.setItem(SKIP_RECENT_RUN_WARN_KEY, "1");
+                    } catch {
+                      // 忽略
+                    }
+                  }
+                  setConfirmRecentRunModalOpen(false);
+                  executeRunNow();
+                }}
+                className="px-3.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-semibold"
+              >
+                仍要立即执行
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {scheduleModalOpen && (
         <div

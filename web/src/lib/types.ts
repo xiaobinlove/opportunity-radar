@@ -122,6 +122,70 @@ export interface OpportunityDetail extends Opportunity {
   latest_report?: OpportunityReport | null;
 }
 
+export interface RunProgress {
+  stage: "starting" | "collecting" | "triage" | "dedup" | "scoring" | "notifying" | string;
+  stage_label: string;
+  current_source?: string;
+  source_index?: number;
+  source_total?: number;
+  source_state?: "running" | "cooldown" | "done" | "error" | string;
+  collected?: number;
+  inserted?: number;
+  pending_total?: number;
+  triage_done?: number;
+  triage_passed?: number;
+  scored?: number;
+  started_at?: string;
+  updated_at?: string;
+}
+
+export interface RunRejectReason {
+  reason: string;
+  count: number;
+}
+
+export interface FunnelStats {
+  collected?: number;
+  inserted?: number;
+  pending_processed?: number;
+  triage_passed?: number;
+  triage_rejected?: number;
+  merged?: number;
+  batch_merged?: number;
+  scored?: number;
+  pushed?: number;
+  estimated_cost_usd?: number;
+  budget_guard_triggered?: boolean;
+  duration_seconds?: number;
+  outcome?:
+    | "new_opportunities"
+    | "merged_only"
+    | "all_rejected"
+    | "no_new_signals"
+    | "budget_guard"
+    | "collected_only"
+    | "failed"
+    | string;
+  outcome_label?: string;
+  outcome_detail?: string;
+  top_reject_reasons?: RunRejectReason[];
+  error_sources?: Array<{ source: string; error: string }>;
+  run_id?: string;
+}
+
+export interface RunOutcomeSummary {
+  run_id: string | null;
+  status: "completed" | "failed" | string;
+  outcome?: string | null;
+  outcome_label?: string | null;
+  outcome_detail?: string | null;
+  top_reject_reasons?: RunRejectReason[];
+  error_sources?: Array<{ source: string; error: string }>;
+  duration_seconds?: number | null;
+  funnel_stats?: FunnelStats | null;
+  finished_at?: string | null;
+}
+
 export interface SchedulerStatus {
   enabled: boolean;
   started: boolean;
@@ -132,6 +196,9 @@ export interface SchedulerStatus {
   last_trigger_at: string | null;
   last_finished_at: string | null;
   last_error: string | null;
+  progress?: RunProgress | null;
+  last_run_id?: string | null;
+  last_run_summary?: RunOutcomeSummary | null;
   weekly_digest_enabled?: boolean;
   weekly_digest_cron?: string;
   next_weekly_digest_time?: string | null;
@@ -156,6 +223,8 @@ export interface SourceRunMetric {
   triage_passed?: number;
   triage_rejected?: number;
   pass_rate?: number;
+  skipped_reason?: string;
+  cooldown_remaining_hours?: number;
   error?: string | null;
 }
 
@@ -165,9 +234,43 @@ export interface PipelineRun {
   finished_at: string | null;
   status: "running" | "completed" | "failed";
   source_stats_json: Record<string, SourceRunMetric>;
-  funnel_stats_json: Record<string, number>;
+  funnel_stats_json: FunnelStats;
   estimated_cost_usd: number;
   error_summary: string | null;
+}
+
+export interface RunSignalItem {
+  id: string;
+  source_platform: string;
+  source_name: string;
+  url: string;
+  title: string;
+  author: string | null;
+  status: "pending" | "rejected" | "merged" | "scored" | "error" | string;
+  triage_signal_type: string | null;
+  triage_reject_reason: string | null;
+  triage_core_evidence: string | null;
+  linked_opportunity_id: string | null;
+  fetched_at: string;
+  published_at: string | null;
+  run_id: string | null;
+  rescued_at: string | null;
+  rescue_note: string | null;
+  content_preview: string;
+}
+
+export interface RunSignalsResponse {
+  run: PipelineRun;
+  items: RunSignalItem[];
+  counts: {
+    total: number;
+    pending: number;
+    rejected: number;
+    merged: number;
+    scored: number;
+    error: number;
+  };
+  fallback_by_time: boolean;
 }
 
 export interface DashboardSummary {

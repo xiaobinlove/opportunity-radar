@@ -17,6 +17,8 @@ import type {
   PreferencesResponse,
   PublicDigestResponse,
   ReasoningEffortType,
+  RunSignalItem,
+  RunSignalsResponse,
   SchedulerStatus,
   SourceHealth,
   UserFeedback,
@@ -191,6 +193,23 @@ export function updateSourceConfig(
 export function fetchRuns(limit = 20) {
   return requestJson<{ items: PipelineRun[]; scheduler: SchedulerStatus }>(
     `/api/runs?limit=${limit}`
+  );
+}
+
+export function fetchRunSignals(runId: string, statusFilter?: string) {
+  const qs = statusFilter ? `?status=${encodeURIComponent(statusFilter)}` : "";
+  return requestJson<RunSignalsResponse>(
+    `/api/runs/${encodeURIComponent(runId)}/signals${qs}`
+  );
+}
+
+export function rescueSignal(signalId: string, note?: string) {
+  return requestJson<{ signal: RunSignalItem; message: string }>(
+    `/api/signals/${encodeURIComponent(signalId)}/rescue`,
+    {
+      method: "POST",
+      body: JSON.stringify({ note: note || null }),
+    }
   );
 }
 

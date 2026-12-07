@@ -368,6 +368,70 @@ def _build_dashboard_summary_from_rows(
     }
 
 
+def _serialize_run_signal(row: dict[str, Any]) -> dict[str, Any]:
+    raw_content = str(row.get("raw_content") or "").strip()
+    preview = raw_content[:180] + ("..." if len(raw_content) > 180 else "")
+    meta = row.get("engagement_meta") if isinstance(row.get("engagement_meta"), dict) else {}
+    return {
+        "id": row.get("id"),
+        "source_platform": row.get("source_platform"),
+        "source_name": row.get("source_name"),
+        "url": row.get("url"),
+        "title": row.get("title"),
+        "author": row.get("author"),
+        "status": row.get("status"),
+        "triage_signal_type": row.get("triage_signal_type"),
+        "triage_reject_reason": row.get("triage_reject_reason"),
+        "triage_core_evidence": row.get("triage_core_evidence"),
+        "linked_opportunity_id": row.get("linked_opportunity_id"),
+        "fetched_at": row.get("fetched_at"),
+        "published_at": row.get("published_at"),
+        "run_id": row.get("run_id"),
+        "rescued_at": row.get("rescued_at"),
+        "rescue_note": meta.get("rescue_note"),
+        "content_preview": preview,
+    }
+
+
+def _summarize_run_signals(
+    rows: list[dict[str, Any]],
+    *,
+    status_filter: str | None = None,
+    limit: int = 200,
+    fallback_by_time: bool = False,
+) -> dict[str, Any]:
+    counts: dict[str, int] = {
+        "total": len(rows),
+        "pending": 0,
+        "rejected": 0,
+        "merged": 0,
+        "scored": 0,
+        "error": 0,
+    }
+    for r in rows:
+        st = str(r.get("status") or "pending")
+        counts[st] = counts.get(st, 0) + 1
+
+    filtered = rows
+    if status_filter:
+        filtered = [r for r in rows if r.get("status") == status_filter]
+
+    status_rank = {"scored": 0, "merged": 1, "pending": 2, "rejected": 3, "error": 4}
+    ordered = sorted(
+        filtered,
+        key=lambda r: (
+            status_rank.get(str(r.get("status") or ""), 9),
+            str(r.get("fetched_at") or ""),
+        ),
+    )
+    items = [_serialize_run_signal(r) for r in ordered[: max(1, limit)]]
+    return {
+        "items": items,
+        "counts": counts,
+        "fallback_by_time": fallback_by_time,
+    }
+
+
 class BaseRepository(ABC):
     @abstractmethod
     def sync_sources_config(self, sources: list[SourceConfig]) -> None: ...
@@ -376,7 +440,12 @@ class BaseRepository(ABC):
     def update_source_run_status(self, source_name: str, error: str | None = None) -> None: ...
 
     @abstractmethod
-    def insert_raw_signals(self, signals: list[dict[str, Any]]) -> list[dict[str, Any]]: ...
+    def insert_raw_signals(
+        self, signals: list[dict[str, Any]], run_id: str | None = None
+    ) -> list[dict[str, Any]]: ...
+
+    @abstractmethod
+    def attach_signals_to_run(self, signal_ids: list[str], run_id: str) -> None: ...
 
     @abstractmethod
     def get_existing_url_hashes(self, url_hashes: list[str]) -> set[str]: ...
@@ -550,6 +619,26 @@ class BaseRepository(ABC):
     def list_pipeline_runs(self, limit: int = 20) -> list[dict[str, Any]]: ...
 
     @abstractmethod
+    def get_pipeline_run(self, run_id: str) -> dict[str, Any] | None: ...
+
+    @abstractmethod
+    def list_run_signals(
+        self,
+        run_id: str,
+        *,
+        status_filter: str | None = None,
+        limit: int = 200,
+    ) -> dict[str, Any]: ...
+
+    @abstractmethod
+    def rescue_raw_signal(
+        self, signal_id: str, note: str | None = None
+    ) -> dict[str, Any] | None: ...
+
+    @abstractmethod
+    def list_rescued_signals(self, limit: int = 8) -> list[dict[str, Any]]: ...
+
+    @abstractmethod
     def update_opportunity_deep_dive_status(
         self, opportunity_id: str, status: str
     ) -> dict[str, Any] | None: ...
@@ -701,7 +790,9 @@ class PostgresRepository(BaseRepository):
         retry=retry_if_exception_type(Exception),
         reraise=True,
     )
-    def insert_raw_signals(self, signals: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    def insert_raw_signals(
+        self, signals: list[dict[str, Any]], run_id: str | None = None
+    ) -> list[dict[str, Any]]:
         if not signals:
             return []
         from psycopg.types.json import Jsonb
@@ -722,12 +813,13 @@ class PostgresRepository(BaseRepository):
                 "author": item.get("author"),
                 "engagement_meta": Jsonb(item.get("engagement_meta") or {}),
                 "published_at": _parse_datetime(item.get("published_at")),
+                "run_id": run_id or item.get("run_id"),
             }
 
         sql = """
             INSERT INTO public.raw_signals
-                (url_hash, source_platform, source_name, url, title, raw_content, author, engagement_meta, published_at, status)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, 'pending')
+                (url_hash, source_platform, source_name, url, title, raw_content, author, engagement_meta, published_at, status, run_id)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, 'pending', %s::uuid)
             ON CONFLICT (url_hash) DO NOTHING
             RETURNING *
         """
@@ -742,6 +834,7 @@ class PostgresRepository(BaseRepository):
                 row["author"],
                 row["engagement_meta"],
                 row["published_at"],
+                row["run_id"],
             )
             for row in deduped_by_hash.values()
         ]
@@ -756,6 +849,21 @@ class PostgresRepository(BaseRepository):
                         if not cur.nextset():
                             break
         return inserted
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def attach_signals_to_run(self, signal_ids: list[str], run_id: str) -> None:
+        clean_ids = [sid for sid in dict.fromkeys(signal_ids) if sid]
+        if not clean_ids or not run_id:
+            return
+        sql = "UPDATE public.raw_signals SET run_id = %s::uuid WHERE id = ANY(%s::uuid[])"
+        with self.pool.connection() as conn:
+            with conn.transaction():
+                conn.execute(sql, (run_id, clean_ids))
 
     @retry(
         stop=stop_after_attempt(3),
@@ -1481,6 +1589,120 @@ class PostgresRepository(BaseRepository):
         retry=retry_if_exception_type(Exception),
         reraise=True,
     )
+    def get_pipeline_run(self, run_id: str) -> dict[str, Any] | None:
+        sql = "SELECT * FROM public.pipeline_runs WHERE id = %s::uuid LIMIT 1"
+        with self.pool.connection() as conn:
+            row = conn.execute(sql, (run_id,)).fetchone()
+        return _normalize_pg_row(row) if row else None
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def list_run_signals(
+        self,
+        run_id: str,
+        *,
+        status_filter: str | None = None,
+        limit: int = 200,
+    ) -> dict[str, Any]:
+        direct_sql = """
+            SELECT * FROM public.raw_signals
+            WHERE run_id = %s::uuid
+            ORDER BY fetched_at DESC
+            LIMIT 500
+        """
+        with self.pool.connection() as conn:
+            rows = [_normalize_pg_row(r) for r in conn.execute(direct_sql, (run_id,)).fetchall()]
+            fallback_by_time = False
+            if not rows:
+                run_row = conn.execute(
+                    "SELECT started_at, finished_at FROM public.pipeline_runs WHERE id = %s::uuid LIMIT 1",
+                    (run_id,),
+                ).fetchone()
+                if run_row and run_row.get("started_at"):
+                    fallback_by_time = True
+                    window_sql = """
+                        SELECT * FROM public.raw_signals
+                        WHERE fetched_at >= (%s::timestamptz - interval '5 seconds')
+                          AND fetched_at <= (COALESCE(%s::timestamptz, now()) + interval '10 seconds')
+                        ORDER BY fetched_at DESC
+                        LIMIT 500
+                    """
+                    rows = [
+                        _normalize_pg_row(r)
+                        for r in conn.execute(
+                            window_sql, (run_row["started_at"], run_row.get("finished_at"))
+                        ).fetchall()
+                    ]
+        return _summarize_run_signals(
+            rows,
+            status_filter=status_filter,
+            limit=limit,
+            fallback_by_time=fallback_by_time,
+        )
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def rescue_raw_signal(
+        self, signal_id: str, note: str | None = None
+    ) -> dict[str, Any] | None:
+        from psycopg.types.json import Jsonb
+
+        clean_note = (note or "").strip()[:240]
+        select_sql = "SELECT * FROM public.raw_signals WHERE id = %s::uuid LIMIT 1"
+        update_sql = """
+            UPDATE public.raw_signals
+            SET status = 'pending',
+                rescued_at = now(),
+                engagement_meta = %s,
+                triage_core_evidence = COALESCE(NULLIF(%s, ''), triage_core_evidence)
+            WHERE id = %s::uuid
+            RETURNING *
+        """
+        with self.pool.connection() as conn:
+            with conn.transaction():
+                existing = conn.execute(select_sql, (signal_id,)).fetchone()
+                if not existing:
+                    return None
+                meta = dict(existing.get("engagement_meta") or {})
+                if clean_note:
+                    meta["rescue_note"] = clean_note
+                meta["rescued"] = True
+                row = conn.execute(
+                    update_sql, (Jsonb(meta), clean_note, signal_id)
+                ).fetchone()
+        return _serialize_run_signal(_normalize_pg_row(row)) if row else None
+
+    def list_rescued_signals(self, limit: int = 8) -> list[dict[str, Any]]:
+        sql = """
+            SELECT id, source_platform, source_name, title, triage_reject_reason,
+                   triage_core_evidence, engagement_meta, rescued_at
+            FROM public.raw_signals
+            WHERE rescued_at IS NOT NULL
+            ORDER BY rescued_at DESC
+            LIMIT %s
+        """
+        try:
+            with self.pool.connection() as conn:
+                rows = conn.execute(sql, (limit,)).fetchall()
+            return [_serialize_run_signal(_normalize_pg_row(r)) for r in rows]
+        except Exception as exc:
+            logger.debug("读取人工捞回正样本失败（忽略）: %s", exc)
+            return []
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
     def update_opportunity_deep_dive_status(
         self, opportunity_id: str, status: str
     ) -> dict[str, Any] | None:
@@ -1996,7 +2218,9 @@ class SupabaseRepository(BaseRepository):
         retry=retry_if_exception_type(Exception),
         reraise=True,
     )
-    def insert_raw_signals(self, signals: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    def insert_raw_signals(
+        self, signals: list[dict[str, Any]], run_id: str | None = None
+    ) -> list[dict[str, Any]]:
         if not signals:
             return []
 
@@ -2018,6 +2242,9 @@ class SupabaseRepository(BaseRepository):
                 "published_at": item.get("published_at"),
                 "status": "pending",
             }
+            eff_run_id = run_id or item.get("run_id")
+            if eff_run_id:
+                row["run_id"] = eff_run_id
             deduped_by_hash[url_hash] = row
 
         rows = list(deduped_by_hash.values())
@@ -2027,6 +2254,12 @@ class SupabaseRepository(BaseRepository):
             .execute()
         )
         return resp.data or []
+
+    def attach_signals_to_run(self, signal_ids: list[str], run_id: str) -> None:
+        clean_ids = [sid for sid in dict.fromkeys(signal_ids) if sid]
+        if not clean_ids or not run_id:
+            return
+        self.client.table("raw_signals").update({"run_id": run_id}).in_("id", clean_ids).execute()
 
     @retry(
         stop=stop_after_attempt(3),
@@ -3297,6 +3530,107 @@ class SupabaseRepository(BaseRepository):
         )
         return resp.data or []
 
+    def get_pipeline_run(self, run_id: str) -> dict[str, Any] | None:
+        resp = (
+            self.client.table("pipeline_runs")
+            .select("*")
+            .eq("id", run_id)
+            .limit(1)
+            .execute()
+        )
+        rows = resp.data or []
+        return rows[0] if rows else None
+
+    def list_run_signals(
+        self,
+        run_id: str,
+        *,
+        status_filter: str | None = None,
+        limit: int = 200,
+    ) -> dict[str, Any]:
+        resp = (
+            self.client.table("raw_signals")
+            .select("*")
+            .eq("run_id", run_id)
+            .order("fetched_at", desc=True)
+            .limit(500)
+            .execute()
+        )
+        rows = resp.data or []
+        fallback_by_time = False
+        if not rows:
+            run_row = self.get_pipeline_run(run_id)
+            if run_row and run_row.get("started_at"):
+                fallback_by_time = True
+                start_dt = _parse_datetime(run_row["started_at"])
+                end_dt = _parse_datetime(run_row.get("finished_at")) or _utc_now()
+                if start_dt:
+                    q = (
+                        self.client.table("raw_signals")
+                        .select("*")
+                        .gte("fetched_at", (start_dt - timedelta(seconds=5)).isoformat())
+                        .lte("fetched_at", (end_dt + timedelta(seconds=10)).isoformat())
+                        .order("fetched_at", desc=True)
+                        .limit(500)
+                        .execute()
+                    )
+                    rows = q.data or []
+        return _summarize_run_signals(
+            rows,
+            status_filter=status_filter,
+            limit=limit,
+            fallback_by_time=fallback_by_time,
+        )
+
+    def rescue_raw_signal(
+        self, signal_id: str, note: str | None = None
+    ) -> dict[str, Any] | None:
+        resp = (
+            self.client.table("raw_signals")
+            .select("*")
+            .eq("id", signal_id)
+            .limit(1)
+            .execute()
+        )
+        rows = resp.data or []
+        if not rows:
+            return None
+        existing = rows[0]
+        clean_note = (note or "").strip()[:240]
+        meta = dict(existing.get("engagement_meta") or {})
+        if clean_note:
+            meta["rescue_note"] = clean_note
+        meta["rescued"] = True
+        patch: dict[str, Any] = {
+            "status": "pending",
+            "rescued_at": _iso_now(),
+            "engagement_meta": meta,
+        }
+        if clean_note:
+            patch["triage_core_evidence"] = clean_note
+        upd = (
+            self.client.table("raw_signals")
+            .update(patch)
+            .eq("id", signal_id)
+            .execute()
+        )
+        upd_rows = upd.data or []
+        return _serialize_run_signal(upd_rows[0]) if upd_rows else None
+
+    def list_rescued_signals(self, limit: int = 8) -> list[dict[str, Any]]:
+        try:
+            resp = (
+                self.client.table("raw_signals")
+                .select("*")
+                .not_.is_("rescued_at", "null")
+                .order("rescued_at", desc=True)
+                .limit(limit)
+                .execute()
+            )
+            return [_serialize_run_signal(r) for r in (resp.data or [])]
+        except Exception:
+            return []
+
     @retry(
         stop=stop_after_attempt(3),
         wait=wait_exponential(multiplier=2, min=2, max=8),
@@ -3735,7 +4069,9 @@ class InMemoryRepository(BaseRepository):
             self.sources_config[source_name]["last_run_at"] = _iso_now()
             self.sources_config[source_name]["last_error"] = error
 
-    def insert_raw_signals(self, signals: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    def insert_raw_signals(
+        self, signals: list[dict[str, Any]], run_id: str | None = None
+    ) -> list[dict[str, Any]]:
         inserted: list[dict[str, Any]] = []
         for item in signals:
             norm_url = normalize_url(item["url"])
@@ -3759,12 +4095,21 @@ class InMemoryRepository(BaseRepository):
                 "triage_reject_reason": None,
                 "triage_core_evidence": None,
                 "linked_opportunity_id": None,
+                "run_id": run_id or item.get("run_id"),
+                "rescued_at": None,
                 "fetched_at": _iso_now(),
             }
             self.raw_signals[signal_id] = row
             self.raw_signals_by_hash[url_hash] = signal_id
             inserted.append(row)
         return inserted
+
+    def attach_signals_to_run(self, signal_ids: list[str], run_id: str) -> None:
+        if not run_id:
+            return
+        for sid in signal_ids:
+            if sid in self.raw_signals:
+                self.raw_signals[sid]["run_id"] = run_id
 
     def get_existing_url_hashes(self, url_hashes: list[str]) -> set[str]:
         return {h for h in url_hashes if h in self.raw_signals_by_hash}
@@ -4171,6 +4516,62 @@ class InMemoryRepository(BaseRepository):
         runs = [dict(r) for r in self.pipeline_runs.values()]
         runs.sort(key=lambda r: str(r.get("started_at") or ""), reverse=True)
         return runs[:limit]
+
+    def get_pipeline_run(self, run_id: str) -> dict[str, Any] | None:
+        row = self.pipeline_runs.get(run_id)
+        return dict(row) if row else None
+
+    def list_run_signals(
+        self,
+        run_id: str,
+        *,
+        status_filter: str | None = None,
+        limit: int = 200,
+    ) -> dict[str, Any]:
+        rows = [r for r in self.raw_signals.values() if r.get("run_id") == run_id]
+        fallback_by_time = False
+        if not rows:
+            run_row = self.pipeline_runs.get(run_id)
+            if run_row and run_row.get("started_at"):
+                start_dt = _parse_datetime(run_row["started_at"])
+                end_dt = _parse_datetime(run_row.get("finished_at")) or _utc_now()
+                if start_dt:
+                    fallback_by_time = True
+                    low = start_dt - timedelta(seconds=5)
+                    high = end_dt + timedelta(seconds=10)
+                    for r in self.raw_signals.values():
+                        ft = _parse_datetime(r.get("fetched_at"))
+                        if ft and low <= ft <= high:
+                            rows.append(r)
+        return _summarize_run_signals(
+            rows,
+            status_filter=status_filter,
+            limit=limit,
+            fallback_by_time=fallback_by_time,
+        )
+
+    def rescue_raw_signal(
+        self, signal_id: str, note: str | None = None
+    ) -> dict[str, Any] | None:
+        row = self.raw_signals.get(signal_id)
+        if not row:
+            return None
+        clean_note = (note or "").strip()[:240]
+        meta = dict(row.get("engagement_meta") or {})
+        if clean_note:
+            meta["rescue_note"] = clean_note
+        meta["rescued"] = True
+        row["status"] = "pending"
+        row["rescued_at"] = _iso_now()
+        row["engagement_meta"] = meta
+        if clean_note:
+            row["triage_core_evidence"] = clean_note
+        return _serialize_run_signal(row)
+
+    def list_rescued_signals(self, limit: int = 8) -> list[dict[str, Any]]:
+        rescued = [r for r in self.raw_signals.values() if r.get("rescued_at")]
+        rescued.sort(key=lambda r: str(r.get("rescued_at") or ""), reverse=True)
+        return [_serialize_run_signal(r) for r in rescued[:limit]]
 
     def update_opportunity_deep_dive_status(
         self, opportunity_id: str, status: str
