@@ -129,6 +129,7 @@ docker compose --profile app up -d
   - `chrome_web_store_low_ratings`：9 款插件每次按 `rotation_batch_size: 3` 推进游标轮换抓取；
   - **动态调频机制（`adaptive_cooldown: true`）**：基础冷却 `min_interval_hours: 24`，上限 `max_interval_hours: 168`（7 天）。若本次去重后 `inserted == 0`（空跑），冷却时长自动指数翻倍（`24h → 48h → 96h → 168h`）；若 `0 < inserted < 3` 则温和回弹 `×0.75`；若 `inserted >= 3` 则立即重置回基础冷却 `24h`，全自动避开低频插件空跑浪费，并可在 `/sources` 实时查看当前冷却时长、连续空跑次数与游标进度。
 - **Web 在线编辑**：进入 `/sources` 点击任意数据源右侧的 **「参数」** 按钮即可修改 JSON 配置（如 `min_interval_hours`、`max_interval_hours`、`rotation_batch_size`、`subreddits`、`appSlugs`），保存后写入 PostgreSQL `sources_config` 并即时生效，重启不会被 `sources.yaml` 覆盖。
+- **在线自动触发设置**：在 **「雷达总览」** 右上角点击调度徽章或进入 `/sources` 顶部的 **「定时自动触发设置」** 面板，可直接开启/关闭后台自动定时采集与每周周报生成，支持按小时间隔（每 2/4/6/8/12 小时）、每天定时、每周指定日及自定义 5 段 Cron 与时区切换；保存后即时热更新 APScheduler 并持久化到 PostgreSQL `app_settings` 表。
 
 ---
 
@@ -145,6 +146,7 @@ docker compose --profile app up -d
 # 如需补跑增量 SQL 迁移（幂等可重复执行）
 docker exec -i opportunity_radar_postgres psql -U radar -d opportunity_radar < backend/db/migrations/004_v10_digest_editions.sql
 docker exec -i opportunity_radar_postgres psql -U radar -d opportunity_radar < backend/db/migrations/005_v12_feedback_learning.sql
+docker exec -i opportunity_radar_postgres psql -U radar -d opportunity_radar < backend/db/migrations/006_v13_scheduler_settings.sql
 
 # 查看 API / Bot 日志
 docker logs --tail 50 opportunity_radar_api

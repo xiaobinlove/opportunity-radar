@@ -9,12 +9,15 @@ import {
   Flame,
   Play,
   RefreshCw,
+  Settings2,
   Sparkles,
   Star,
   ThumbsDown,
   TrendingUp,
+  X,
 } from "lucide-react";
 import { useToast } from "@/components/AppShell";
+import { SchedulerSettingsPanel } from "@/components/SchedulerSettingsPanel";
 import {
   FeedbackBadge,
   isResonance,
@@ -30,6 +33,7 @@ import {
   patchOpportunity,
   triggerManualRun,
 } from "@/lib/api";
+import { formatCronHuman } from "@/lib/cron";
 import type { DashboardSummary, Opportunity, UserFeedback } from "@/lib/types";
 
 export default function DashboardPage() {
@@ -40,6 +44,7 @@ export default function DashboardPage() {
   const [error, setError] = useState<string | null>(null);
   const [dryRunTrigger, setDryRunTrigger] = useState(false);
   const [triggering, setTriggering] = useState(false);
+  const [scheduleModalOpen, setScheduleModalOpen] = useState(false);
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -113,17 +118,34 @@ export default function DashboardPage() {
 
         <div className="flex flex-wrap items-center gap-3">
           {summary?.scheduler && (
-            <div className="px-3 py-1.5 rounded-lg bg-[#0F1623] border border-slate-800 text-xs text-slate-300 flex items-center gap-2">
-              <Clock className="w-3.5 h-3.5 text-cyan-400" />
-              <span>
-                下次调度：
-                <span className="font-mono text-slate-100 ml-1">
-                  {summary.scheduler.next_run_time
-                    ? formatRelativeTime(summary.scheduler.next_run_time)
-                    : summary.scheduler.cron}
+            <button
+              type="button"
+              onClick={() => setScheduleModalOpen(true)}
+              className="px-3 py-1.5 rounded-lg bg-[#0F1623] hover:bg-slate-800/80 border border-slate-800 hover:border-cyan-500/40 text-xs text-slate-300 flex items-center gap-2 transition-colors"
+              title="点击开启/关闭自动触发或调整定时周期"
+            >
+              <Clock
+                className={`w-3.5 h-3.5 ${
+                  summary.scheduler.enabled ? "text-cyan-400" : "text-slate-500"
+                }`}
+              />
+              {summary.scheduler.enabled ? (
+                <span>
+                  自动：
+                  <span className="text-slate-100 font-medium">
+                    {formatCronHuman(summary.scheduler.cron)}
+                  </span>
+                  {summary.scheduler.next_run_time && (
+                    <span className="font-mono text-cyan-300 ml-1.5">
+                      · {formatRelativeTime(summary.scheduler.next_run_time)}
+                    </span>
+                  )}
                 </span>
-              </span>
-            </div>
+              ) : (
+                <span className="text-slate-400">自动触发已关闭</span>
+              )}
+              <Settings2 className="w-3.5 h-3.5 text-slate-400 ml-0.5" />
+            </button>
           )}
 
           <label className="inline-flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer select-none px-2.5 py-1.5 rounded-lg bg-[#0F1623] border border-slate-800">
@@ -394,6 +416,42 @@ export default function DashboardPage() {
           </div>
         )}
       </div>
+
+      {scheduleModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 backdrop-blur-sm p-4"
+          onClick={() => setScheduleModalOpen(false)}
+        >
+          <div
+            className="w-full max-w-2xl rounded-2xl bg-[#0F1623] border border-slate-700/80 shadow-2xl p-5 max-h-[90vh] overflow-y-auto"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between mb-3">
+              <span className="text-xs text-slate-400">
+                快捷配置自动触发开关与定时周期
+              </span>
+              <button
+                type="button"
+                onClick={() => setScheduleModalOpen(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800"
+                title="关闭"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <SchedulerSettingsPanel
+              compact
+              initialStatus={summary?.scheduler || null}
+              onSaved={(updated) => {
+                setSummary((prev) =>
+                  prev ? { ...prev, scheduler: updated } : prev
+                );
+                setScheduleModalOpen(false);
+              }}
+            />
+          </div>
+        </div>
+      )}
     </div>
   );
 }

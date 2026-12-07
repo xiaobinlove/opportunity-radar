@@ -6,6 +6,7 @@ import logging
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
@@ -19,8 +20,29 @@ PipelineRunner = Callable[[argparse.Namespace], Awaitable[dict[str, Any]]]
 WeeklyDigestRunner = Callable[[], Awaitable[dict[str, Any]]]
 
 
+def _validate_cron_and_timezone(cron_expr: str, tz_name: str) -> CronTrigger:
+    clean_tz = (tz_name or "").strip()
+    if not clean_tz:
+        raise ValueError("时区不能为空")
+    try:
+        ZoneInfo(clean_tz)
+    except (ZoneInfoNotFoundError, Exception) as exc:
+        raise ValueError(f"无效时区 '{tz_name}': {exc}") from exc
+
+    clean_cron = " ".join((cron_expr or "").strip().split())
+    parts = clean_cron.split(" ")
+    if len(parts) != 5:
+        raise ValueError(
+            f"无效 Cron 表达式 '{cron_expr}'：需要标准的 5 段表达式（分 时 日 月 周）"
+        )
+    try:
+        return CronTrigger.from_crontab(clean_cron, timezone=clean_tz)
+    except Exception as exc:
+        raise ValueError(f"无效 Cron 表达式 '{cron_expr}': {exc}") from exc
+
+
 class RadarScheduler:
-    """APScheduler 定时调度器与手动异步触发封装（带并发防重入锁）。"""
+    """APScheduler 定时调度器与手动异步触发封装（带并发防重入锁与运行时热更新）。"""
 
     def __init__(
         self,
@@ -31,7 +53,12 @@ class RadarScheduler:
         self.settings = settings
         self.pipeline_runner = pipeline_runner or run_pipeline
         self.weekly_digest_runner = weekly_digest_runner
-        self._scheduler = AsyncIOScheduler(timezone=settings.scheduler_timezone)
+        self.enabled: bool = bool(settings.scheduler_enabled)
+        self.cron: str = settings.scheduler_cron
+        self.timezone: str = settings.scheduler_timezone
+        self.weekly_digest_enabled: bool = bool(settings.weekly_digest_enabled)
+        self.weekly_digest_cron: str = settings.weekly_digest_cron
+        self._scheduler = AsyncIOScheduler(timezone=self.timezone)
         self._lock = asyncio.Lock()
         self._is_running = False
         self._started = False
@@ -42,23 +69,25 @@ class RadarScheduler:
         self._last_weekly_digest_error: str | None = None
         self._active_task: asyncio.Task[Any] | None = None
 
-    def start(self) -> None:
-        if self._started or not self.settings.scheduler_enabled:
+    def _sync_jobs(self) -> None:
+        """按当前内存配置即时同步 APScheduler 注册任务。"""
+        if not self._started:
             return
-        trigger = CronTrigger.from_crontab(
-            self.settings.scheduler_cron,
-            timezone=self.settings.scheduler_timezone,
-        )
-        self._scheduler.add_job(
-            self._scheduled_job,
-            trigger=trigger,
-            id="daily_radar_job",
-            replace_existing=True,
-        )
-        if self.settings.weekly_digest_enabled and self.weekly_digest_runner is not None:
-            weekly_trigger = CronTrigger.from_crontab(
-                self.settings.weekly_digest_cron,
-                timezone=self.settings.scheduler_timezone,
+
+        if self.enabled:
+            daily_trigger = _validate_cron_and_timezone(self.cron, self.timezone)
+            self._scheduler.add_job(
+                self._scheduled_job,
+                trigger=daily_trigger,
+                id="daily_radar_job",
+                replace_existing=True,
+            )
+        elif self._scheduler.get_job("daily_radar_job") is not None:
+            self._scheduler.remove_job("daily_radar_job")
+
+        if self.weekly_digest_enabled and self.weekly_digest_runner is not None:
+            weekly_trigger = _validate_cron_and_timezone(
+                self.weekly_digest_cron, self.timezone
             )
             self._scheduler.add_job(
                 self._weekly_digest_job,
@@ -66,15 +95,77 @@ class RadarScheduler:
                 id="weekly_digest_job",
                 replace_existing=True,
             )
+        elif self._scheduler.get_job("weekly_digest_job") is not None:
+            self._scheduler.remove_job("weekly_digest_job")
+
+    def start(self) -> None:
+        if self._started:
+            return
         self._scheduler.start()
         self._started = True
+        self._sync_jobs()
         logger.info(
-            "定时调度器已启动：daily='%s', weekly_digest=%s('%s') (%s)",
-            self.settings.scheduler_cron,
-            self.settings.weekly_digest_enabled and self.weekly_digest_runner is not None,
-            self.settings.weekly_digest_cron,
-            self.settings.scheduler_timezone,
+            "定时调度器已就绪：auto_enabled=%s('%s'), weekly_digest=%s('%s') (%s)",
+            self.enabled,
+            self.cron,
+            self.weekly_digest_enabled and self.weekly_digest_runner is not None,
+            self.weekly_digest_cron,
+            self.timezone,
         )
+
+    def update_config(
+        self,
+        *,
+        enabled: bool | None = None,
+        cron: str | None = None,
+        timezone: str | None = None,
+        weekly_digest_enabled: bool | None = None,
+        weekly_digest_cron: str | None = None,
+    ) -> dict[str, Any]:
+        next_enabled = self.enabled if enabled is None else bool(enabled)
+        next_cron = (
+            self.cron if cron is None else " ".join(cron.strip().split())
+        )
+        next_tz = self.timezone if timezone is None else timezone.strip()
+        next_weekly_enabled = (
+            self.weekly_digest_enabled
+            if weekly_digest_enabled is None
+            else bool(weekly_digest_enabled)
+        )
+        next_weekly_cron = (
+            self.weekly_digest_cron
+            if weekly_digest_cron is None
+            else " ".join(weekly_digest_cron.strip().split())
+        )
+
+        # 原子校验后再落盘到运行态，避免半途失败污染旧配置
+        _validate_cron_and_timezone(next_cron, next_tz)
+        _validate_cron_and_timezone(next_weekly_cron, next_tz)
+
+        self.enabled = next_enabled
+        self.cron = next_cron
+        self.timezone = next_tz
+        self.weekly_digest_enabled = next_weekly_enabled
+        self.weekly_digest_cron = next_weekly_cron
+        self._sync_jobs()
+        logger.info(
+            "定时调度配置已更新：auto_enabled=%s('%s'), weekly_digest=%s('%s') (%s)",
+            self.enabled,
+            self.cron,
+            self.weekly_digest_enabled,
+            self.weekly_digest_cron,
+            self.timezone,
+        )
+        return self.status()
+
+    def export_config(self) -> dict[str, Any]:
+        return {
+            "enabled": self.enabled,
+            "cron": self.cron,
+            "timezone": self.timezone,
+            "weekly_digest_enabled": self.weekly_digest_enabled,
+            "weekly_digest_cron": self.weekly_digest_cron,
+        }
 
     def shutdown(self) -> None:
         if self._started and self._scheduler.running:
@@ -159,17 +250,17 @@ class RadarScheduler:
                 next_weekly_digest_time = weekly_job.next_run_time.isoformat()
 
         return {
-            "enabled": self.settings.scheduler_enabled,
+            "enabled": self.enabled,
             "started": self._started,
-            "cron": self.settings.scheduler_cron,
-            "timezone": self.settings.scheduler_timezone,
+            "cron": self.cron,
+            "timezone": self.timezone,
             "is_running": self._is_running,
             "next_run_time": next_run_time,
             "last_trigger_at": self._last_trigger_at,
             "last_finished_at": self._last_finished_at,
             "last_error": self._last_error,
-            "weekly_digest_enabled": self.settings.weekly_digest_enabled,
-            "weekly_digest_cron": self.settings.weekly_digest_cron,
+            "weekly_digest_enabled": self.weekly_digest_enabled,
+            "weekly_digest_cron": self.weekly_digest_cron,
             "next_weekly_digest_time": next_weekly_digest_time,
             "last_weekly_digest_at": self._last_weekly_digest_at,
             "last_weekly_digest_error": self._last_weekly_digest_error,

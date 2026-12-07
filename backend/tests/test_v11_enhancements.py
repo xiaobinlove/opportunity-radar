@@ -400,3 +400,101 @@ def test_gemini_usage_includes_thoughts_tokens() -> None:
     assert stats["completion_tokens"] == 300  # 40 candidates + 260 thoughts
     expected_cost = (100 * 3.00 + 300 * 15.00) / 1_000_000
     assert stats["estimated_cost_usd"] == pytest.approx(expected_cost, rel=1e-4)
+
+
+def test_scheduler_api_get_update_persist_and_validation() -> None:
+    repo = InMemoryRepository()
+    settings = Settings(
+        api_token="secret-token",
+        scheduler_enabled=True,
+        scheduler_cron="30 7 * * *",
+        scheduler_timezone="Asia/Shanghai",
+        weekly_digest_enabled=True,
+        weekly_digest_cron="0 20 * * 0",
+    )
+    headers = {"Authorization": "Bearer secret-token"}
+
+    app1 = create_app(settings=settings, repository=repo, enable_scheduler=True)
+    with TestClient(app1) as client:
+        res0 = client.get("/api/scheduler", headers=headers)
+        assert res0.status_code == 200
+        body0 = res0.json()
+        assert body0["enabled"] is True
+        assert body0["cron"] == "30 7 * * *"
+        assert body0["next_run_time"] is not None
+
+        # 1) 关闭自动触发 + 修改周期 + 关闭周报
+        res1 = client.patch(
+            "/api/scheduler",
+            headers=headers,
+            json={
+                "enabled": False,
+                "cron": "0 */6 * * *",
+                "weekly_digest_enabled": False,
+            },
+        )
+        assert res1.status_code == 200
+        body1 = res1.json()
+        assert body1["enabled"] is False
+        assert body1["cron"] == "0 */6 * * *"
+        assert body1["next_run_time"] is None
+        assert body1["weekly_digest_enabled"] is False
+        assert body1["next_weekly_digest_time"] is None
+
+        # 2) 非法 Cron 应返回 422 且不能覆盖已有配置
+        bad = client.patch(
+            "/api/scheduler",
+            headers=headers,
+            json={"enabled": True, "cron": "not a cron"},
+        )
+        assert bad.status_code == 422
+        still = client.get("/api/scheduler", headers=headers).json()
+        assert still["enabled"] is False
+        assert still["cron"] == "0 */6 * * *"
+
+    # 3) 重建应用后应自动从 repo.get_app_setting("scheduler") 恢复配置
+    app2 = create_app(settings=settings, repository=repo, enable_scheduler=True)
+    with TestClient(app2) as client2:
+        restored = client2.get("/api/scheduler", headers=headers).json()
+        assert restored["enabled"] is False
+        assert restored["cron"] == "0 */6 * * *"
+        assert restored["weekly_digest_enabled"] is False
+
+
+def test_scheduler_hot_reload_jobs() -> None:
+    async def _noop_pipeline(_ns: Any) -> dict[str, Any]:
+        return {}
+
+    async def _noop_weekly() -> dict[str, Any]:
+        return {"id": "ed-1"}
+
+    async def _run() -> None:
+        sched = RadarScheduler(
+            Settings(
+                scheduler_enabled=False,
+                scheduler_cron="30 7 * * *",
+                weekly_digest_enabled=False,
+                weekly_digest_cron="0 20 * * 0",
+            ),
+            pipeline_runner=_noop_pipeline,
+            weekly_digest_runner=_noop_weekly,
+        )
+        sched.start()
+        try:
+            st0 = sched.status()
+            assert st0["started"] is True
+            assert st0["enabled"] is False
+            assert st0["next_run_time"] is None
+
+            st1 = sched.update_config(enabled=True, cron="0 */4 * * *")
+            assert st1["enabled"] is True
+            assert st1["cron"] == "0 */4 * * *"
+            assert st1["next_run_time"] is not None
+
+            st2 = sched.update_config(enabled=False)
+            assert st2["enabled"] is False
+            assert st2["next_run_time"] is None
+        finally:
+            sched.shutdown()
+
+    asyncio.run(_run())

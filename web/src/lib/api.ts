@@ -189,6 +189,23 @@ export function fetchRuns(limit = 20) {
   );
 }
 
+export function fetchScheduler() {
+  return requestJson<SchedulerStatus>("/api/scheduler");
+}
+
+export function updateSchedulerConfig(payload: {
+  enabled?: boolean;
+  cron?: string;
+  timezone?: string;
+  weekly_digest_enabled?: boolean;
+  weekly_digest_cron?: string;
+}) {
+  return requestJson<SchedulerStatus>("/api/scheduler", {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
+}
+
 export function triggerManualRun(payload: {
   sources?: string[];
   skip_collect?: boolean;
@@ -323,6 +340,12 @@ export function formatRelativeTime(iso: string | null | undefined): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "—";
   const diffSec = Math.floor((Date.now() - d.getTime()) / 1000);
+  if (diffSec < 0) {
+    const ahead = Math.abs(diffSec);
+    if (ahead < 60) return "1 分钟内";
+    if (ahead < 3600) return `${Math.floor(ahead / 60)} 分钟后`;
+    if (ahead < 86400) return `${Math.floor(ahead / 3600)} 小时后`;
+  }
   if (diffSec < 60 && diffSec >= 0) return "刚刚";
   if (diffSec < 3600 && diffSec > 0) return `${Math.floor(diffSec / 60)} 分钟前`;
   if (diffSec < 86400 && diffSec > 0) return `${Math.floor(diffSec / 3600)} 小时前`;

@@ -17,6 +17,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { useToast } from "@/components/AppShell";
+import { SchedulerSettingsPanel } from "@/components/SchedulerSettingsPanel";
 import {
   addBlacklistRule,
   deleteBlacklistRule,
@@ -24,6 +25,7 @@ import {
   fetchBlacklist,
   fetchNegativeSamples,
   fetchPreferences,
+  fetchScheduler,
   fetchSources,
   formatRelativeTime,
   savePreferenceProfile,
@@ -34,6 +36,7 @@ import type {
   BlacklistRule,
   NegativeSample,
   PreferenceProfile,
+  SchedulerStatus,
   SourceHealth,
 } from "@/lib/types";
 
@@ -61,20 +64,25 @@ export default function SourcesAndCalibrationPage() {
   const [editingSource, setEditingSource] = useState<string | null>(null);
   const [configDraftText, setConfigDraftText] = useState("");
   const [savingConfig, setSavingConfig] = useState(false);
+  const [schedulerStatus, setSchedulerStatus] = useState<SchedulerStatus | null>(null);
 
   const loadAll = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const [srcRes, blRes, negRes, prefRes] = await Promise.all([
+      const [srcRes, blRes, negRes, prefRes, schedRes] = await Promise.all([
         fetchSources(),
         fetchBlacklist(false),
         fetchNegativeSamples(),
         fetchPreferences().catch(() => null),
+        fetchScheduler().catch(() => null),
       ]);
       setSources(srcRes.items);
       setBlacklist(blRes.items);
       setNegSamples(negRes.items);
+      if (schedRes) {
+        setSchedulerStatus(schedRes);
+      }
       if (prefRes) {
         setPrefProfile(prefRes.profile);
         setPrefSummaryDraft(prefRes.profile?.summary_md || "");
@@ -252,6 +260,12 @@ export default function SourcesAndCalibrationPage() {
           {error}
         </div>
       )}
+
+      {/* 0. Auto Trigger & Schedule Settings */}
+      <SchedulerSettingsPanel
+        initialStatus={schedulerStatus}
+        onSaved={(updated) => setSchedulerStatus(updated)}
+      />
 
       {/* 1. Sources Health Matrix */}
       <section className="rounded-2xl bg-[#0F1623] border border-slate-800/80 p-5 space-y-4">

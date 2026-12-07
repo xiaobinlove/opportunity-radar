@@ -626,6 +626,14 @@ class BaseRepository(ABC):
     @abstractmethod
     def get_source_quality_metrics(self) -> dict[str, dict[str, Any]]: ...
 
+    @abstractmethod
+    def get_app_setting(self, setting_key: str) -> dict[str, Any] | None: ...
+
+    @abstractmethod
+    def upsert_app_setting(
+        self, setting_key: str, value_json: dict[str, Any]
+    ) -> dict[str, Any]: ...
+
 
 class PostgresRepository(BaseRepository):
     """基于直连 PostgreSQL + pgvector 的自托管持久化仓库（VPS 推荐主方案）。"""
@@ -1886,6 +1894,50 @@ class PostgresRepository(BaseRepository):
         with self.pool.connection() as conn:
             rows = conn.execute(sql).fetchall()
         return _aggregate_platform_quality([_normalize_pg_row(r) for r in rows])
+
+    def get_app_setting(self, setting_key: str) -> dict[str, Any] | None:
+        sql = """
+            SELECT setting_key, value_json, updated_at
+            FROM public.app_settings
+            WHERE setting_key = %s
+            LIMIT 1
+        """
+        try:
+            with self.pool.connection() as conn:
+                row = conn.execute(sql, (setting_key,)).fetchone()
+            return _normalize_pg_row(row) if row else None
+        except Exception as exc:
+            err_msg = str(exc)
+            if "app_settings" in err_msg or "UndefinedTable" in err_msg:
+                logger.warning("app_settings 表尚未创建，返回默认配置: %s", exc)
+                return None
+            raise
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def upsert_app_setting(
+        self, setting_key: str, value_json: dict[str, Any]
+    ) -> dict[str, Any]:
+        from psycopg.types.json import Jsonb
+
+        sql = """
+            INSERT INTO public.app_settings (setting_key, value_json, updated_at)
+            VALUES (%s, %s, now())
+            ON CONFLICT (setting_key) DO UPDATE SET
+                value_json = EXCLUDED.value_json,
+                updated_at = now()
+            RETURNING setting_key, value_json, updated_at
+        """
+        with self.pool.connection() as conn:
+            with conn.transaction():
+                row = conn.execute(
+                    sql, (setting_key, Jsonb(dict(value_json or {})))
+                ).fetchone()
+        return _normalize_pg_row(row)
 
 
 class SupabaseRepository(BaseRepository):
@@ -3592,6 +3644,44 @@ class SupabaseRepository(BaseRepository):
         )
         return _aggregate_platform_quality(resp.data or [])
 
+    def get_app_setting(self, setting_key: str) -> dict[str, Any] | None:
+        try:
+            resp = (
+                self.client.table("app_settings")
+                .select("*")
+                .eq("setting_key", setting_key)
+                .limit(1)
+                .execute()
+            )
+            rows = resp.data or []
+            return rows[0] if rows else None
+        except Exception as exc:
+            if "app_settings" in str(exc):
+                logger.warning("app_settings 表尚未创建，返回默认配置: %s", exc)
+                return None
+            raise
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def upsert_app_setting(
+        self, setting_key: str, value_json: dict[str, Any]
+    ) -> dict[str, Any]:
+        payload = {
+            "setting_key": setting_key,
+            "value_json": dict(value_json or {}),
+            "updated_at": _iso_now(),
+        }
+        resp = (
+            self.client.table("app_settings")
+            .upsert(payload, on_conflict="setting_key")
+            .execute()
+        )
+        return (resp.data or [payload])[0]
+
 
 class InMemoryRepository(BaseRepository):
     """内存仓库：用于 --dry-run 本地调试与单元测试，无需外部数据库。"""
@@ -3604,6 +3694,7 @@ class InMemoryRepository(BaseRepository):
         self.opportunity_reports: dict[str, list[dict[str, Any]]] = {}
         self.digest_editions: dict[str, dict[str, Any]] = {}
         self.preference_profiles: dict[str, dict[str, Any]] = {}
+        self.app_settings: dict[str, dict[str, Any]] = {}
         self.pipeline_runs: dict[str, dict[str, Any]] = {}
         self.blacklist: list[str] = list(
             initial_blacklist
@@ -4296,6 +4387,21 @@ class InMemoryRepository(BaseRepository):
 
     def get_source_quality_metrics(self) -> dict[str, dict[str, Any]]:
         return _aggregate_platform_quality(list(self.opportunities.values()))
+
+    def get_app_setting(self, setting_key: str) -> dict[str, Any] | None:
+        item = self.app_settings.get(setting_key)
+        return dict(item) if item else None
+
+    def upsert_app_setting(
+        self, setting_key: str, value_json: dict[str, Any]
+    ) -> dict[str, Any]:
+        row = {
+            "setting_key": setting_key,
+            "value_json": dict(value_json or {}),
+            "updated_at": _iso_now(),
+        }
+        self.app_settings[setting_key] = row
+        return dict(row)
 
 
 def create_repository(settings: Settings, dry_run: bool = False) -> BaseRepository:

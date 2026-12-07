@@ -58,3 +58,11 @@ class DigestPatchRequest(BaseModel):
 
 class DigestTelegramPublishRequest(BaseModel):
     custom_html: str | None = Field(default=None, max_length=6000)
+
+
+class SchedulerConfigUpdateRequest(BaseModel):
+    enabled: bool | None = None
+    cron: str | None = Field(default=None, min_length=5, max_length=64)
+    timezone: str | None = Field(default=None, min_length=1, max_length=64)
+    weekly_digest_enabled: bool | None = None
+    weekly_digest_cron: str | None = Field(default=None, min_length=5, max_length=64)

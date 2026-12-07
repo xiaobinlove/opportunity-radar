@@ -15,7 +15,8 @@ import {
   SlidersHorizontal,
 } from "lucide-react";
 import { fetchHealth } from "@/lib/api";
-import type { HealthResponse } from "@/lib/types";
+import { formatCronHuman } from "@/lib/cron";
+import type { HealthResponse, SchedulerStatus } from "@/lib/types";
 
 type ToastTone = "info" | "success" | "error";
 
@@ -83,8 +84,19 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         }
       })
       .catch(() => {});
+
+    const onSchedulerUpdated = (evt: Event) => {
+      const customEvt = evt as CustomEvent<SchedulerStatus>;
+      if (customEvt.detail) {
+        setHealth((prev) =>
+          prev ? { ...prev, scheduler: customEvt.detail } : prev
+        );
+      }
+    };
+    window.addEventListener("radar:scheduler-updated", onSchedulerUpdated);
     return () => {
       active = false;
+      window.removeEventListener("radar:scheduler-updated", onSchedulerUpdated);
     };
   }, [isPublicShowcase]);
 
@@ -192,8 +204,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 </div>
                 <div className="flex items-center justify-between text-slate-400">
                   <span>定时调度</span>
-                  <span
-                    className={`font-medium ${
+                  <Link
+                    href="/sources"
+                    className={`font-medium hover:underline ${
                       health.scheduler.is_running
                         ? "text-amber-300"
                         : health.scheduler.enabled
@@ -204,9 +217,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                     {health.scheduler.is_running
                       ? "采集中..."
                       : health.scheduler.enabled
-                      ? health.scheduler.cron
-                      : "已暂停"}
-                  </span>
+                      ? formatCronHuman(health.scheduler.cron)
+                      : "已关闭"}
+                  </Link>
                 </div>
               </>
             )}

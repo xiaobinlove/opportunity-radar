@@ -26,6 +26,7 @@ from api.schemas import (
     ManualRunRequest,
     OpportunityPatchRequest,
     PreferenceProfileUpdateRequest,
+    SchedulerConfigUpdateRequest,
     SourceToggleRequest,
 )
 from config.settings import Settings, get_settings, load_sources_config
@@ -116,9 +117,7 @@ def create_app(
     publisher_factory: Callable[[Settings, BaseRepository], Any] | None = None,
 ) -> FastAPI:
     resolved_settings = settings or get_settings()
-    should_start_scheduler = (
-        resolved_settings.scheduler_enabled if enable_scheduler is None else enable_scheduler
-    )
+    should_start_scheduler = True if enable_scheduler is None else enable_scheduler
 
     @asynccontextmanager
     async def lifespan(app_instance: FastAPI):
@@ -157,6 +156,20 @@ def create_app(
             pipeline_runner=pipeline_runner,
             weekly_digest_runner=_default_weekly_digest_runner,
         )
+        try:
+            saved_sched = repo.get_app_setting("scheduler")
+            if saved_sched and isinstance(saved_sched.get("value_json"), dict):
+                cfg_val = saved_sched["value_json"]
+                scheduler.update_config(
+                    enabled=cfg_val.get("enabled"),
+                    cron=cfg_val.get("cron"),
+                    timezone=cfg_val.get("timezone"),
+                    weekly_digest_enabled=cfg_val.get("weekly_digest_enabled"),
+                    weekly_digest_cron=cfg_val.get("weekly_digest_cron"),
+                )
+                logger.info("已从数据库加载自定义定时调度配置。")
+        except Exception as exc:
+            logger.warning("加载数据库调度配置失败，沿用环境变量默认配置: %s", exc)
         app_instance.state.scheduler = scheduler
         if should_start_scheduler:
             scheduler.start()
@@ -451,6 +464,34 @@ def create_app(
             "message": "Pipeline run started in background",
             "scheduler": scheduler.status(),
         }
+
+    @application.get("/api/scheduler", dependencies=[Depends(verify_api_token)])
+    def get_scheduler_config(
+        scheduler: RadarScheduler = Depends(get_scheduler),
+    ) -> dict[str, Any]:
+        return scheduler.status()
+
+    @application.patch("/api/scheduler", dependencies=[Depends(verify_api_token)])
+    def update_scheduler_config(
+        payload: SchedulerConfigUpdateRequest,
+        repo: BaseRepository = Depends(get_repository),
+        scheduler: RadarScheduler = Depends(get_scheduler),
+    ) -> dict[str, Any]:
+        try:
+            updated = scheduler.update_config(
+                enabled=payload.enabled,
+                cron=payload.cron,
+                timezone=payload.timezone,
+                weekly_digest_enabled=payload.weekly_digest_enabled,
+                weekly_digest_cron=payload.weekly_digest_cron,
+            )
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=str(exc),
+            ) from exc
+        repo.upsert_app_setting("scheduler", scheduler.export_config())
+        return updated
 
     @application.get("/api/blacklist", dependencies=[Depends(verify_api_token)])
     def get_blacklist(
