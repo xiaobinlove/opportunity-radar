@@ -136,7 +136,7 @@ docker compose --profile app --profile prod up -d --build
   - **公开商业情报展示墙（`/digest`、`GET /api/public/digest`）**：免鉴权只读页面，`is_public` 默认 `false` 且接口采用严格白名单脱敏（剥离 `user_notes` / `embedding` / `evidence_urls` / `telegram_message_id`）。
 - **v1.1（已完成）**：
   - **管理台内置密码保护（`ADMIN_PASSWORD`）**：基于 Next.js Edge Middleware + HMAC-SHA256 `HttpOnly` Cookie 拦截全部管理页（`/login` 登录），始终放行 `/digest` 公开页与 `/api/public/*`；
-  - **免费高信噪比数据源扩容 & Apify 智能省钱**：新增 `HackerNewsCollector`（`Ask HN` / `Show HN`）与 `ProductHuntCollector`（Atom Feed），扩充 Shopify 12 款 / Chrome 9 款差评标的池并支持按日轮换（`rotation_batch_size`）与冷却周期（`min_interval_hours: 48`）；
+  - **免费高信噪比数据源扩容 & Apify 智能省钱**：新增 `HackerNewsCollector`（`Ask HN` / `Show HN`）与 `ProductHuntCollector`（Atom Feed），扩充 Shopify 12 款 / Chrome 9 款差评标的池并启用有状态游标轮换（`rotation_cursor`）与自适应动态冷却退避（空跑 `24h → 48h → 96h → 168h` 指数拉长，高产自动回弹）；
   - **真实成本记账与每日预算熔断（`DAILY_BUDGET_USD`）**：累计每次 LLM Token 与采集调用估算花销写入 `pipeline_runs.estimated_cost_usd`，超额自动跳过付费链路并告警；
   - **在线数据源调优 & 周报定时草稿**：`/sources` 新增 JSON 参数编辑器且不覆盖重启同步；新增每周日定时生成周报草稿并向私域 Bot 发送审稿提醒。
 

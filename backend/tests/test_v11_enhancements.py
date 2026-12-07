@@ -14,7 +14,13 @@ from collectors.apify_collector import ApifyCollector
 from collectors.community_collector import HackerNewsCollector, ProductHuntCollector
 from config.settings import GlobalSourceConfig, Settings, SourceConfig
 from db.repository import InMemoryRepository
-from main import _apply_db_source_overrides, _is_source_in_cooldown, run_collectors, run_pipeline
+from main import (
+    _apply_db_source_overrides,
+    _is_source_in_cooldown,
+    compute_adaptive_source_update,
+    run_collectors,
+    run_pipeline,
+)
 from pipeline.llm_client import LLMClient
 
 
@@ -257,3 +263,74 @@ def test_weekly_digest_scheduler_registers_job() -> None:
     status = asyncio.run(_run())
     assert status["weekly_digest_enabled"] is True
     assert status["next_weekly_digest_time"] is not None
+
+
+def test_adaptive_cooldown_backoff_recovery_and_cursor_rotation() -> None:
+    base_src = SourceConfig(
+        name="shopify_app_low_ratings",
+        platform="shopify_app_store",
+        collector="apify",
+        enabled=True,
+        params={
+            "apify_actor": "automation-lab/shopify-app-store-reviews-scraper",
+            "rotation_batch_size": 4,
+            "adaptive_cooldown": True,
+            "min_interval_hours": 24,
+            "max_interval_hours": 168,
+            "active_insert_threshold": 3,
+            "actor_input": {
+                "appSlugs": [f"app{i}" for i in range(1, 13)],
+                "maxReviews": 30,
+            },
+        },
+    )
+
+    # 第 1 次空跑：24h -> 48h，游标 0 -> 4
+    p1 = compute_adaptive_source_update(base_src, collected=10, inserted=0)
+    assert p1 is not None
+    assert p1["_adaptive"]["current_interval_hours"] == 48.0
+    assert p1["_adaptive"]["consecutive_empty_runs"] == 1
+    assert p1["_adaptive"]["rotation_cursor"] == 4
+    assert p1["_adaptive"]["total_targets"] == 12
+
+    # 验证 ApifyCollector 读取游标 4 并切出 app5..app8，同时不透传 _adaptive
+    src2 = base_src.model_copy(update={"params": p1})
+    batch2 = ApifyCollector(src2, GlobalSourceConfig(), Settings())._build_actor_input()
+    assert batch2["appSlugs"] == ["app5", "app6", "app7", "app8"]
+    assert "_adaptive" not in batch2
+    assert "adaptive_cooldown" not in batch2
+
+    # 连续空跑退避至封顶 168h（48 -> 96 -> 168），游标 4 -> 8 -> 0 回绕
+    p2 = compute_adaptive_source_update(src2, collected=10, inserted=0)
+    assert p2 is not None
+    assert p2["_adaptive"]["current_interval_hours"] == 96.0
+    assert p2["_adaptive"]["rotation_cursor"] == 8
+
+    src3 = base_src.model_copy(update={"params": p2})
+    p3 = compute_adaptive_source_update(src3, collected=10, inserted=0)
+    assert p3 is not None
+    assert p3["_adaptive"]["current_interval_hours"] == 168.0
+    assert p3["_adaptive"]["consecutive_empty_runs"] == 3
+    assert p3["_adaptive"]["rotation_cursor"] == 0
+
+    # 验证 _is_source_in_cooldown 读取 _adaptive.current_interval_hours=168
+    now = datetime.now(timezone.utc)
+    src4 = base_src.model_copy(update={"params": p3})
+    in_cd, remain = _is_source_in_cooldown(
+        src4, {"last_run_at": (now - timedelta(hours=100)).isoformat()}, now=now
+    )
+    assert in_cd is True
+    assert remain == 68.0
+
+    # 温和回弹：0 < inserted < 3 -> 168 * 0.75 = 126.0
+    p4 = compute_adaptive_source_update(src4, collected=8, inserted=1)
+    assert p4 is not None
+    assert p4["_adaptive"]["current_interval_hours"] == 126.0
+    assert p4["_adaptive"]["consecutive_empty_runs"] == 0
+
+    # 活跃回弹：inserted >= 3 -> 重置回基础值 24.0
+    src5 = base_src.model_copy(update={"params": p4})
+    p5 = compute_adaptive_source_update(src5, collected=12, inserted=5)
+    assert p5 is not None
+    assert p5["_adaptive"]["current_interval_hours"] == 24.0
+    assert p5["_adaptive"]["last_adjustment"] == "reset_active"

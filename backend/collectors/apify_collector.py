@@ -20,17 +20,29 @@ INTERNAL_PARAM_KEYS = {
     "min_review_chars",
     "rotation_batch_size",
     "min_interval_hours",
+    "max_interval_hours",
+    "active_insert_threshold",
+    "adaptive_cooldown",
+    "_adaptive",
 }
 LIMIT_KEYS = ("maxItems", "maxReviews", "maxReviewsPerApp", "maxReviewsPerExtension")
 
 
-def _rotate_targets(items: list[Any], batch_size: int, ordinal: int) -> list[Any]:
-    """按日期序数确定性轮换切出本批次标的，避免每日重复抓取同一小批标的。"""
+def _slice_by_cursor(items: list[Any], batch_size: int, cursor: int) -> list[Any]:
+    """从游标位置开始连续切出 batch_size 个标的（到达尾部自动回绕）。"""
     if batch_size <= 0 or len(items) <= batch_size:
         return list(items)
     total = len(items)
-    start = (ordinal * batch_size) % total
+    start = cursor % total
     return [items[(start + i) % total] for i in range(batch_size)]
+
+
+def _rotate_targets(items: list[Any], batch_size: int, ordinal: int) -> list[Any]:
+    """按日期序数确定性轮换切出本批次标的（无状态游标兜底）。"""
+    if batch_size <= 0 or len(items) <= batch_size:
+        return list(items)
+    start = (ordinal * batch_size) % len(items)
+    return _slice_by_cursor(items, batch_size, start)
 
 
 def _append_query_param(url: str, key: str, value: str) -> str:
@@ -66,13 +78,28 @@ class ApifyCollector(BaseCollector):
                 batch_size = int(batch_raw)
             except (TypeError, ValueError):
                 batch_size = 0
+            adaptive_state = self.params.get("_adaptive")
+            has_cursor = (
+                ordinal is None
+                and isinstance(adaptive_state, dict)
+                and adaptive_state.get("rotation_cursor") is not None
+            )
+            cursor_val = 0
+            if has_cursor:
+                try:
+                    cursor_val = int(adaptive_state["rotation_cursor"])
+                except (TypeError, ValueError):
+                    has_cursor = False
             day_ordinal = (
                 ordinal if ordinal is not None else datetime.now(timezone.utc).toordinal()
             )
             for list_key in ("appSlugs", "startUrls"):
                 val = actor_input.get(list_key)
                 if isinstance(val, list) and len(val) > batch_size > 0:
-                    actor_input[list_key] = _rotate_targets(val, batch_size, day_ordinal)
+                    if has_cursor:
+                        actor_input[list_key] = _slice_by_cursor(val, batch_size, cursor_val)
+                    else:
+                        actor_input[list_key] = _rotate_targets(val, batch_size, day_ordinal)
 
         has_limit_key = False
         for key in LIMIT_KEYS:

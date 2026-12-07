@@ -33,8 +33,13 @@ def _is_source_in_cooldown(
     *,
     now: datetime | None = None,
 ) -> tuple[bool, float]:
-    """检查数据源是否仍在 min_interval_hours 冷却期内，返回 (是否跳过, 剩余小时数)。"""
-    raw_interval = src.params.get("min_interval_hours")
+    """检查数据源是否仍在动态/静态冷却期内，返回 (是否跳过, 剩余小时数)。"""
+    adaptive = src.params.get("_adaptive") if isinstance(src.params.get("_adaptive"), dict) else {}
+    raw_interval = (
+        adaptive.get("current_interval_hours")
+        if src.params.get("adaptive_cooldown") and adaptive.get("current_interval_hours") is not None
+        else src.params.get("min_interval_hours")
+    )
     if raw_interval is None or not db_row:
         return False, 0.0
     try:
@@ -53,6 +58,97 @@ def _is_source_in_cooldown(
     if elapsed_hours < interval_hours:
         return True, round(interval_hours - elapsed_hours, 1)
     return False, 0.0
+
+
+def compute_adaptive_source_update(
+    src: SourceConfig,
+    *,
+    collected: int,
+    inserted: int,
+    now: datetime | None = None,
+) -> dict[str, Any] | None:
+    """根据单源本次采集效果计算新的动态冷却时长与有状态轮换游标。"""
+    params = dict(src.params)
+    adaptive_enabled = bool(params.get("adaptive_cooldown"))
+    try:
+        batch_size = int(params.get("rotation_batch_size") or 0)
+    except (TypeError, ValueError):
+        batch_size = 0
+
+    if not adaptive_enabled and batch_size <= 0:
+        return None
+
+    ref_now = now or datetime.now(timezone.utc)
+    prev_adaptive = dict(params.get("_adaptive") or {}) if isinstance(params.get("_adaptive"), dict) else {}
+    new_adaptive = dict(prev_adaptive)
+
+    # 1. 有状态游标推进（只要开启 rotation_batch_size 且标的池长度大于 batch_size）
+    actor_input = params.get("actor_input") if isinstance(params.get("actor_input"), dict) else {}
+    total_targets = 0
+    for key in ("appSlugs", "startUrls"):
+        val = actor_input.get(key)
+        if isinstance(val, list) and len(val) > 0:
+            total_targets = len(val)
+            break
+
+    if total_targets > batch_size > 0:
+        try:
+            prev_cursor = int(prev_adaptive.get("rotation_cursor") or 0)
+        except (TypeError, ValueError):
+            prev_cursor = 0
+        new_adaptive["rotation_cursor"] = (prev_cursor + batch_size) % total_targets
+        new_adaptive["total_targets"] = total_targets
+
+    # 2. 自适应冷却退避 / 活跃回弹
+    if adaptive_enabled:
+        try:
+            base = max(1.0, float(params.get("min_interval_hours") or 24.0))
+        except (TypeError, ValueError):
+            base = 24.0
+        try:
+            cap = max(base, float(params.get("max_interval_hours") or 168.0))
+        except (TypeError, ValueError):
+            cap = 168.0
+        try:
+            threshold = max(1, int(params.get("active_insert_threshold") or 3))
+        except (TypeError, ValueError):
+            threshold = 3
+        try:
+            cur_interval = float(prev_adaptive.get("current_interval_hours") or base)
+        except (TypeError, ValueError):
+            cur_interval = base
+        try:
+            empty_runs = int(prev_adaptive.get("consecutive_empty_runs") or 0)
+        except (TypeError, ValueError):
+            empty_runs = 0
+
+        if inserted >= threshold:
+            empty_runs = 0
+            next_interval = base
+            adjustment = "reset_active"
+        elif inserted > 0:
+            empty_runs = 0
+            next_interval = max(base, round(cur_interval * 0.75, 1))
+            adjustment = "gentle_recover"
+        else:
+            empty_runs += 1
+            next_interval = min(cap, round(max(cur_interval, base) * 2.0, 1))
+            adjustment = "backoff_empty"
+
+        new_adaptive.update(
+            {
+                "current_interval_hours": next_interval,
+                "consecutive_empty_runs": empty_runs,
+                "last_adjustment": adjustment,
+                "next_eligible_at": (ref_now + timedelta(hours=next_interval)).isoformat(),
+            }
+        )
+
+    new_adaptive["last_collected"] = int(collected)
+    new_adaptive["last_inserted"] = int(inserted)
+    new_adaptive["updated_at"] = ref_now.isoformat()
+    params["_adaptive"] = new_adaptive
+    return params
 
 
 def _estimate_collector_cost(src: SourceConfig, collected_count: int) -> float:
@@ -152,12 +248,27 @@ async def run_collectors(
             inserted_cnt = len(inserted)
             total_collected += collected_cnt
             total_inserted += inserted_cnt
-            source_stats[src.name] = {
+            stat_entry: dict[str, Any] = {
                 "platform": src.platform,
                 "collected": collected_cnt,
                 "inserted": inserted_cnt,
                 "error": None,
             }
+            updated_params = compute_adaptive_source_update(
+                src, collected=collected_cnt, inserted=inserted_cnt
+            )
+            if updated_params is not None:
+                try:
+                    repository.update_source_config(src.name, config_json=updated_params)
+                    adaptive_meta = updated_params.get("_adaptive") or {}
+                    if "current_interval_hours" in adaptive_meta:
+                        stat_entry["adaptive_interval_hours"] = adaptive_meta["current_interval_hours"]
+                    if "rotation_cursor" in adaptive_meta:
+                        stat_entry["rotation_cursor"] = adaptive_meta["rotation_cursor"]
+                except Exception as exc:
+                    logger.warning("持久化数据源 %s 自适应状态失败: %s", src.name, exc)
+
+            source_stats[src.name] = stat_entry
             logger.info(
                 "数据源 %s 完成：抓到 %d 条，URL 硬去重后新增 %d 条",
                 src.name,

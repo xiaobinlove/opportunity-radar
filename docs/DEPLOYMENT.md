@@ -124,10 +124,11 @@ docker compose --profile app up -d
   - `github_trending_ai_tools`（GitHub Trending + README 摘要）
   - `hackernews_pain_points`（Algolia HN 官方免费 API：`Ask HN` / `Show HN`）
   - `producthunt_daily_launches`（Product Hunt 官方 Atom Feed）
-- **Apify 差评源（自动轮换 + 冷却省钱）**：
-  - `shopify_app_low_ratings`：12 款热门插件每日按 `rotation_batch_size: 4` 轮换，`min_interval_hours: 48` 冷却。
-  - `chrome_web_store_low_ratings`：9 款插件每日按 `rotation_batch_size: 3` 轮换，`min_interval_hours: 48` 冷却。
-- **Web 在线编辑**：进入 `/sources` 点击任意数据源右侧的 **「参数」** 按钮即可修改 JSON 配置（如 `min_interval_hours`、`rotation_batch_size`、`subreddits`、`appSlugs`），保存后写入 PostgreSQL `sources_config` 并即时生效，重启不会被 `sources.yaml` 覆盖。
+- **Apify 差评源（有状态游标轮换 + 自适应动态冷却退避）**：
+  - `shopify_app_low_ratings`：12 款热门插件每次按 `rotation_batch_size: 4` 推进 `rotation_cursor` 轮换抓取（避免跳过任何标的）；
+  - `chrome_web_store_low_ratings`：9 款插件每次按 `rotation_batch_size: 3` 推进游标轮换抓取；
+  - **动态调频机制（`adaptive_cooldown: true`）**：基础冷却 `min_interval_hours: 24`，上限 `max_interval_hours: 168`（7 天）。若本次去重后 `inserted == 0`（空跑），冷却时长自动指数翻倍（`24h → 48h → 96h → 168h`）；若 `0 < inserted < 3` 则温和回弹 `×0.75`；若 `inserted >= 3` 则立即重置回基础冷却 `24h`，全自动避开低频插件空跑浪费，并可在 `/sources` 实时查看当前冷却时长、连续空跑次数与游标进度。
+- **Web 在线编辑**：进入 `/sources` 点击任意数据源右侧的 **「参数」** 按钮即可修改 JSON 配置（如 `min_interval_hours`、`max_interval_hours`、`rotation_batch_size`、`subreddits`、`appSlugs`），保存后写入 PostgreSQL `sources_config` 并即时生效，重启不会被 `sources.yaml` 覆盖。
 
 ---
 

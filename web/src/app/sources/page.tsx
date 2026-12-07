@@ -203,6 +203,21 @@ export default function SourcesAndCalibrationPage() {
                 const m = src.metrics;
                 const lowQuality = m.triage_total_7d >= 10 && m.avg_pass_rate < 3.0;
                 const isEditing = editingSource === src.source_name;
+                const cfgObj = (src.config_json || {}) as Record<string, unknown>;
+                const adaptive = (cfgObj._adaptive || null) as {
+                  current_interval_hours?: number;
+                  consecutive_empty_runs?: number;
+                  rotation_cursor?: number;
+                  total_targets?: number;
+                  next_eligible_at?: string;
+                } | null;
+                const staticInterval =
+                  typeof cfgObj.min_interval_hours === "number"
+                    ? cfgObj.min_interval_hours
+                    : null;
+                const activeInterval =
+                  adaptive?.current_interval_hours ?? staticInterval;
+                const emptyRuns = adaptive?.consecutive_empty_runs || 0;
                 return (
                   <React.Fragment key={src.source_name}>
                     <tr className="hover:bg-slate-800/25">
@@ -256,7 +271,36 @@ export default function SourcesAndCalibrationPage() {
                         </div>
                       </td>
                       <td className="py-3.5 pr-4 text-slate-400 whitespace-nowrap">
-                        {formatRelativeTime(src.last_run_at)}
+                        <div>{formatRelativeTime(src.last_run_at)}</div>
+                        {(activeInterval !== null || adaptive?.total_targets) && (
+                          <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[10px]">
+                            {activeInterval !== null && (
+                              <span
+                                className={`px-1.5 py-0.5 rounded border ${
+                                  emptyRuns > 0
+                                    ? "bg-amber-500/10 border-amber-500/30 text-amber-300"
+                                    : "bg-slate-800/80 border-slate-700 text-slate-300"
+                                }`}
+                                title={
+                                  adaptive?.next_eligible_at
+                                    ? `下次可抓取: ${adaptive.next_eligible_at}`
+                                    : undefined
+                                }
+                              >
+                                {emptyRuns > 0
+                                  ? `空跑×${emptyRuns} → 退避 ${activeInterval}h`
+                                  : `冷却 ${activeInterval}h`}
+                              </span>
+                            )}
+                            {typeof adaptive?.rotation_cursor === "number" &&
+                              typeof adaptive?.total_targets === "number" &&
+                              adaptive.total_targets > 0 && (
+                                <span className="px-1.5 py-0.5 rounded bg-cyan-500/10 border border-cyan-500/30 text-cyan-300 font-mono">
+                                  游标 {adaptive.rotation_cursor}/{adaptive.total_targets}
+                                </span>
+                              )}
+                          </div>
+                        )}
                       </td>
                       <td className="py-3.5 text-right whitespace-nowrap">
                         <div className="inline-flex items-center gap-2">

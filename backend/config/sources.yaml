@@ -116,14 +116,17 @@ sources:
     platform: shopify_app_store
     collector: apify
     enabled: true
-    description: "高收费 Shopify 插件的 1-3 星最新差评（12 款热门插件每日 4 个轮换 + 48 小时冷却）"
+    description: "高收费 Shopify 插件的 1-3 星最新差评（12 款热门插件游标轮换 + 自适应动态冷却 24h–168h）"
     params:
       apify_actor: "automation-lab/shopify-app-store-reviews-scraper"
       hard_max_items: 30
       max_star_rating: 3
       min_review_chars: 60
       rotation_batch_size: 4
-      min_interval_hours: 48
+      adaptive_cooldown: true
+      min_interval_hours: 24
+      max_interval_hours: 168
+      active_insert_threshold: 3
       actor_input:
         appSlugs:
           - "klaviyo-email-marketing"
@@ -146,14 +149,17 @@ sources:
     platform: chrome_web_store
     collector: apify
     enabled: true
-    description: "高频效率/跨境/AI Chrome 插件 1-3 星最新差评（9 款插件每批 3 个轮换 + 48 小时冷却）"
+    description: "高频效率/跨境/AI Chrome 插件 1-3 星最新差评（9 款插件游标轮换 + 自适应动态冷却 24h–168h）"
     params:
       apify_actor: "automation-lab/chrome-web-store-reviews-scraper"
       hard_max_items: 30
       max_star_rating: 3
       min_review_chars: 60
       rotation_batch_size: 3
-      min_interval_hours: 48
+      adaptive_cooldown: true
+      min_interval_hours: 24
+      max_interval_hours: 168
+      active_insert_threshold: 3
       actor_input:
         startUrls:
           - url: "https://chromewebstore.google.com/detail/grammarly-ai-writing-and/kbfnbcaeplbcioakkpcpgfkobkghlhen/reviews"
