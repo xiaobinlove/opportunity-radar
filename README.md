@@ -1,6 +1,6 @@
-# Opportunity Radar（深度采集版机会雷达）
+# Opportunity Radar（深度采集与自进化版机会雷达）
 
-一个面向个人或小团队的自动化**商业机会发现与信号过滤系统**。v0.1 已跑通主流程，当前进入 **v0.2 演进阶段**，聚焦 **「微工具 / 垂直小 SaaS / 浏览器与电商插件」** 赛道，并向 **VPS 常驻服务 + Web 工作台 + Deep Dive 深挖 Agent + 半产品化情报出版** 演进。
+一个面向个人或小团队的自动化**商业机会发现、需求主题聚类与自进化决策工作台**。当前已完成 **v1.8 全栈演进**，聚焦 **「微工具 / 垂直小 SaaS / 浏览器与电商插件」** 赛道，覆盖多源深度采集、创始人画像双轴评分、需求主题聚类与 Watchlist、打分前外部事实验证、Deep Dive 联网深挖及半产品化情报出版。
 
 系统核心不是做“资讯聚合器”，而是通过**多源深度采集 → 轻量模型去噪 → 同批次 + 跨日向量语义去重与共振加权 → 强模型 5 维商业化打分（带历史负样本自校准）**，每天自动把真正具备付费信号和产品化切入路径的 Top 3–5 条机会推送到 Telegram / 飞书。
 
@@ -19,30 +19,34 @@
 ```text
 opportunity-radar/
 ├── backend/                     # Python 后端、采集管道与测试（完全自包含）
-│   ├── agents/                  # Deep Dive 联网深挖 (v0.4) & 周度聚类多渠道出版引擎 (v1.0)
-│   ├── api/                     # FastAPI REST 服务、鉴权与 APScheduler 调度器 (v0.3–v1.0)
+│   ├── agents/                  # Deep Dive 深挖 (v0.4) / 出版引擎 (v1.0) / 偏好学习 (v1.2) / 扩源 Agent (v1.8)
+│   ├── api/                     # FastAPI REST 服务、鉴权与 APScheduler 调度器 (v0.3–v1.8)
 │   ├── bot/
 │   │   └── telegram_bot.py      # Telegram Long-Polling 交互 Bot（按钮回调与动态黑名单）
-│   ├── collectors/              # 分级采集层（Tier A Reddit/GitHub · Tier B Firecrawl · Tier C Apify）
-│   ├── config/                  # settings.py（含 TELEGRAM_CHANNEL_ID）& sources.yaml
+│   ├── collectors/              # 分级采集层（Tier A Reddit/SE/WP/Discourse/HN/GitHub · Tier B Firecrawl · Tier C Apify）
+│   ├── config/                  # settings.py / founder_profile.py / sources.yaml
 │   ├── db/
-│   │   ├── migrations/          # 有序幂等 SQL 迁移（001–007：runs / reports / digests / learning / settings / signal run_id）
+│   │   ├── migrations/          # 有序幂等 SQL 迁移（001–010：覆盖全套演进表结构）
 │   │   ├── schema.sql           # PostgreSQL + pgvector 初始建表脚本
 │   │   └── repository.py        # PostgresRepository / SupabaseRepository / InMemoryRepository
 │   ├── pipeline/
-│   │   ├── llm_client.py        # 多模型路由（DeepSeek / Gemini / OpenAI 兼容）与本地 Embedding 兜底
-│   │   ├── triage.py            # 阶段 1：SaaS/插件聚焦初筛
+│   │   ├── llm_client.py        # 多模型路由（Gemini 4 / ChatGPT 中转站 / DeepSeek）与独立向量路由
+│   │   ├── triage.py            # 阶段 1：SaaS/插件聚焦初筛（硬排斥 + 误杀捞回正样本）
 │   │   ├── dedup.py             # 跨日 + 同批次向量语义去重
-│   │   ├── scorer.py            # 阶段 2：5 维产品化打分 + 历史高分负样本反例注入
-│   │   └── notifier.py          # Telegram 私域卡片 / 频道出版推文 & 飞书告警渲染
-│   ├── tests/                   # 离线单测、API、Bot、Deep Dive 与 Content Publisher 集成测试
+│   │   ├── enricher.py          # 打分前外部事实验证（Google Autocomplete / GitHub / 竞品）(v1.7)
+│   │   ├── scorer.py            # 阶段 2：双轴评分（机会质量 + 个人适配）与 2×2 象限 (v1.5/v1.7)
+│   │   ├── themes.py            # 需求主题聚类、客观证据分与 Watchlist 提醒 (v1.6)
+│   │   ├── reranker.py          # 推送前 Pairwise 相对重排与探索位保留 (v1.7)
+│   │   ├── evolution.py         # 源健康监控、Bandit ROI 与北极星指标 (v1.8)
+│   │   └── notifier.py          # Telegram / 飞书每日卡片与趋势提醒渲染
+│   ├── tests/                   # 离线单测与全栈 API 集成测试
 │   ├── Dockerfile
 │   ├── main.py                  # CLI 管道编排入口
 │   ├── pyproject.toml
 │   └── requirements.txt
-├── web/                         # Next.js 15 + Tailwind 机会工作台 (v0.3–v1.0)
+├── web/                         # Next.js 15 + Tailwind 机会工作台 (v0.3–v1.8)
 │   ├── src/
-│   │   ├── app/                 # 总览 / 探索器 / 详情页 / 出版工坊 (/studio) / 公开展示墙 (/digest) / 源健康台
+│   │   ├── app/                 # 总览 / 探索器 / 需求主题 (/themes) / 详情页 / 出版工坊 (/studio) / 公开墙 (/digest) / 调优台 (/sources)
 │   │   ├── components/          # AppShell / 雷达图 / 运行进度与诊断 / 调度与 LLM 引擎在线配置
 │   │   └── lib/                 # TypeScript 类型与 API 客户端
 │   ├── Dockerfile
@@ -151,5 +155,18 @@ docker compose --profile app --profile prod up -d --build
   - **手动运行实时进度与诊断闭环（`007_v14_signal_run_id_and_rescue.sql`）**：首页新增 5 阶段实时进度条（运行结束自动刷新）、一句话结果诊断卡（区分新发现机会 / 归并已有机会 / 全部初筛淘汰 + Top 3 淘汰理由 / 无新增信号 / 预算熔断 / 失败），并在触发间隔 `< 2h` 时弹出预期提醒；
   - **运行台账漏斗补全与信号明细下钻（`GET /api/runs/{id}/signals`）**：台账展示 `采集 → 新增 → 通过 → 入库` 全漏斗，点击任意运行可展开分源执行情况（含冷却跳过）及所有信号淘汰明细（兼容历史记录时间窗回退）；
   - **误杀捞回与初筛自学习（`POST /api/signals/{id}/rescue`）**：支持一键将误淘汰信号捞回重评（直接放行进入阶段 2 并支持仅评估待处理信号），同时自动将人工捞回正样本注入后续初筛 Prompt。
+- **v1.5（已完成）**：
+  - **创始人显式画像与 2×2 双轴决策象限（`008_v15_personal_fit_and_source_roles.sql`）**：支持在 `/sources` 配置技能栈、已有渠道、每周时间预算、目标 MRR 与硬排斥项；阶段 1 初筛提前拦截硬排斥方向，阶段 2 输出机会质量分 + 个人匹配度（`personal_fit_score` / `quadrant`），推送与探索器支持按象限筛选和综合分排序；
+  - **3 个免费高信噪比需求采集器 + 垂直行业买家 Reddit**：新增 `StackExchangeCollector`、`WordPressSupportCollector`、`DiscourseCollector`（均 Tier A 零费用）与 `reddit_vertical_buyers`；
+  - **数据源角色分层（`demand` / `supply` / `validation`）**：将 `producthunt_daily_launches` 划归 `supply` 供给侧参考库，独立展示于 `/sources` 而不消耗 AI 漏斗预算。
+- **v1.6（已完成）**：
+  - **需求主题化聚类（`009_v16_problem_themes.sql`、`backend/pipeline/themes.py`）**：跨源跨时间自动将相似机会聚合成 `problem_themes` 并计算 4 维客观证据分（证据量 / 来源多样性 / 7 日增速 / 付费证据密度），支持历史机会一键归集（`POST /api/themes/rebuild`）；
+  - **首现 / 加速 / Watchlist 提醒 & 主题工作台（`/themes`、`/themes/[id]`）**：支持新主题首现、跨源加速升温与 Watchlist 关注更新推送，并提供跨平台统一证据时间线与状态步进管理。
+- **v1.7（已完成）**：
+  - **打分前外部事实验证（`backend/pipeline/enricher.py`）**：在阶段 2 打分前并发检索 Google Autocomplete、GitHub 开源项目与 DuckDuckGo 市场竞品线索，连同结构化互动元数据注入 Prompt 并持久化至 `enrichment_json`；
+  - **推送前 Pairwise 相对排序与探索位（`backend/pipeline/reranker.py`）**：用强模型横向对比候选池产出排序理由，并在必要时保留 1 条高质量探索位机会（`is_exploration`），防止过滤气泡。
+- **v1.8（已完成）**：
+  - **行动漏斗加权 & 盲审漏报率闭环（`010_v17_v18_enrichment_audit_evolution.sql`）**：记录 `validation_outcome`（落地页 → 访谈正向 → 付费意向 → 首单）并按深度加权学习；支持随机抽检淘汰信号估算 `false_negative_rate`（误杀自动捞回）；
+  - **采集健康监控、Bandit ROI & 扩源 Agent（`backend/pipeline/evolution.py`、`backend/agents/expander.py`）**：追踪连续空抓与报错率、计算 `stars_per_dollar` 与 Thompson Sampling 预算建议，并由 `SourceExpanderAgent` 结合 WordPress 官方低分高装机扫描生成一键采纳的扩源提案；首页展示北极星指标条。
 
 详细设计与排期请查阅 [产品版本设计与项目规划（ROADMAP.md）](docs/ROADMAP.md)。

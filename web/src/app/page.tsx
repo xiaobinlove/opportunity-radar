@@ -38,6 +38,7 @@ import {
 import {
   ApiError,
   fetchDashboard,
+  fetchNorthStarMetrics,
   fetchOpportunities,
   fetchScheduler,
   formatRelativeTime,
@@ -47,6 +48,7 @@ import {
 import { formatCronHuman } from "@/lib/cron";
 import type {
   DashboardSummary,
+  NorthStarMetrics,
   Opportunity,
   RunOutcomeSummary,
   UserFeedback,
@@ -57,6 +59,7 @@ const SKIP_RECENT_RUN_WARN_KEY = "radar_skip_recent_run_warning";
 export default function DashboardPage() {
   const { pushToast } = useToast();
   const [summary, setSummary] = useState<DashboardSummary | null>(null);
+  const [northStar, setNorthStar] = useState<NorthStarMetrics | null>(null);
   const [topOpps, setTopOpps] = useState<Opportunity[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -76,12 +79,14 @@ export default function DashboardPage() {
     setLoading(true);
     setError(null);
     try {
-      const [dash, opps] = await Promise.all([
+      const [dash, opps, ns] = await Promise.all([
         fetchDashboard(7),
         fetchOpportunities({ min_score: 75, sort_by: "total_score", limit: 6 }),
+        fetchNorthStarMetrics().catch(() => null),
       ]);
       setSummary(dash);
       setTopOpps(opps.items);
+      if (ns) setNorthStar(ns);
     } catch (err) {
       setError(err instanceof Error ? err.message : "加载雷达数据失败");
     } finally {
@@ -347,6 +352,52 @@ export default function DashboardPage() {
           icon={<DollarSign className="w-4 h-4 text-slate-300" />}
         />
       </div>
+
+      {/* North Star Quality Bar (v1.8) */}
+      {northStar && (
+        <div className="rounded-2xl bg-[#0F1623] border border-cyan-500/20 p-4 grid grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+          <div className="p-3 rounded-xl bg-[#090D16] border border-slate-800/80">
+            <div className="text-slate-400">推送 Precision@5</div>
+            <div className="text-lg font-bold text-emerald-300 mt-0.5 tabular-nums">
+              {northStar.precision_at_5}%
+            </div>
+            <div className="text-[11px] text-slate-500">
+              基于近 {northStar.precision_sample_size} 条已评样本
+            </div>
+          </div>
+          <Link
+            href="/themes"
+            className="p-3 rounded-xl bg-[#090D16] hover:bg-slate-900 border border-slate-800/80 transition-colors"
+          >
+            <div className="text-slate-400">本周可立项主题</div>
+            <div className="text-lg font-bold text-cyan-300 mt-0.5 tabular-nums">
+              {northStar.weekly_actionable_themes} 个
+            </div>
+            <div className="text-[11px] text-slate-500">加速升温 / 已验证 →</div>
+          </Link>
+          <Link
+            href="/sources#audit"
+            className="p-3 rounded-xl bg-[#090D16] hover:bg-slate-900 border border-slate-800/80 transition-colors"
+          >
+            <div className="text-slate-400">盲审漏报率 (FNR)</div>
+            <div className="text-lg font-bold text-amber-300 mt-0.5 tabular-nums">
+              {northStar.false_negative_rate}%
+            </div>
+            <div className="text-[11px] text-slate-500">
+              已盲审 {northStar.audited_total} 条 · 去抽检 →
+            </div>
+          </Link>
+          <div className="p-3 rounded-xl bg-[#090D16] border border-slate-800/80">
+            <div className="text-slate-400">下游行动验证数</div>
+            <div className="text-lg font-bold text-indigo-300 mt-0.5 tabular-nums">
+              {northStar.validated_action_count} 个
+            </div>
+            <div className="text-[11px] text-slate-500">
+              异常数据源 {northStar.broken_sources_count} 个
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Category & Pipeline Runs */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">

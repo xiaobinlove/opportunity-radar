@@ -7,9 +7,15 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
 
+from config.founder_profile import format_founder_profile_for_scorer
 from config.settings import Settings
 from db.repository import BaseRepository
 from pipeline.dedup import DedupCandidate
+from pipeline.enricher import (
+    enrich_candidate_signal,
+    format_enrichment_for_scorer,
+    format_structured_signal_meta,
+)
 from pipeline.llm_client import LLMClient
 from pipeline.triage import TriagedSignal
 
@@ -44,11 +50,17 @@ SCORER_SYSTEM_PROMPT_TEMPLATE = """# Role
    - 4–7：有一定复购或按量消耗空间。
    - 0–3：一次性用完即走、纯信息资料包或一锤子人工接单（此类项目本项严控 ≤ 3 分）。
 
+# 个人匹配度评估（第二轴 personal_fit_score，0–100 分，结合下方创始人画像严格打分）
+6. **技能与技术栈契合度（skill_fit，0–30 分）**：是否能用创始人擅长或轻量 AI 编程直接做出，无需不熟悉的复杂底层技术。
+7. **渠道与冷启动契合度（channel_fit，0–25 分）**：是否能复用创始人已有受众、渠道、经验或原生应用商店低成本触达。
+8. **时间预算可行性（time_feasibility，0–25 分）**：在创始人每周可投入小时数内能否完成 MVP 开发与日常轻量运维。
+9. **个人兴趣与目标收入匹配度（interest_fit，0–20 分）**：是否符合偏好产品形态与目标 MRR 定位，且绝对未触碰硬排斥方向（若命中硬排斥项，personal_fit_score 严控 <= 40）。
+
 # 写作铁律
-- 所有判断必须基于原文事实，严禁脑补原文未提及的数据。
+- 所有判断必须基于原文事实与下方外部事实参考，严禁脑补原文未提及的数据。
 - `mvp_action` 必须具体到“先做什么载体、验证哪 1 个核心功能、去哪发并如何收第一笔钱”，禁止“做一个 AI 平台、加强营销推广”这类空话。
 - 如果本质上是伪需求、一次性体力接单或已被巨头做烂，总分必须压低到 65 分以下。
-{preference_profile_section}{dynamic_examples_section}{negative_samples_section}
+{enrichment_section}{founder_profile_section}{preference_profile_section}{dynamic_examples_section}{negative_samples_section}
 # Output Format
 严格输出以下 JSON 结构（所有字符串使用简体中文，专业术语可保留英文）：
 {{
@@ -62,6 +74,14 @@ SCORER_SYSTEM_PROMPT_TEMPLATE = """# Role
     "acquisition_clarity": 0,
     "retention_compounding": 0
   }},
+  "personal_fit_score": 0,
+  "personal_fit_breakdown": {{
+    "skill_fit": 0,
+    "channel_fit": 0,
+    "time_feasibility": 0,
+    "interest_fit": 0
+  }},
+  "personal_fit_reason": "1–2 句话客观说明该机会为什么适合或不适合当前创始人",
   "target_audience": "具体到职业、行业或平台角色的精准画像",
   "pain_point_summary": "2 句话讲清核心痛点或竞品缝隙所在，并引用原文关键证据",
   "monetization_model": "具体的收费模式与参考客单价区间（如：月订阅 $9–$19 / 按席位年付 / 一次性买断 $29）",
@@ -73,6 +93,7 @@ SCORER_SYSTEM_PROMPT_TEMPLATE = """# Role
 
 SCORER_USER_PROMPT_TEMPLATE = """- 平台：{source_platform}
 - 原文链接：{source_url}
+- 结构化互动元数据：{structured_meta}
 - 原始内容：
 \"\"\"
 {raw_content}
@@ -97,6 +118,37 @@ class OpportunityScores(BaseModel):
         )
 
 
+class PersonalFitScores(BaseModel):
+    skill_fit: int = Field(ge=0, le=30)
+    channel_fit: int = Field(ge=0, le=25)
+    time_feasibility: int = Field(ge=0, le=25)
+    interest_fit: int = Field(ge=0, le=20)
+
+    @property
+    def computed_total(self) -> int:
+        return (
+            self.skill_fit
+            + self.channel_fit
+            + self.time_feasibility
+            + self.interest_fit
+        )
+
+
+def compute_quadrant(
+    total_score: int, personal_fit_score: int | None
+) -> str | None:
+    """根据机会质量(>=75)与个人适配(>=70)划分 2×2 决策象限。"""
+    if personal_fit_score is None:
+        return None
+    if total_score >= 75 and personal_fit_score >= 70:
+        return "priority"
+    if total_score >= 75 and personal_fit_score < 70:
+        return "market_only"
+    if total_score < 75 and personal_fit_score >= 70:
+        return "niche_fit"
+    return "skip"
+
+
 class OpportunityCard(BaseModel):
     title: str
     category: Literal[
@@ -108,6 +160,10 @@ class OpportunityCard(BaseModel):
     ]
     total_score: int = 0
     scores: OpportunityScores
+    personal_fit_score: int | None = Field(default=None, ge=0, le=100)
+    personal_fit_breakdown: PersonalFitScores | None = None
+    personal_fit_reason: str | None = None
+    quadrant: Literal["priority", "market_only", "niche_fit", "skip"] | None = None
     target_audience: str
     pain_point_summary: str
     monetization_model: str
@@ -118,8 +174,12 @@ class OpportunityCard(BaseModel):
 
     @model_validator(mode="after")
     def recalculate_total_score(self) -> "OpportunityCard":
-        """强制以 5 维子分之和覆盖 total_score，防止大模型算术幻觉。"""
+        """强制以 5 维/4 维子分之和覆盖总分，并自动计算 2×2 象限。"""
         self.total_score = self.scores.computed_total
+        if self.personal_fit_breakdown is not None:
+            self.personal_fit_score = self.personal_fit_breakdown.computed_total
+        if self.personal_fit_score is not None:
+            self.quadrant = compute_quadrant(self.total_score, self.personal_fit_score)
         return self
 
 
@@ -216,16 +276,22 @@ async def score_single_candidate(
     negative_samples_text: str = "",
     preference_profile_text: str = "",
     dynamic_examples_text: str = "",
+    founder_profile_text: str = "",
+    enrichment_text: str = "",
 ) -> OpportunityCard:
     sig = candidate.triaged.raw_signal
     system_prompt = SCORER_SYSTEM_PROMPT_TEMPLATE.format(
         negative_samples_section=negative_samples_text,
         preference_profile_section=preference_profile_text,
         dynamic_examples_section=dynamic_examples_text,
+        founder_profile_section=founder_profile_text,
+        enrichment_section=enrichment_text or format_enrichment_for_scorer(None),
     )
+    structured_meta = format_structured_signal_meta(sig.get("engagement_meta"))
     user_prompt = SCORER_USER_PROMPT_TEMPLATE.format(
         source_platform=sig.get("source_platform", "unknown"),
         source_url=sig.get("url", ""),
+        structured_meta=structured_meta,
         raw_content=sig.get("raw_content", ""),
     )
     raw_json = await llm_client.chat_json(
@@ -271,6 +337,9 @@ async def run_deep_scoring(
     repository: BaseRepository,
     llm_client: LLMClient,
     settings: Settings,
+    *,
+    embeddings_out: dict[str, list[float]] | None = None,
+    enable_enrichment: bool | None = None,
 ) -> tuple[list[dict[str, Any]], int]:
     """
     阶段 2：强模型 5 维深度评分与持久化。
@@ -312,15 +381,40 @@ async def run_deep_scoring(
     if preference_profile_text:
         logger.info("阶段 2 评分已注入个人选品偏好画像。")
 
+    try:
+        founder_setting = repository.get_app_setting("founder_profile")
+        founder_raw = (
+            founder_setting.get("value_json") if isinstance(founder_setting, dict) else None
+        )
+    except Exception:
+        founder_raw = None
+    founder_profile_text = format_founder_profile_for_scorer(founder_raw)
+    logger.info("阶段 2 评分已注入创始人双轴画像基线。")
+
+    should_enrich = (
+        enable_enrichment
+        if enable_enrichment is not None
+        else (settings.enable_pre_score_enrichment and isinstance(llm_client, LLMClient))
+    )
     semaphore = asyncio.Semaphore(max(1, settings.scorer_concurrency))
     created_opportunities: list[dict[str, Any]] = []
     error_count = 0
 
-    async def _worker(cand: DedupCandidate) -> None:
+    async def _worker(idx: int, cand: DedupCandidate) -> None:
         nonlocal error_count
         sig = cand.triaged.raw_signal
         async with semaphore:
             try:
+                enrichment_data: dict[str, Any] | None = None
+                if should_enrich and idx < max(0, int(settings.enrichment_max_candidates)):
+                    try:
+                        enrichment_data = await enrich_candidate_signal(
+                            sig, str(cand.triaged.triage.core_evidence or "")
+                        )
+                    except Exception as exc:
+                        logger.debug("Pre-score Enrichment 跳过: %s", exc)
+                enrichment_text = format_enrichment_for_scorer(enrichment_data)
+
                 pos_matches: list[dict[str, Any]] = []
                 neg_matches: list[dict[str, Any]] = []
                 if cand.embedding:
@@ -350,6 +444,8 @@ async def run_deep_scoring(
                     negative_samples_text=negative_samples_text,
                     preference_profile_text=preference_profile_text,
                     dynamic_examples_text=dynamic_examples_text,
+                    founder_profile_text=founder_profile_text,
+                    enrichment_text=enrichment_text,
                 )
                 now_iso = datetime.now(timezone.utc).isoformat()
                 evidence_urls, platforms, mention_count = _collect_merged_metadata(cand, now_iso)
@@ -360,6 +456,15 @@ async def run_deep_scoring(
                     "category": card.category,
                     "total_score": card.total_score,
                     "scores": card.scores.model_dump(),
+                    "personal_fit_score": card.personal_fit_score,
+                    "personal_fit_breakdown": (
+                        card.personal_fit_breakdown.model_dump()
+                        if card.personal_fit_breakdown
+                        else None
+                    ),
+                    "personal_fit_reason": card.personal_fit_reason,
+                    "quadrant": card.quadrant,
+                    "enrichment_json": enrichment_data,
                     "target_audience": card.target_audience,
                     "pain_point_summary": card.pain_point_summary,
                     "monetization_model": card.monetization_model,
@@ -390,6 +495,8 @@ async def run_deep_scoring(
                     )
 
                 created_opportunities.append(saved)
+                if embeddings_out is not None and saved.get("id") and cand.embedding:
+                    embeddings_out[str(saved["id"])] = list(cand.embedding)
                 logger.info(
                     "阶段 2 深评入库：[%d分] (%s) %s (提及 %d 次)",
                     card.total_score,
@@ -402,7 +509,7 @@ async def run_deep_scoring(
                 repository.mark_signal_error(sig["id"], f"scorer_error: {exc}")
                 error_count += 1
 
-    await asyncio.gather(*(_worker(cand) for cand in candidates))
+    await asyncio.gather(*(_worker(idx, cand) for idx, cand in enumerate(candidates)))
     logger.info(
         "阶段 2 深度评分完成：输入 %d 条 -> 新入库机会 %d 条，异常 %d 条",
         len(candidates),

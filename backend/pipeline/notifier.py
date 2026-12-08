@@ -19,6 +19,24 @@ def is_cross_platform_resonance(opp: dict[str, Any]) -> bool:
     return mention_count >= 3 and len(platforms) >= 2
 
 
+QUADRANT_LABELS: dict[str, str] = {
+    "priority": "🎯 双高必做",
+    "market_only": "📈 市场好·适配弱",
+    "niche_fit": "🧩 贴合我·偏小众",
+    "skip": "⏸️ 双低观望",
+}
+
+
+def _format_fit_summary(opp: dict[str, Any]) -> str:
+    fit_score = opp.get("personal_fit_score")
+    if fit_score is None:
+        return ""
+    quadrant = str(opp.get("quadrant") or "")
+    q_label = QUADRANT_LABELS.get(quadrant, "")
+    suffix = f" · {q_label}" if q_label else ""
+    return f"个人适配 {int(fit_score)}/100{suffix}"
+
+
 def _format_score_breakdown(scores: dict[str, Any]) -> str:
     if "mvp_feasibility" in scores or "retention_compounding" in scores:
         return (
@@ -62,17 +80,23 @@ def render_markdown_digest(opportunities: list[dict[str, Any]], run_stats: dict[
 
     for idx, opp in enumerate(opportunities, start=1):
         resonance_tag = " 🔥 跨平台共振" if is_cross_platform_resonance(opp) else ""
+        explore_tag = " 🧭 探索位" if opp.get("is_exploration") else ""
         platforms = ", ".join(opp.get("source_platforms") or [])
         scores = opp.get("scores") or {}
         tags = " ".join(f"`#{t}`" for t in (opp.get("tags") or []))
         evidence_urls = opp.get("evidence_urls") or []
         first_url = evidence_urls[0].get("url", "") if evidence_urls else ""
+        fit_summary = _format_fit_summary(opp)
+        fit_reason = str(opp.get("personal_fit_reason") or "").strip()
+        rerank_reason = str(opp.get("rerank_reason") or "").strip()
 
         lines.extend(
             [
-                f"## {idx}. [{opp.get('total_score', 0)}分] {opp.get('title', '')}{resonance_tag}",
+                f"## {idx}. [{opp.get('total_score', 0)}分] {opp.get('title', '')}{resonance_tag}{explore_tag}",
                 f"- **类型**：{opp.get('category', '')} | **来源**：{platforms}（提及 {opp.get('mention_count', 1)} 次）",
                 f"- **评分拆解**：{_format_score_breakdown(scores)}",
+                f"- **个人适配**：{fit_summary}" + (f"（{fit_reason}）" if fit_reason else "") if fit_summary else None,
+                f"- **入选理由**：{rerank_reason}" if rerank_reason else None,
                 f"- **目标人群**：{opp.get('target_audience', '')}",
                 f"- **核心痛点**：{opp.get('pain_point_summary', '')}",
                 f"- **变现模式**：{opp.get('monetization_model', '')}",
@@ -116,10 +140,15 @@ def build_feishu_card(opportunities: list[dict[str, Any]], run_stats: dict[str, 
             if e.get("url")
         )
 
+        fit_summary = _format_fit_summary(opp)
+        fit_reason = str(opp.get("personal_fit_reason") or "").strip()
+        fit_line = f"**适配**：{fit_summary}" + (f"（{fit_reason}）\n" if fit_reason else "\n") if fit_summary else ""
+
         md = (
             f"**{idx}. [{opp.get('total_score', 0)}分] {opp.get('title', '')}{resonance_badge}**\n"
             f"类别：`{opp.get('category', '')}` · 来源：{platforms}（提及 {opp.get('mention_count', 1)} 次）\n"
             f"评分：{_format_score_breakdown(scores)}\n"
+            f"{fit_line}"
             f"**人群**：{opp.get('target_audience', '')}\n"
             f"**痛点**：{opp.get('pain_point_summary', '')}\n"
             f"**变现**：{opp.get('monetization_model', '')}\n"
@@ -154,6 +183,8 @@ def _telegram_status_badges(opp: dict[str, Any]) -> str:
     badges: list[str] = []
     if is_cross_platform_resonance(opp):
         badges.append("🔥 <b>跨平台共振</b>")
+    if opp.get("is_exploration"):
+        badges.append("🧭 <b>探索位</b>")
     feedback = opp.get("user_feedback")
     if feedback == "starred":
         badges.append("⭐ <b>已收藏</b>")
@@ -183,8 +214,10 @@ def build_telegram_summary_message(
     lines.append(f"\n今日精选高分机会 <b>{len(opportunities)}</b> 条（请点击下方独立卡片按钮进行反馈）：")
     for idx, opp in enumerate(opportunities, start=1):
         resonance = " 🔥" if is_cross_platform_resonance(opp) else ""
+        fit_score = opp.get("personal_fit_score")
+        fit_tag = f" / 适配{int(fit_score)}" if fit_score is not None else ""
         lines.append(
-            f"{idx}. <b>[{opp.get('total_score', 0)}分]</b> {e(str(opp.get('title', '')))}{resonance}"
+            f"{idx}. <b>[{opp.get('total_score', 0)}分{fit_tag}]</b> {e(str(opp.get('title', '')))}{resonance}"
         )
 
     lines.append("\n<i>常用指令：/blacklist 查看黑名单 · /ban 关键词 · /help</i>")
@@ -209,13 +242,25 @@ def build_telegram_opportunity_card(opp: dict[str, Any], index: int | None = Non
         f"<b>{prefix}[{opp.get('total_score', 0)}分] {e(str(opp.get('title', '')))}</b>{badges}",
         f"• 分类：{e(str(opp.get('category', '')))} | 来源：{platforms} (×{opp.get('mention_count', 1)})",
         f"• 拆解：{e(_format_score_breakdown(scores))}",
-        f"• 人群：{e(str(opp.get('target_audience', '')))}",
-        f"• 痛点：{e(str(opp.get('pain_point_summary', '')))}",
-        f"• 变现：{e(str(opp.get('monetization_model', '')))}",
-        f"• MVP行动：{e(str(opp.get('mvp_action', '')))}",
-        f"• 获客：{e(str(opp.get('acquisition_channel', '')))}",
-        f"• 风险：{e(str(opp.get('risks_and_traps', '')))}",
     ]
+    fit_summary = _format_fit_summary(opp)
+    if fit_summary:
+        fit_reason = str(opp.get("personal_fit_reason") or "").strip()
+        fit_extra = f"（{e(fit_reason)}）" if fit_reason else ""
+        lines.append(f"• 适配：{e(fit_summary)}{fit_extra}")
+    rerank_reason = str(opp.get("rerank_reason") or "").strip()
+    if rerank_reason:
+        lines.append(f"• 入选：{e(rerank_reason)}")
+    lines.extend(
+        [
+            f"• 人群：{e(str(opp.get('target_audience', '')))}",
+            f"• 痛点：{e(str(opp.get('pain_point_summary', '')))}",
+            f"• 变现：{e(str(opp.get('monetization_model', '')))}",
+            f"• MVP行动：{e(str(opp.get('mvp_action', '')))}",
+            f"• 获客：{e(str(opp.get('acquisition_channel', '')))}",
+            f"• 风险：{e(str(opp.get('risks_and_traps', '')))}",
+        ]
+    )
     if links:
         lines.append(f"• 溯源：{links}")
 
@@ -526,3 +571,132 @@ class Notifier:
                 "disable_web_page_preview": True,
             },
         )
+
+    async def send_theme_alerts(
+        self,
+        alerts: list[dict[str, Any]],
+        *,
+        dry_run: bool = False,
+    ) -> list[str]:
+        """推送需求主题首现 / 加速 / Watchlist 订阅更新提醒。"""
+        if not alerts:
+            return []
+
+        if dry_run:
+            print("\n" + build_theme_alerts_markdown(alerts))
+            return ["console"]
+
+        sent_channels: list[str] = []
+        if self.settings.has_feishu:
+            await self._post_json(
+                self.settings.feishu_webhook_url,
+                build_theme_alerts_feishu(alerts),
+            )
+            sent_channels.append("feishu")
+
+        if self.settings.has_telegram:
+            tg_url = f"https://api.telegram.org/bot{self.settings.telegram_bot_token}/sendMessage"
+            await self._post_json(
+                tg_url,
+                {
+                    "chat_id": self.settings.telegram_chat_id,
+                    "text": build_theme_alerts_telegram(
+                        alerts, web_public_url=self.settings.web_public_url
+                    ),
+                    "parse_mode": "HTML",
+                    "disable_web_page_preview": True,
+                },
+            )
+            sent_channels.append("telegram")
+
+        if not sent_channels:
+            print("\n" + build_theme_alerts_markdown(alerts))
+            sent_channels.append("console")
+
+        return sent_channels
+
+
+THEME_ALERT_LABELS: dict[str, str] = {
+    "accelerating": "🚀 主题加速",
+    "watchlist_update": "👁️ Watchlist 关注更新",
+    "first_seen": "🌱 新主题首现",
+}
+
+
+def build_theme_alerts_markdown(alerts: list[dict[str, Any]]) -> str:
+    lines = ["# 🧭 Opportunity Radar 需求主题趋势提醒", ""]
+    for idx, item in enumerate(alerts, start=1):
+        alert_type = str(item.get("alert_type") or "first_seen")
+        label = THEME_ALERT_LABELS.get(alert_type, "📌 主题动态")
+        theme = item.get("theme") or {}
+        opp = item.get("trigger_opportunity") or {}
+        platforms = ", ".join(theme.get("source_platforms") or [])
+        lines.extend(
+            [
+                f"## {idx}. {label}：{theme.get('title', '')}",
+                f"- **主题评分**：{theme.get('theme_score', 0)}/100（客观证据 {theme.get('evidence_score', 0)}/100）",
+                f"- **市场证据**：{theme.get('evidence_count', 1)} 条证据 · {len(theme.get('source_platforms') or [])} 个平台 ({platforms}) · 近7日 {theme.get('recent_7d_count', 1)} 条",
+                f"- **触发说明**：{item.get('reason', '')}（关联机会：{opp.get('title', '')}）",
+                "",
+            ]
+        )
+    return "\n".join(lines)
+
+
+def build_theme_alerts_telegram(
+    alerts: list[dict[str, Any]], web_public_url: str = ""
+) -> str:
+    e = html.escape
+    base = web_public_url.strip().rstrip("/")
+    lines = [f"<b>🧭 需求主题趋势提醒 ({len(alerts)} 条)</b>", ""]
+    for idx, item in enumerate(alerts, start=1):
+        alert_type = str(item.get("alert_type") or "first_seen")
+        label = THEME_ALERT_LABELS.get(alert_type, "📌 主题动态")
+        theme = item.get("theme") or {}
+        opp = item.get("trigger_opportunity") or {}
+        platforms = ", ".join(theme.get("source_platforms") or [])
+        lines.append(
+            f"{idx}. <b>{e(label)}</b>：{e(str(theme.get('title', '')))}\n"
+            f"   主题分 <b>{theme.get('theme_score', 0)}</b> · 证据分 <b>{theme.get('evidence_score', 0)}</b> · "
+            f"{theme.get('evidence_count', 1)} 条证据 ({e(platforms)})\n"
+            f"   <i>{e(str(item.get('reason', '')))}</i> · 触发：{e(str(opp.get('title', '')))}"
+        )
+        if base and theme.get("id"):
+            lines.append(f'   👉 <a href="{e(base, quote=True)}/themes/{e(str(theme["id"]), quote=True)}">查看主题证据链</a>')
+    text = "\n".join(lines)
+    if len(text) > 4000:
+        text = text[:3980] + "\n\n<i>...(内容过长已截断)</i>"
+    return text
+
+
+def build_theme_alerts_feishu(alerts: list[dict[str, Any]]) -> dict[str, Any]:
+    elements: list[dict[str, Any]] = []
+    for idx, item in enumerate(alerts, start=1):
+        alert_type = str(item.get("alert_type") or "first_seen")
+        label = THEME_ALERT_LABELS.get(alert_type, "📌 主题动态")
+        theme = item.get("theme") or {}
+        opp = item.get("trigger_opportunity") or {}
+        platforms = ", ".join(theme.get("source_platforms") or [])
+        md = (
+            f"**{idx}. {label}：{theme.get('title', '')}**\n"
+            f"主题分 **{theme.get('theme_score', 0)}** · 证据分 **{theme.get('evidence_score', 0)}** · "
+            f"{theme.get('evidence_count', 1)} 条证据（{platforms}）\n"
+            f"触发：{item.get('reason', '')}（{opp.get('title', '')}）"
+        )
+        elements.append({"tag": "markdown", "content": md})
+        if idx < len(alerts):
+            elements.append({"tag": "hr"})
+    return {
+        "msg_type": "interactive",
+        "card": {
+            "config": {"wide_screen_mode": True},
+            "header": {
+                "title": {
+                    "tag": "plain_text",
+                    "content": f"🧭 Opportunity Radar 需求主题趋势提醒 ({len(alerts)} 条)",
+                },
+                "template": "turquoise",
+            },
+            "elements": elements,
+        },
+    }

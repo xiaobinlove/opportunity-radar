@@ -1,4 +1,4 @@
-import type { UserFeedback, WorkflowStage } from "@/lib/types";
+import type { OpportunityQuadrant, UserFeedback, WorkflowStage } from "@/lib/types";
 
 export function isResonance(mentionCount: number, platforms: string[]): boolean {
   return (mentionCount || 1) >= 3 && new Set(platforms || []).size >= 2;
@@ -28,6 +28,74 @@ export function ScoreBadge({
   return (
     <span className={`inline-flex items-center border tabular-nums ${colorCls} ${sizeCls}`}>
       {score}分
+    </span>
+  );
+}
+
+export function PersonalFitBadge({
+  score,
+  size = "md",
+}: {
+  score: number | null | undefined;
+  size?: "sm" | "md" | "lg";
+}) {
+  if (score === null || score === undefined) return null;
+  const colorCls =
+    score >= 80
+      ? "bg-indigo-500/20 text-indigo-200 border-indigo-400/50"
+      : score >= 70
+      ? "bg-violet-500/15 text-violet-300 border-violet-500/40"
+      : "bg-slate-800/80 text-slate-400 border-slate-700";
+
+  const sizeCls =
+    size === "lg"
+      ? "px-3 py-1.5 text-sm font-bold rounded-xl"
+      : size === "sm"
+      ? "px-2 py-0.5 text-xs font-semibold rounded-md"
+      : "px-2.5 py-1 text-xs font-semibold rounded-lg";
+
+  return (
+    <span
+      className={`inline-flex items-center border tabular-nums ${colorCls} ${sizeCls}`}
+      title="个人匹配度评分（基于创始人技能栈、渠道、时间与硬排斥）"
+    >
+      适配 {score}分
+    </span>
+  );
+}
+
+const QUADRANT_META: Record<OpportunityQuadrant, { label: string; cls: string }> = {
+  priority: {
+    label: "🎯 双高必做",
+    cls: "bg-emerald-500/15 text-emerald-300 border-emerald-500/40",
+  },
+  market_only: {
+    label: "📈 市场好·适配弱",
+    cls: "bg-amber-500/15 text-amber-300 border-amber-500/35",
+  },
+  niche_fit: {
+    label: "🧩 贴合我·偏小众",
+    cls: "bg-indigo-500/15 text-indigo-300 border-indigo-500/35",
+  },
+  skip: {
+    label: "⏸️ 双低观望",
+    cls: "bg-slate-800 text-slate-400 border-slate-700",
+  },
+};
+
+export function QuadrantBadge({
+  quadrant,
+}: {
+  quadrant: OpportunityQuadrant | null | undefined;
+}) {
+  if (!quadrant) return null;
+  const meta = QUADRANT_META[quadrant];
+  if (!meta) return null;
+  return (
+    <span
+      className={`inline-flex items-center px-2 py-0.5 rounded-md text-xs font-medium border ${meta.cls}`}
+    >
+      {meta.label}
     </span>
   );
 }

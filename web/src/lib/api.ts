@@ -1,13 +1,17 @@
 import type {
+  AuditStats,
   BlacklistRule,
   DashboardSummary,
   DigestDrafts,
   DigestEdition,
+  FounderProfile,
+  FounderProfileResponse,
   HealthResponse,
   LlmConfigStatus,
   LlmProviderType,
   LlmTestResult,
   NegativeSample,
+  NorthStarMetrics,
   OpenAiWireApiType,
   Opportunity,
   OpportunityDetail,
@@ -15,13 +19,20 @@ import type {
   PipelineRun,
   PreferenceProfile,
   PreferencesResponse,
+  ProblemTheme,
+  ProblemThemeDetail,
   PublicDigestResponse,
   ReasoningEffortType,
+  RejectedAuditItem,
   RunSignalItem,
   RunSignalsResponse,
   SchedulerStatus,
   SourceHealth,
+  SourceProposal,
+  SupplySignalItem,
+  ThemesListResponse,
   UserFeedback,
+  ValidationOutcome,
   WorkflowStage,
 } from "./types";
 
@@ -87,6 +98,8 @@ export function fetchDashboard(days = 7) {
 
 export interface ListOpportunitiesParams {
   min_score?: number;
+  min_fit_score?: number;
+  quadrant?: string;
   category?: string;
   platform?: string;
   feedback?: string;
@@ -101,6 +114,9 @@ export interface ListOpportunitiesParams {
 export function fetchOpportunities(params: ListOpportunitiesParams = {}) {
   const qs = new URLSearchParams();
   if (params.min_score !== undefined) qs.set("min_score", String(params.min_score));
+  if (params.min_fit_score !== undefined)
+    qs.set("min_fit_score", String(params.min_fit_score));
+  if (params.quadrant) qs.set("quadrant", params.quadrant);
   if (params.category) qs.set("category", params.category);
   if (params.platform) qs.set("platform", params.platform);
   if (params.feedback) qs.set("feedback", params.feedback);
@@ -161,6 +177,7 @@ export function patchOpportunity(
     user_notes?: string;
     is_public?: boolean;
     feedback_tags?: string[];
+    validation_outcome?: ValidationOutcome;
   }
 ) {
   return requestJson<Opportunity>(`/api/opportunities/${encodeURIComponent(id)}`, {
@@ -171,6 +188,135 @@ export function patchOpportunity(
 
 export function fetchSources() {
   return requestJson<{ items: SourceHealth[] }>("/api/sources");
+}
+
+export function fetchSupplySignals(limit = 24, sourceName?: string) {
+  const qs = new URLSearchParams({ limit: String(limit) });
+  if (sourceName) qs.set("source_name", sourceName);
+  return requestJson<{ items: SupplySignalItem[]; total: number }>(
+    `/api/supply-signals?${qs.toString()}`
+  );
+}
+
+export function fetchFounderProfile() {
+  return requestJson<FounderProfileResponse>("/api/founder-profile");
+}
+
+export function saveFounderProfile(payload: FounderProfile) {
+  return requestJson<FounderProfileResponse>("/api/founder-profile", {
+    method: "PUT",
+    body: JSON.stringify(payload),
+  });
+}
+
+export interface ListThemesParams {
+  status?: string;
+  watched_only?: boolean;
+  category?: string;
+  q?: string;
+  sort_by?: string;
+  limit?: number;
+  offset?: number;
+}
+
+export function fetchThemes(params: ListThemesParams = {}) {
+  const qs = new URLSearchParams();
+  if (params.status) qs.set("status", params.status);
+  if (params.watched_only) qs.set("watched_only", "true");
+  if (params.category) qs.set("category", params.category);
+  if (params.q) qs.set("q", params.q);
+  if (params.sort_by) qs.set("sort_by", params.sort_by);
+  if (params.limit !== undefined) qs.set("limit", String(params.limit));
+  if (params.offset !== undefined) qs.set("offset", String(params.offset));
+  const query = qs.toString();
+  return requestJson<ThemesListResponse>(`/api/themes${query ? `?${query}` : ""}`);
+}
+
+export function fetchThemeDetail(themeId: string) {
+  return requestJson<ProblemThemeDetail>(`/api/themes/${encodeURIComponent(themeId)}`);
+}
+
+export function patchTheme(
+  themeId: string,
+  payload: {
+    title?: string;
+    summary?: string;
+    status?: string;
+    is_watched?: boolean;
+    watch_notes?: string;
+  }
+) {
+  return requestJson<ProblemTheme>(`/api/themes/${encodeURIComponent(themeId)}`, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function rebuildThemes(days = 90) {
+  return requestJson<{
+    processed: number;
+    themes_created: number;
+    themes_updated: number;
+  }>("/api/themes/rebuild", {
+    method: "POST",
+    body: JSON.stringify({ days }),
+  });
+}
+
+export function fetchNorthStarMetrics() {
+  return requestJson<NorthStarMetrics>("/api/metrics/north-star");
+}
+
+export function fetchRejectedAuditSample(limit = 8) {
+  return requestJson<{ items: RejectedAuditItem[]; stats: AuditStats }>(
+    `/api/audit/rejected-sample?limit=${limit}`
+  );
+}
+
+export function submitSignalAudit(
+  signalId: string,
+  verdict: "true_negative" | "false_negative",
+  note?: string
+) {
+  return requestJson<{ signal: RejectedAuditItem; stats: AuditStats }>(
+    `/api/audit/signals/${encodeURIComponent(signalId)}`,
+    {
+      method: "POST",
+      body: JSON.stringify({ verdict, note: note || null }),
+    }
+  );
+}
+
+export function fetchSourceProposals(status?: string) {
+  const qs = status ? `?status=${encodeURIComponent(status)}` : "";
+  return requestJson<{ items: SourceProposal[]; total: number }>(
+    `/api/source-proposals${qs}`
+  );
+}
+
+export function generateSourceProposals(includeDynamicDiscovery = true) {
+  return requestJson<{ items: SourceProposal[]; created_count: number }>(
+    "/api/source-proposals/generate",
+    {
+      method: "POST",
+      body: JSON.stringify({
+        include_dynamic_discovery: includeDynamicDiscovery,
+      }),
+    }
+  );
+}
+
+export function resolveSourceProposal(
+  proposalId: string,
+  action: "approve" | "reject"
+) {
+  return requestJson<{ proposal: SourceProposal; updated_source: SourceHealth | null }>(
+    `/api/source-proposals/${encodeURIComponent(proposalId)}/resolve`,
+    {
+      method: "POST",
+      body: JSON.stringify({ action }),
+    }
+  );
 }
 
 export function toggleSource(sourceName: string, enabled: boolean) {

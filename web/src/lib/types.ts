@@ -5,6 +5,38 @@ export type WorkflowStage =
   | "validating"
   | "launched"
   | "archived";
+export type OpportunityQuadrant = "priority" | "market_only" | "niche_fit" | "skip";
+export type SourceRole = "demand" | "supply" | "validation";
+export type ValidationOutcome =
+  | "none"
+  | "landing_page"
+  | "interview_positive"
+  | "paid_intent"
+  | "first_revenue";
+
+export interface OpportunityEnrichment {
+  query?: string;
+  autocomplete_suggestions?: string[];
+  github_repos?: Array<{
+    name: string;
+    stars: number;
+    url: string;
+    description?: string;
+  }>;
+  market_competitors?: Array<{
+    title: string;
+    url: string;
+    snippet?: string;
+  }>;
+  verified?: boolean;
+}
+
+export interface PersonalFitBreakdown {
+  skill_fit: number;
+  channel_fit: number;
+  time_feasibility: number;
+  interest_fit: number;
+}
 
 export interface OpportunityScores {
   willingness_to_pay: number;
@@ -30,6 +62,15 @@ export interface Opportunity {
   category: string;
   total_score: number;
   scores: OpportunityScores;
+  personal_fit_score?: number | null;
+  personal_fit_breakdown?: PersonalFitBreakdown | null;
+  personal_fit_reason?: string | null;
+  quadrant?: OpportunityQuadrant | null;
+  theme_id?: string | null;
+  enrichment_json?: OpportunityEnrichment | null;
+  validation_outcome?: ValidationOutcome;
+  rerank_reason?: string | null;
+  is_exploration?: boolean;
   target_audience: string;
   pain_point_summary: string;
   monetization_model: string;
@@ -120,6 +161,67 @@ export interface OpportunityReport {
 export interface OpportunityDetail extends Opportunity {
   linked_signals: LinkedSignal[];
   latest_report?: OpportunityReport | null;
+  theme?: ProblemTheme | null;
+}
+
+export type ThemeStatus = "emerging" | "accelerating" | "validated" | "archived";
+
+export interface ThemeEvidenceBreakdown {
+  volume_score: number;
+  diversity_score: number;
+  velocity_score: number;
+  paid_density_score: number;
+}
+
+export interface ThemeEvidenceTimelineItem {
+  platform: string;
+  url: string;
+  title: string;
+  seen_at?: string | null;
+  opportunity_id: string;
+  opportunity_title: string;
+}
+
+export interface ProblemTheme {
+  id: string;
+  title: string;
+  summary: string;
+  category: string;
+  status: ThemeStatus;
+  is_watched: boolean;
+  watch_notes?: string | null;
+  evidence_count: number;
+  opportunity_count: number;
+  source_platforms: string[];
+  paid_evidence_count: number;
+  recent_7d_count: number;
+  evidence_score: number;
+  avg_opportunity_score: number;
+  max_personal_fit_score?: number | null;
+  theme_score: number;
+  first_seen_at: string;
+  last_seen_at: string;
+  last_alerted_at?: string | null;
+  last_alert_type?: string | null;
+}
+
+export interface ProblemThemeDetail extends ProblemTheme {
+  evidence_breakdown: ThemeEvidenceBreakdown;
+  opportunities: Opportunity[];
+  evidence_timeline: ThemeEvidenceTimelineItem[];
+}
+
+export interface ThemesListResponse {
+  items: ProblemTheme[];
+  total: number;
+  limit: number;
+  offset: number;
+  summary: {
+    total_themes: number;
+    accelerating_count: number;
+    watched_count: number;
+    validated_count: number;
+  };
 }
 
 export interface RunProgress {
@@ -293,6 +395,7 @@ export interface SourceHealth {
   source_name: string;
   source_platform: string;
   collector_type: string;
+  source_role?: SourceRole;
   enabled: boolean;
   config_json?: Record<string, unknown>;
   last_run_at: string | null;
@@ -313,6 +416,76 @@ export interface SourceHealth {
     star_rate: number;
     false_positive_rate: number;
   };
+  health?: {
+    health_status: "healthy" | "warning" | "broken";
+    health_note: string;
+    consecutive_zero_runs: number;
+    error_rate: number;
+    observed_runs: number;
+  } | null;
+  roi?: {
+    is_free_tier: boolean;
+    cost_30d_usd: number;
+    starred_count: number;
+    dismissed_count: number;
+    stars_per_dollar: number;
+    bandit_alpha: number;
+    bandit_beta: number;
+    bandit_mean: number;
+    bandit_sample: number;
+    budget_recommendation: "boost" | "keep" | "trim";
+  } | null;
+}
+
+export interface NorthStarMetrics {
+  precision_at_5: number;
+  precision_sample_size: number;
+  weekly_actionable_themes: number;
+  validated_action_count: number;
+  false_negative_rate: number;
+  audited_total: number;
+  false_negative_count: number;
+  true_negative_count: number;
+  broken_sources_count: number;
+  source_roi_top: Array<{
+    source_name: string;
+    stars_per_dollar: number;
+    bandit_mean: number;
+    budget_recommendation: "boost" | "keep" | "trim";
+    health_status: string;
+    is_free_tier: boolean;
+  }>;
+}
+
+export interface RejectedAuditItem {
+  id: string;
+  source_platform: string;
+  source_name: string;
+  url: string;
+  title: string;
+  triage_signal_type: string | null;
+  triage_reject_reason: string | null;
+  content_preview: string;
+  fetched_at: string;
+  audit_verdict?: "true_negative" | "false_negative" | null;
+}
+
+export interface AuditStats {
+  audited_total: number;
+  false_negative_count: number;
+  true_negative_count: number;
+  false_negative_rate: number;
+}
+
+export interface SourceProposal {
+  id: string;
+  target_source_name: string;
+  proposal_type: string;
+  proposed_value: string;
+  rationale: string;
+  status: "pending" | "approved" | "rejected";
+  created_at: string;
+  resolved_at?: string | null;
 }
 
 export interface BlacklistRule {
@@ -333,6 +506,41 @@ export interface NegativeSample {
   feedback_tags?: string[];
   user_feedback?: UserFeedback;
   source_platforms?: string[];
+}
+
+export interface FounderProfile {
+  skills: string[];
+  channels_assets: string[];
+  weekly_hours: number;
+  target_mrr_usd: number;
+  preferred_models: string[];
+  hard_exclusions: string[];
+  bio_notes: string;
+}
+
+export interface FounderProfileResponse {
+  profile: FounderProfile;
+  configured: boolean;
+  updated_at?: string | null;
+  presets: {
+    skills: string[];
+    channels_assets: string[];
+    preferred_models: string[];
+    hard_exclusions: string[];
+  };
+}
+
+export interface SupplySignalItem {
+  id: string;
+  source_platform: string;
+  source_name: string;
+  url: string;
+  title: string;
+  raw_content: string;
+  author: string | null;
+  published_at: string | null;
+  fetched_at: string;
+  engagement_meta?: Record<string, unknown>;
 }
 
 export interface PreferenceProfile {

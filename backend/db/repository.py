@@ -97,6 +97,14 @@ def _is_cross_platform_resonance(opp: dict[str, Any]) -> bool:
     )
 
 
+def _composite_opportunity_score(opp: dict[str, Any]) -> float:
+    total = float(opp.get("total_score") or 0)
+    fit = opp.get("personal_fit_score")
+    if fit is None:
+        return total
+    return round(total * 0.6 + float(fit) * 0.4, 2)
+
+
 def _select_opportunities_for_push(candidates: list[dict[str, Any]], limit: int) -> list[dict[str, Any]]:
     selected: list[dict[str, Any]] = []
     for opp in candidates:
@@ -110,7 +118,9 @@ def _select_opportunities_for_push(candidates: list[dict[str, Any]], limit: int)
 
     selected.sort(
         key=lambda o: (
+            1 if o.get("quadrant") == "priority" else 0,
             1 if _is_cross_platform_resonance(o) else 0,
+            _composite_opportunity_score(o),
             int(o.get("total_score") or 0),
             int(o.get("mention_count") or 1),
         ),
@@ -141,6 +151,68 @@ def _strip_embedding(row: dict[str, Any] | None) -> dict[str, Any]:
     if not row:
         return {}
     return {k: v for k, v in row.items() if k != "embedding"}
+
+
+def _strip_theme_embedding(row: dict[str, Any] | None) -> dict[str, Any]:
+    if not row:
+        return {}
+    return {k: v for k, v in row.items() if k not in ("centroid_embedding", "centroid_embedding_text")}
+
+
+ALLOWED_THEME_SORT_FIELDS = {
+    "theme_score",
+    "evidence_score",
+    "recent_7d_count",
+    "evidence_count",
+    "last_seen_at",
+    "first_seen_at",
+}
+
+
+def _filter_and_sort_themes(
+    rows: list[dict[str, Any]],
+    *,
+    status: str | None = None,
+    watched_only: bool = False,
+    category: str | None = None,
+    query: str | None = None,
+    sort_by: str = "theme_score",
+    limit: int = 30,
+    offset: int = 0,
+) -> tuple[list[dict[str, Any]], int]:
+    q_lower = query.strip().lower() if query and query.strip() else None
+    filtered: list[dict[str, Any]] = []
+    for t in rows:
+        if status and t.get("status") != status:
+            continue
+        if watched_only and not bool(t.get("is_watched")):
+            continue
+        if category and t.get("category") != category:
+            continue
+        if q_lower:
+            haystack = " ".join(
+                [
+                    str(t.get("title") or ""),
+                    str(t.get("summary") or ""),
+                    str(t.get("watch_notes") or ""),
+                    " ".join(str(p) for p in (t.get("source_platforms") or [])),
+                ]
+            ).lower()
+            if q_lower not in haystack:
+                continue
+        filtered.append(_strip_theme_embedding(t))
+
+    safe_sort = sort_by if sort_by in ALLOWED_THEME_SORT_FIELDS else "theme_score"
+    if safe_sort in ("theme_score", "evidence_score", "recent_7d_count", "evidence_count"):
+        filtered.sort(
+            key=lambda x: (int(x.get(safe_sort) or 0), str(x.get("last_seen_at") or "")),
+            reverse=True,
+        )
+    else:
+        filtered.sort(key=lambda x: str(x.get(safe_sort) or ""), reverse=True)
+
+    total = len(filtered)
+    return filtered[offset : offset + limit], total
 
 
 def _parse_pgvector_text(val: Any) -> list[float] | None:
@@ -246,6 +318,8 @@ def _aggregate_platform_quality(rows: list[dict[str, Any]]) -> dict[str, dict[st
 ALLOWED_OPPORTUNITY_SORT_FIELDS = {
     "last_seen_at",
     "total_score",
+    "personal_fit_score",
+    "composite_score",
     "mention_count",
     "first_seen_at",
 }
@@ -255,6 +329,8 @@ def _filter_and_sort_opportunities(
     rows: list[dict[str, Any]],
     *,
     min_score: int | None = None,
+    min_fit_score: int | None = None,
+    quadrant: str | None = None,
     category: str | None = None,
     platform: str | None = None,
     feedback: str | None = None,
@@ -270,6 +346,12 @@ def _filter_and_sort_opportunities(
 
     for opp in rows:
         if min_score is not None and int(opp.get("total_score") or 0) < min_score:
+            continue
+        if min_fit_score is not None:
+            fit_val = opp.get("personal_fit_score")
+            if fit_val is None or int(fit_val) < min_fit_score:
+                continue
+        if quadrant and opp.get("quadrant") != quadrant:
             continue
         if category and opp.get("category") != category:
             continue
@@ -295,7 +377,21 @@ def _filter_and_sort_opportunities(
         filtered.append(_strip_embedding(opp))
 
     safe_sort = sort_by if sort_by in ALLOWED_OPPORTUNITY_SORT_FIELDS else "last_seen_at"
-    if safe_sort in ("total_score", "mention_count"):
+    if safe_sort == "composite_score":
+        filtered.sort(
+            key=lambda o: (_composite_opportunity_score(o), str(o.get("last_seen_at") or "")),
+            reverse=True,
+        )
+    elif safe_sort == "personal_fit_score":
+        filtered.sort(
+            key=lambda o: (
+                int(o.get("personal_fit_score") or -1),
+                int(o.get("total_score") or 0),
+                str(o.get("last_seen_at") or ""),
+            ),
+            reverse=True,
+        )
+    elif safe_sort in ("total_score", "mention_count"):
         filtered.sort(
             key=lambda o: (int(o.get(safe_sort) or 0), str(o.get("last_seen_at") or "")),
             reverse=True,
@@ -441,7 +537,10 @@ class BaseRepository(ABC):
 
     @abstractmethod
     def insert_raw_signals(
-        self, signals: list[dict[str, Any]], run_id: str | None = None
+        self,
+        signals: list[dict[str, Any]],
+        run_id: str | None = None,
+        source_role: str = "demand",
     ) -> list[dict[str, Any]]: ...
 
     @abstractmethod
@@ -452,6 +551,11 @@ class BaseRepository(ABC):
 
     @abstractmethod
     def get_pending_raw_signals(self, limit: int = 200) -> list[dict[str, Any]]: ...
+
+    @abstractmethod
+    def list_supply_signals(
+        self, limit: int = 40, source_name: str | None = None
+    ) -> list[dict[str, Any]]: ...
 
     @abstractmethod
     def get_active_blacklist(self) -> list[str]: ...
@@ -559,6 +663,8 @@ class BaseRepository(ABC):
         self,
         *,
         min_score: int | None = None,
+        min_fit_score: int | None = None,
+        quadrant: str | None = None,
         category: str | None = None,
         platform: str | None = None,
         feedback: str | None = None,
@@ -580,6 +686,7 @@ class BaseRepository(ABC):
         user_notes: str | None = None,
         is_public: bool | None = None,
         feedback_tags: list[str] | None = None,
+        validation_outcome: str | None = None,
     ) -> dict[str, Any] | None: ...
 
     @abstractmethod
@@ -723,6 +830,90 @@ class BaseRepository(ABC):
         self, setting_key: str, value_json: dict[str, Any]
     ) -> dict[str, Any]: ...
 
+    @abstractmethod
+    def match_similar_themes(
+        self,
+        query_embedding: list[float],
+        match_threshold: float = 0.76,
+        match_count: int = 3,
+    ) -> list[dict[str, Any]]: ...
+
+    @abstractmethod
+    def create_problem_theme(self, theme_data: dict[str, Any]) -> dict[str, Any]: ...
+
+    @abstractmethod
+    def update_problem_theme(
+        self, theme_id: str, updates: dict[str, Any]
+    ) -> dict[str, Any] | None: ...
+
+    @abstractmethod
+    def get_problem_theme_by_id(
+        self, theme_id: str, *, include_embedding: bool = False
+    ) -> dict[str, Any] | None: ...
+
+    @abstractmethod
+    def list_problem_themes(
+        self,
+        *,
+        status: str | None = None,
+        watched_only: bool = False,
+        category: str | None = None,
+        query: str | None = None,
+        sort_by: str = "theme_score",
+        limit: int = 30,
+        offset: int = 0,
+    ) -> tuple[list[dict[str, Any]], int]: ...
+
+    @abstractmethod
+    def set_opportunity_theme_id(
+        self, opportunity_id: str, theme_id: str | None
+    ) -> None: ...
+
+    @abstractmethod
+    def list_opportunities_by_theme(
+        self, theme_id: str, limit: int = 50
+    ) -> list[dict[str, Any]]: ...
+
+    @abstractmethod
+    def mark_theme_alerted(self, theme_id: str, alert_type: str) -> None: ...
+
+    @abstractmethod
+    def update_opportunity_push_meta(
+        self,
+        opportunity_id: str,
+        *,
+        rerank_reason: str | None = None,
+        is_exploration: bool | None = None,
+    ) -> None: ...
+
+    @abstractmethod
+    def sample_rejected_signals_for_audit(
+        self, *, days: int = 7, limit: int = 20
+    ) -> list[dict[str, Any]]: ...
+
+    @abstractmethod
+    def record_signal_audit_verdict(
+        self, signal_id: str, verdict: str, note: str | None = None
+    ) -> dict[str, Any] | None: ...
+
+    @abstractmethod
+    def get_audit_stats(self, days: int = 30) -> dict[str, Any]: ...
+
+    @abstractmethod
+    def create_source_proposals(
+        self, proposals: list[dict[str, Any]]
+    ) -> list[dict[str, Any]]: ...
+
+    @abstractmethod
+    def list_source_proposals(
+        self, *, status: str | None = None, limit: int = 30
+    ) -> list[dict[str, Any]]: ...
+
+    @abstractmethod
+    def update_source_proposal_status(
+        self, proposal_id: str, status: str
+    ) -> dict[str, Any] | None: ...
+
 
 class PostgresRepository(BaseRepository):
     """基于直连 PostgreSQL + pgvector 的自托管持久化仓库（VPS 推荐主方案）。"""
@@ -753,20 +944,47 @@ class PostgresRepository(BaseRepository):
             return
         from psycopg.types.json import Jsonb
 
-        sql = """
+        sql_with_role = """
             INSERT INTO public.sources_config
-                (source_name, source_platform, collector_type, config_json, enabled, updated_at)
-            VALUES (%s, %s, %s, %s, %s, now())
-            ON CONFLICT (source_name) DO NOTHING
+                (source_name, source_platform, collector_type, config_json, enabled, source_role, updated_at)
+            VALUES (%s, %s, %s, %s, %s, %s, now())
+            ON CONFLICT (source_name) DO UPDATE
+              SET source_role = EXCLUDED.source_role,
+                  updated_at = now()
         """
-        params = [
-            (src.name, src.platform, src.collector, Jsonb(src.params), src.enabled)
+        params_with_role = [
+            (
+                src.name,
+                src.platform,
+                src.collector,
+                Jsonb(src.params),
+                src.enabled,
+                getattr(src, "role", "demand") or "demand",
+            )
             for src in sources
         ]
-        with self.pool.connection() as conn:
-            with conn.transaction():
-                with conn.cursor() as cur:
-                    cur.executemany(sql, params)
+        try:
+            with self.pool.connection() as conn:
+                with conn.transaction():
+                    with conn.cursor() as cur:
+                        cur.executemany(sql_with_role, params_with_role)
+        except Exception as exc:
+            if "source_role" not in str(exc):
+                raise
+            sql_legacy = """
+                INSERT INTO public.sources_config
+                    (source_name, source_platform, collector_type, config_json, enabled, updated_at)
+                VALUES (%s, %s, %s, %s, %s, now())
+                ON CONFLICT (source_name) DO NOTHING
+            """
+            params_legacy = [
+                (src.name, src.platform, src.collector, Jsonb(src.params), src.enabled)
+                for src in sources
+            ]
+            with self.pool.connection() as conn:
+                with conn.transaction():
+                    with conn.cursor() as cur:
+                        cur.executemany(sql_legacy, params_legacy)
 
     @retry(
         stop=stop_after_attempt(3),
@@ -791,7 +1009,10 @@ class PostgresRepository(BaseRepository):
         reraise=True,
     )
     def insert_raw_signals(
-        self, signals: list[dict[str, Any]], run_id: str | None = None
+        self,
+        signals: list[dict[str, Any]],
+        run_id: str | None = None,
+        source_role: str = "demand",
     ) -> list[dict[str, Any]]:
         if not signals:
             return []
@@ -803,6 +1024,9 @@ class PostgresRepository(BaseRepository):
             url_hash = compute_url_hash(norm_url)
             if url_hash in deduped_by_hash:
                 continue
+            eff_role = str(item.get("source_role") or source_role or "demand")
+            meta = dict(item.get("engagement_meta") or {})
+            meta.setdefault("_source_role", eff_role)
             deduped_by_hash[url_hash] = {
                 "url_hash": url_hash,
                 "source_platform": item["source_platform"],
@@ -811,19 +1035,20 @@ class PostgresRepository(BaseRepository):
                 "title": item["title"],
                 "raw_content": item["raw_content"],
                 "author": item.get("author"),
-                "engagement_meta": Jsonb(item.get("engagement_meta") or {}),
+                "engagement_meta": Jsonb(meta),
                 "published_at": _parse_datetime(item.get("published_at")),
                 "run_id": run_id or item.get("run_id"),
+                "source_role": eff_role,
             }
 
-        sql = """
+        sql_with_role = """
             INSERT INTO public.raw_signals
-                (url_hash, source_platform, source_name, url, title, raw_content, author, engagement_meta, published_at, status, run_id)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, 'pending', %s::uuid)
+                (url_hash, source_platform, source_name, url, title, raw_content, author, engagement_meta, published_at, status, run_id, source_role)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, 'pending', %s::uuid, %s)
             ON CONFLICT (url_hash) DO NOTHING
             RETURNING *
         """
-        params = [
+        params_with_role = [
             (
                 row["url_hash"],
                 row["source_platform"],
@@ -835,20 +1060,44 @@ class PostgresRepository(BaseRepository):
                 row["engagement_meta"],
                 row["published_at"],
                 row["run_id"],
+                row["source_role"],
             )
             for row in deduped_by_hash.values()
         ]
         inserted: list[dict[str, Any]] = []
-        with self.pool.connection() as conn:
-            with conn.transaction():
-                with conn.cursor() as cur:
-                    cur.executemany(sql, params, returning=True)
-                    while True:
-                        rows = cur.fetchall()
-                        inserted.extend(_normalize_pg_row(r) for r in rows)
-                        if not cur.nextset():
-                            break
-        return inserted
+        try:
+            with self.pool.connection() as conn:
+                with conn.transaction():
+                    with conn.cursor() as cur:
+                        cur.executemany(sql_with_role, params_with_role, returning=True)
+                        while True:
+                            rows = cur.fetchall()
+                            inserted.extend(_normalize_pg_row(r) for r in rows)
+                            if not cur.nextset():
+                                break
+            return inserted
+        except Exception as exc:
+            if "source_role" not in str(exc):
+                raise
+            sql_legacy = """
+                INSERT INTO public.raw_signals
+                    (url_hash, source_platform, source_name, url, title, raw_content, author, engagement_meta, published_at, status, run_id)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, 'pending', %s::uuid)
+                ON CONFLICT (url_hash) DO NOTHING
+                RETURNING *
+            """
+            params_legacy = [row_tuple[:-1] for row_tuple in params_with_role]
+            inserted = []
+            with self.pool.connection() as conn:
+                with conn.transaction():
+                    with conn.cursor() as cur:
+                        cur.executemany(sql_legacy, params_legacy, returning=True)
+                        while True:
+                            rows = cur.fetchall()
+                            inserted.extend(_normalize_pg_row(r) for r in rows)
+                            if not cur.nextset():
+                                break
+            return inserted
 
     @retry(
         stop=stop_after_attempt(3),
@@ -891,12 +1140,70 @@ class PostgresRepository(BaseRepository):
             SELECT *
             FROM public.raw_signals
             WHERE status = 'pending'
+              AND COALESCE(source_role, 'demand') = 'demand'
+              AND COALESCE(engagement_meta->>'_source_role', 'demand') = 'demand'
             ORDER BY fetched_at DESC
             LIMIT %s
         """
-        with self.pool.connection() as conn:
-            rows = conn.execute(sql, (limit,)).fetchall()
-        return [_normalize_pg_row(r) for r in rows]
+        try:
+            with self.pool.connection() as conn:
+                rows = conn.execute(sql, (limit,)).fetchall()
+            return [_normalize_pg_row(r) for r in rows]
+        except Exception as exc:
+            if "source_role" not in str(exc):
+                raise
+            sql_legacy = """
+                SELECT *
+                FROM public.raw_signals
+                WHERE status = 'pending'
+                  AND COALESCE(engagement_meta->>'_source_role', 'demand') = 'demand'
+                ORDER BY fetched_at DESC
+                LIMIT %s
+            """
+            with self.pool.connection() as conn:
+                rows = conn.execute(sql_legacy, (limit,)).fetchall()
+            return [_normalize_pg_row(r) for r in rows]
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def list_supply_signals(
+        self, limit: int = 40, source_name: str | None = None
+    ) -> list[dict[str, Any]]:
+        params: list[Any] = []
+        where_extra = " AND source_name = %s" if source_name else ""
+        if source_name:
+            params.append(source_name)
+        params.append(limit)
+        sql = f"""
+            SELECT *
+            FROM public.raw_signals
+            WHERE (source_role = 'supply' OR engagement_meta->>'_source_role' = 'supply')
+            {where_extra}
+            ORDER BY fetched_at DESC
+            LIMIT %s
+        """
+        try:
+            with self.pool.connection() as conn:
+                rows = conn.execute(sql, params).fetchall()
+            return [_normalize_pg_row(r) for r in rows]
+        except Exception as exc:
+            if "source_role" not in str(exc):
+                raise
+            sql_legacy = f"""
+                SELECT *
+                FROM public.raw_signals
+                WHERE engagement_meta->>'_source_role' = 'supply'
+                {where_extra}
+                ORDER BY fetched_at DESC
+                LIMIT %s
+            """
+            with self.pool.connection() as conn:
+                rows = conn.execute(sql_legacy, params).fetchall()
+            return [_normalize_pg_row(r) for r in rows]
 
     @retry(
         stop=stop_after_attempt(3),
@@ -1151,22 +1458,29 @@ class PostgresRepository(BaseRepository):
 
         embedding = opportunity_data.get("embedding")
         vec_literal = format_pgvector(embedding) if embedding else None
-        sql = """
+        fit_breakdown = opportunity_data.get("personal_fit_breakdown")
+        fit_score = opportunity_data.get("personal_fit_score")
+        enrichment_data = opportunity_data.get("enrichment_json")
+        sql_v17 = """
             INSERT INTO public.opportunities (
                 title, category, total_score, scores, target_audience,
                 pain_point_summary, monetization_model, mvp_action,
                 acquisition_channel, risks_and_traps, tags, core_evidence,
-                evidence_urls, source_platforms, mention_count, embedding
+                evidence_urls, source_platforms, mention_count, embedding,
+                personal_fit_score, personal_fit_breakdown, personal_fit_reason, quadrant,
+                enrichment_json
             )
             VALUES (
                 %s, %s, %s, %s, %s,
                 %s, %s, %s,
                 %s, %s, %s, %s,
-                %s, %s, %s, %s::vector
+                %s, %s, %s, %s::vector,
+                %s, %s, %s, %s,
+                %s
             )
             RETURNING *
         """
-        params = (
+        base_params = (
             opportunity_data["title"],
             opportunity_data["category"],
             int(opportunity_data["total_score"]),
@@ -1184,10 +1498,49 @@ class PostgresRepository(BaseRepository):
             int(opportunity_data.get("mention_count") or 1),
             vec_literal,
         )
-        with self.pool.connection() as conn:
-            with conn.transaction():
-                row = conn.execute(sql, params).fetchone()
-        return _normalize_pg_row(row)
+        v15_params = (
+            *base_params,
+            int(fit_score) if fit_score is not None else None,
+            Jsonb(fit_breakdown) if fit_breakdown is not None else None,
+            opportunity_data.get("personal_fit_reason"),
+            opportunity_data.get("quadrant"),
+        )
+        v17_params = (
+            *v15_params,
+            Jsonb(enrichment_data) if enrichment_data is not None else None,
+        )
+        try:
+            with self.pool.connection() as conn:
+                with conn.transaction():
+                    row = conn.execute(sql_v17, v17_params).fetchone()
+            return _normalize_pg_row(row)
+        except Exception as exc:
+            err_str = str(exc)
+            if (
+                "personal_fit" not in err_str
+                and "quadrant" not in err_str
+                and "enrichment_json" not in err_str
+            ):
+                raise
+            sql_legacy = """
+                INSERT INTO public.opportunities (
+                    title, category, total_score, scores, target_audience,
+                    pain_point_summary, monetization_model, mvp_action,
+                    acquisition_channel, risks_and_traps, tags, core_evidence,
+                    evidence_urls, source_platforms, mention_count, embedding
+                )
+                VALUES (
+                    %s, %s, %s, %s, %s,
+                    %s, %s, %s,
+                    %s, %s, %s, %s,
+                    %s, %s, %s, %s::vector
+                )
+                RETURNING *
+            """
+            with self.pool.connection() as conn:
+                with conn.transaction():
+                    row = conn.execute(sql_legacy, base_params).fetchone()
+            return _normalize_pg_row(row)
 
     @retry(
         stop=stop_after_attempt(3),
@@ -1331,6 +1684,8 @@ class PostgresRepository(BaseRepository):
         self,
         *,
         min_score: int | None = None,
+        min_fit_score: int | None = None,
+        quadrant: str | None = None,
         category: str | None = None,
         platform: str | None = None,
         feedback: str | None = None,
@@ -1347,6 +1702,12 @@ class PostgresRepository(BaseRepository):
         if min_score is not None:
             conditions.append("total_score >= %s")
             params.append(min_score)
+        if min_fit_score is not None:
+            conditions.append("personal_fit_score >= %s")
+            params.append(min_fit_score)
+        if quadrant:
+            conditions.append("quadrant = %s")
+            params.append(quadrant)
         if category:
             conditions.append("category = %s")
             params.append(category)
@@ -1372,7 +1733,15 @@ class PostgresRepository(BaseRepository):
 
         where_sql = ("WHERE " + " AND ".join(conditions)) if conditions else ""
         safe_sort = sort_by if sort_by in ALLOWED_OPPORTUNITY_SORT_FIELDS else "last_seen_at"
-        order_sql = f"{safe_sort} DESC, last_seen_at DESC"
+        if safe_sort == "composite_score":
+            order_sql = (
+                "COALESCE(total_score * 0.6 + personal_fit_score * 0.4, total_score::numeric) DESC, "
+                "last_seen_at DESC"
+            )
+        elif safe_sort == "personal_fit_score":
+            order_sql = "personal_fit_score DESC NULLS LAST, total_score DESC, last_seen_at DESC"
+        else:
+            order_sql = f"{safe_sort} DESC, last_seen_at DESC"
 
         count_sql = f"SELECT COUNT(*) AS total FROM public.opportunities {where_sql}"
         list_sql = f"""
@@ -1402,6 +1771,7 @@ class PostgresRepository(BaseRepository):
         user_notes: str | None = None,
         is_public: bool | None = None,
         feedback_tags: list[str] | None = None,
+        validation_outcome: str | None = None,
     ) -> dict[str, Any] | None:
         sets: list[str] = []
         params: list[Any] = []
@@ -1420,6 +1790,9 @@ class PostgresRepository(BaseRepository):
         if feedback_tags is not None:
             sets.append("feedback_tags = %s::text[]")
             params.append(list(feedback_tags))
+        if validation_outcome is not None:
+            sets.append("validation_outcome = %s")
+            params.append(validation_outcome)
 
         if not sets:
             return self.get_opportunity_by_id(opportunity_id)
@@ -2039,15 +2412,32 @@ class PostgresRepository(BaseRepository):
     ) -> list[dict[str, Any]]:
         sql = """
             SELECT id, title, category, total_score, pain_point_summary,
+                   target_audience, tags, workflow_stage, validation_outcome,
                    user_notes, feedback_tags, user_feedback, source_platforms, last_seen_at
             FROM public.opportunities
             WHERE user_feedback = %s
             ORDER BY last_seen_at DESC
             LIMIT %s
         """
-        with self.pool.connection() as conn:
-            rows = conn.execute(sql, (feedback, max(1, int(limit)))).fetchall()
-        return [_normalize_pg_row(r) for r in rows]
+        try:
+            with self.pool.connection() as conn:
+                rows = conn.execute(sql, (feedback, max(1, int(limit)))).fetchall()
+            return [_normalize_pg_row(r) for r in rows]
+        except Exception as exc:
+            if "validation_outcome" not in str(exc):
+                raise
+            sql_legacy = """
+                SELECT id, title, category, total_score, pain_point_summary,
+                       target_audience, tags, workflow_stage,
+                       user_notes, feedback_tags, user_feedback, source_platforms, last_seen_at
+                FROM public.opportunities
+                WHERE user_feedback = %s
+                ORDER BY last_seen_at DESC
+                LIMIT %s
+            """
+            with self.pool.connection() as conn:
+                rows = conn.execute(sql_legacy, (feedback, max(1, int(limit)))).fetchall()
+            return [_normalize_pg_row(r) for r in rows]
 
     @retry(
         stop=stop_after_attempt(3),
@@ -2161,6 +2551,427 @@ class PostgresRepository(BaseRepository):
                 ).fetchone()
         return _normalize_pg_row(row)
 
+    def match_similar_themes(
+        self,
+        query_embedding: list[float],
+        match_threshold: float = 0.76,
+        match_count: int = 3,
+    ) -> list[dict[str, Any]]:
+        if not query_embedding:
+            return []
+        vec_literal = format_pgvector(query_embedding)
+        sql = """
+            SELECT *, centroid_embedding::text AS centroid_embedding_text,
+                   1 - (centroid_embedding <=> %s::vector) AS similarity
+            FROM public.problem_themes
+            WHERE centroid_embedding IS NOT NULL
+              AND status <> 'archived'
+              AND 1 - (centroid_embedding <=> %s::vector) >= %s
+            ORDER BY centroid_embedding <=> %s::vector
+            LIMIT %s
+        """
+        try:
+            with self.pool.connection() as conn:
+                rows = conn.execute(
+                    sql,
+                    (vec_literal, vec_literal, match_threshold, vec_literal, match_count),
+                ).fetchall()
+            results: list[dict[str, Any]] = []
+            for r in rows:
+                norm = _normalize_pg_row(r)
+                norm["centroid_embedding"] = _parse_pgvector_text(
+                    norm.pop("centroid_embedding_text", None)
+                )
+                results.append(norm)
+            return results
+        except Exception as exc:
+            if "problem_themes" in str(exc) or "UndefinedTable" in str(exc):
+                logger.warning("problem_themes 表尚未创建，跳过主题匹配: %s", exc)
+                return []
+            raise
+
+    def create_problem_theme(self, theme_data: dict[str, Any]) -> dict[str, Any]:
+        from psycopg.types.json import Jsonb  # noqa: F401
+
+        emb = theme_data.get("centroid_embedding")
+        vec_literal = format_pgvector(emb) if emb else None
+        sql = """
+            INSERT INTO public.problem_themes (
+                title, summary, category, status, is_watched, watch_notes,
+                evidence_count, opportunity_count, source_platforms,
+                paid_evidence_count, recent_7d_count, evidence_score,
+                avg_opportunity_score, max_personal_fit_score, theme_score,
+                centroid_embedding, first_seen_at, last_seen_at
+            )
+            VALUES (
+                %s, %s, %s, %s, %s, %s,
+                %s, %s, %s,
+                %s, %s, %s,
+                %s, %s, %s,
+                %s::vector, COALESCE(%s, now()), COALESCE(%s, now())
+            )
+            RETURNING *
+        """
+        params = (
+            theme_data["title"],
+            theme_data.get("summary") or "",
+            theme_data.get("category") or "微工具/垂直SaaS",
+            theme_data.get("status") or "emerging",
+            bool(theme_data.get("is_watched", False)),
+            theme_data.get("watch_notes"),
+            int(theme_data.get("evidence_count") or 1),
+            int(theme_data.get("opportunity_count") or 1),
+            list(theme_data.get("source_platforms") or []),
+            int(theme_data.get("paid_evidence_count") or 0),
+            int(theme_data.get("recent_7d_count") or 1),
+            int(theme_data.get("evidence_score") or 0),
+            int(theme_data.get("avg_opportunity_score") or 0),
+            int(theme_data["max_personal_fit_score"])
+            if theme_data.get("max_personal_fit_score") is not None
+            else None,
+            int(theme_data.get("theme_score") or 0),
+            vec_literal,
+            _parse_datetime(theme_data.get("first_seen_at")),
+            _parse_datetime(theme_data.get("last_seen_at")),
+        )
+        with self.pool.connection() as conn:
+            with conn.transaction():
+                row = conn.execute(sql, params).fetchone()
+        return _strip_theme_embedding(_normalize_pg_row(row))
+
+    def update_problem_theme(
+        self, theme_id: str, updates: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        allowed = {
+            "title",
+            "summary",
+            "category",
+            "status",
+            "is_watched",
+            "watch_notes",
+            "evidence_count",
+            "opportunity_count",
+            "source_platforms",
+            "paid_evidence_count",
+            "recent_7d_count",
+            "evidence_score",
+            "avg_opportunity_score",
+            "max_personal_fit_score",
+            "theme_score",
+            "last_seen_at",
+            "last_alerted_at",
+            "last_alert_type",
+        }
+        set_clauses: list[str] = []
+        params: list[Any] = []
+        for key, val in updates.items():
+            if key == "centroid_embedding" and val is not None:
+                set_clauses.append("centroid_embedding = %s::vector")
+                params.append(format_pgvector(val))
+            elif key in allowed:
+                set_clauses.append(f"{key} = %s")
+                if key in ("last_seen_at", "last_alerted_at"):
+                    params.append(_parse_datetime(val) or val)
+                else:
+                    params.append(val)
+        if not set_clauses:
+            return self.get_problem_theme_by_id(theme_id)
+        params.append(theme_id)
+        sql = f"""
+            UPDATE public.problem_themes
+            SET {', '.join(set_clauses)}
+            WHERE id = %s::uuid
+            RETURNING *
+        """
+        with self.pool.connection() as conn:
+            with conn.transaction():
+                row = conn.execute(sql, params).fetchone()
+        return _strip_theme_embedding(_normalize_pg_row(row)) if row else None
+
+    def get_problem_theme_by_id(
+        self, theme_id: str, *, include_embedding: bool = False
+    ) -> dict[str, Any] | None:
+        extra = ", centroid_embedding::text AS centroid_embedding_text" if include_embedding else ""
+        sql = f"SELECT *{extra} FROM public.problem_themes WHERE id = %s::uuid LIMIT 1"
+        try:
+            with self.pool.connection() as conn:
+                row = conn.execute(sql, (theme_id,)).fetchone()
+            if not row:
+                return None
+            norm = _normalize_pg_row(row)
+            if include_embedding:
+                norm["centroid_embedding"] = _parse_pgvector_text(
+                    norm.pop("centroid_embedding_text", None)
+                )
+                return norm
+            return _strip_theme_embedding(norm)
+        except Exception as exc:
+            if "problem_themes" in str(exc) or "UndefinedTable" in str(exc):
+                return None
+            raise
+
+    def list_problem_themes(
+        self,
+        *,
+        status: str | None = None,
+        watched_only: bool = False,
+        category: str | None = None,
+        query: str | None = None,
+        sort_by: str = "theme_score",
+        limit: int = 30,
+        offset: int = 0,
+    ) -> tuple[list[dict[str, Any]], int]:
+        conditions: list[str] = []
+        params: list[Any] = []
+        if status:
+            conditions.append("status = %s")
+            params.append(status)
+        if watched_only:
+            conditions.append("is_watched = true")
+        if category:
+            conditions.append("category = %s")
+            params.append(category)
+        if query and query.strip():
+            like_kw = f"%{query.strip()}%"
+            conditions.append("(title ILIKE %s OR summary ILIKE %s OR COALESCE(watch_notes, '') ILIKE %s)")
+            params.extend([like_kw, like_kw, like_kw])
+        where_sql = ("WHERE " + " AND ".join(conditions)) if conditions else ""
+        safe_sort = sort_by if sort_by in ALLOWED_THEME_SORT_FIELDS else "theme_score"
+        count_sql = f"SELECT COUNT(*) AS total FROM public.problem_themes {where_sql}"
+        list_sql = f"""
+            SELECT * FROM public.problem_themes
+            {where_sql}
+            ORDER BY {safe_sort} DESC, last_seen_at DESC
+            LIMIT %s OFFSET %s
+        """
+        try:
+            with self.pool.connection() as conn:
+                total_row = conn.execute(count_sql, params).fetchone()
+                total = int((total_row or {}).get("total") or 0)
+                rows = conn.execute(list_sql, [*params, limit, offset]).fetchall()
+            return [_strip_theme_embedding(_normalize_pg_row(r)) for r in rows], total
+        except Exception as exc:
+            if "problem_themes" in str(exc) or "UndefinedTable" in str(exc):
+                logger.warning("problem_themes 表尚未创建，返回空列表: %s", exc)
+                return [], 0
+            raise
+
+    def set_opportunity_theme_id(
+        self, opportunity_id: str, theme_id: str | None
+    ) -> None:
+        sql = "UPDATE public.opportunities SET theme_id = %s::uuid WHERE id = %s::uuid"
+        with self.pool.connection() as conn:
+            with conn.transaction():
+                conn.execute(sql, (theme_id, opportunity_id))
+
+    def list_opportunities_by_theme(
+        self, theme_id: str, limit: int = 50
+    ) -> list[dict[str, Any]]:
+        sql = """
+            SELECT * FROM public.opportunities
+            WHERE theme_id = %s::uuid
+            ORDER BY total_score DESC, last_seen_at DESC
+            LIMIT %s
+        """
+        try:
+            with self.pool.connection() as conn:
+                rows = conn.execute(sql, (theme_id, limit)).fetchall()
+            return [_strip_embedding(_normalize_pg_row(r)) for r in rows]
+        except Exception as exc:
+            if "theme_id" in str(exc):
+                return []
+            raise
+
+    def mark_theme_alerted(self, theme_id: str, alert_type: str) -> None:
+        sql = """
+            UPDATE public.problem_themes
+            SET last_alerted_at = now(), last_alert_type = %s
+            WHERE id = %s::uuid
+        """
+        with self.pool.connection() as conn:
+            with conn.transaction():
+                conn.execute(sql, (alert_type, theme_id))
+
+    def update_opportunity_push_meta(
+        self,
+        opportunity_id: str,
+        *,
+        rerank_reason: str | None = None,
+        is_exploration: bool | None = None,
+    ) -> None:
+        sets: list[str] = []
+        params: list[Any] = []
+        if rerank_reason is not None:
+            sets.append("rerank_reason = %s")
+            params.append(rerank_reason)
+        if is_exploration is not None:
+            sets.append("is_exploration = %s")
+            params.append(bool(is_exploration))
+        if not sets:
+            return
+        params.append(opportunity_id)
+        sql = f"UPDATE public.opportunities SET {', '.join(sets)} WHERE id = %s::uuid"
+        try:
+            with self.pool.connection() as conn:
+                with conn.transaction():
+                    conn.execute(sql, params)
+        except Exception as exc:
+            if "rerank_reason" in str(exc) or "is_exploration" in str(exc):
+                return
+            raise
+
+    def sample_rejected_signals_for_audit(
+        self, *, days: int = 7, limit: int = 20
+    ) -> list[dict[str, Any]]:
+        sql = """
+            SELECT *
+            FROM public.raw_signals
+            WHERE status = 'rejected'
+              AND fetched_at >= now() - make_interval(days => %s)
+            ORDER BY
+              CASE WHEN audit_verdict IS NULL THEN 0 ELSE 1 END,
+              random()
+            LIMIT %s
+        """
+        try:
+            with self.pool.connection() as conn:
+                rows = conn.execute(sql, (max(1, int(days)), max(1, int(limit)))).fetchall()
+            return [_serialize_run_signal(_normalize_pg_row(r)) for r in rows]
+        except Exception as exc:
+            if "audit_verdict" in str(exc):
+                sql_legacy = """
+                    SELECT *
+                    FROM public.raw_signals
+                    WHERE status = 'rejected'
+                      AND fetched_at >= now() - make_interval(days => %s)
+                    ORDER BY random()
+                    LIMIT %s
+                """
+                with self.pool.connection() as conn:
+                    rows = conn.execute(sql_legacy, (max(1, int(days)), max(1, int(limit)))).fetchall()
+                return [_serialize_run_signal(_normalize_pg_row(r)) for r in rows]
+            raise
+
+    def record_signal_audit_verdict(
+        self, signal_id: str, verdict: str, note: str | None = None
+    ) -> dict[str, Any] | None:
+        if verdict == "false_negative":
+            self.rescue_raw_signal(signal_id, note=note or "盲审抽检识别为误杀")
+        sql = """
+            UPDATE public.raw_signals
+            SET audit_verdict = %s, audited_at = now()
+            WHERE id = %s::uuid
+            RETURNING *
+        """
+        try:
+            with self.pool.connection() as conn:
+                with conn.transaction():
+                    row = conn.execute(sql, (verdict, signal_id)).fetchone()
+            return _serialize_run_signal(_normalize_pg_row(row)) if row else None
+        except Exception as exc:
+            if "audit_verdict" in str(exc):
+                return None
+            raise
+
+    def get_audit_stats(self, days: int = 30) -> dict[str, Any]:
+        sql = """
+            SELECT
+              COUNT(*) FILTER (WHERE audit_verdict IS NOT NULL) AS audited_total,
+              COUNT(*) FILTER (WHERE audit_verdict = 'false_negative') AS false_negative_count,
+              COUNT(*) FILTER (WHERE audit_verdict = 'true_negative') AS true_negative_count
+            FROM public.raw_signals
+            WHERE fetched_at >= now() - make_interval(days => %s)
+        """
+        try:
+            with self.pool.connection() as conn:
+                row = conn.execute(sql, (max(1, int(days)),)).fetchone() or {}
+            total = int(row.get("audited_total") or 0)
+            fn = int(row.get("false_negative_count") or 0)
+            tn = int(row.get("true_negative_count") or 0)
+            fnr = round((fn / total) * 100, 1) if total > 0 else 0.0
+            return {
+                "audited_total": total,
+                "false_negative_count": fn,
+                "true_negative_count": tn,
+                "false_negative_rate": fnr,
+            }
+        except Exception as exc:
+            if "audit_verdict" in str(exc):
+                return {
+                    "audited_total": 0,
+                    "false_negative_count": 0,
+                    "true_negative_count": 0,
+                    "false_negative_rate": 0.0,
+                }
+            raise
+
+    def create_source_proposals(
+        self, proposals: list[dict[str, Any]]
+    ) -> list[dict[str, Any]]:
+        if not proposals:
+            return []
+        sql = """
+            INSERT INTO public.source_proposals
+                (target_source_name, proposal_type, proposed_value, rationale, status)
+            VALUES (%s, %s, %s, %s, 'pending')
+            RETURNING *
+        """
+        params = [
+            (
+                str(p["target_source_name"]),
+                str(p["proposal_type"]),
+                str(p["proposed_value"]),
+                str(p.get("rationale") or ""),
+            )
+            for p in proposals
+        ]
+        created: list[dict[str, Any]] = []
+        with self.pool.connection() as conn:
+            with conn.transaction():
+                with conn.cursor() as cur:
+                    cur.executemany(sql, params, returning=True)
+                    while True:
+                        rows = cur.fetchall()
+                        created.extend(_normalize_pg_row(r) for r in rows)
+                        if not cur.nextset():
+                            break
+        return created
+
+    def list_source_proposals(
+        self, *, status: str | None = None, limit: int = 30
+    ) -> list[dict[str, Any]]:
+        where_sql = "WHERE status = %s" if status else ""
+        params: list[Any] = [status] if status else []
+        params.append(max(1, int(limit)))
+        sql = f"""
+            SELECT * FROM public.source_proposals
+            {where_sql}
+            ORDER BY created_at DESC
+            LIMIT %s
+        """
+        try:
+            with self.pool.connection() as conn:
+                rows = conn.execute(sql, params).fetchall()
+            return [_normalize_pg_row(r) for r in rows]
+        except Exception as exc:
+            if "source_proposals" in str(exc) or "UndefinedTable" in str(exc):
+                return []
+            raise
+
+    def update_source_proposal_status(
+        self, proposal_id: str, status: str
+    ) -> dict[str, Any] | None:
+        sql = """
+            UPDATE public.source_proposals
+            SET status = %s, resolved_at = now()
+            WHERE id = %s::uuid
+            RETURNING *
+        """
+        with self.pool.connection() as conn:
+            with conn.transaction():
+                row = conn.execute(sql, (status, proposal_id)).fetchone()
+        return _normalize_pg_row(row) if row else None
+
 
 class SupabaseRepository(BaseRepository):
     """基于 Supabase (PostgreSQL + pgvector) 的持久化仓库。"""
@@ -2190,13 +3001,21 @@ class SupabaseRepository(BaseRepository):
                 "collector_type": src.collector,
                 "config_json": src.params,
                 "enabled": src.enabled,
+                "source_role": getattr(src, "role", "demand") or "demand",
                 "updated_at": _iso_now(),
             }
             for src in sources
             if src.name not in existing_names
         ]
         if new_rows:
-            self.client.table("sources_config").insert(new_rows).execute()
+            try:
+                self.client.table("sources_config").insert(new_rows).execute()
+            except Exception as exc:
+                if "source_role" not in str(exc):
+                    raise
+                for row in new_rows:
+                    row.pop("source_role", None)
+                self.client.table("sources_config").insert(new_rows).execute()
 
     @retry(
         stop=stop_after_attempt(3),
@@ -2219,7 +3038,10 @@ class SupabaseRepository(BaseRepository):
         reraise=True,
     )
     def insert_raw_signals(
-        self, signals: list[dict[str, Any]], run_id: str | None = None
+        self,
+        signals: list[dict[str, Any]],
+        run_id: str | None = None,
+        source_role: str = "demand",
     ) -> list[dict[str, Any]]:
         if not signals:
             return []
@@ -2230,6 +3052,9 @@ class SupabaseRepository(BaseRepository):
             url_hash = compute_url_hash(norm_url)
             if url_hash in deduped_by_hash:
                 continue
+            eff_role = str(item.get("source_role") or source_role or "demand")
+            meta = dict(item.get("engagement_meta") or {})
+            meta.setdefault("_source_role", eff_role)
             row = {
                 "url_hash": url_hash,
                 "source_platform": item["source_platform"],
@@ -2238,9 +3063,10 @@ class SupabaseRepository(BaseRepository):
                 "title": item["title"],
                 "raw_content": item["raw_content"],
                 "author": item.get("author"),
-                "engagement_meta": item.get("engagement_meta") or {},
+                "engagement_meta": meta,
                 "published_at": item.get("published_at"),
                 "status": "pending",
+                "source_role": eff_role,
             }
             eff_run_id = run_id or item.get("run_id")
             if eff_run_id:
@@ -2248,12 +3074,24 @@ class SupabaseRepository(BaseRepository):
             deduped_by_hash[url_hash] = row
 
         rows = list(deduped_by_hash.values())
-        resp = (
-            self.client.table("raw_signals")
-            .upsert(rows, on_conflict="url_hash", ignore_duplicates=True)
-            .execute()
-        )
-        return resp.data or []
+        try:
+            resp = (
+                self.client.table("raw_signals")
+                .upsert(rows, on_conflict="url_hash", ignore_duplicates=True)
+                .execute()
+            )
+            return resp.data or []
+        except Exception as exc:
+            if "source_role" not in str(exc):
+                raise
+            for r in rows:
+                r.pop("source_role", None)
+            resp = (
+                self.client.table("raw_signals")
+                .upsert(rows, on_conflict="url_hash", ignore_duplicates=True)
+                .execute()
+            )
+            return resp.data or []
 
     def attach_signals_to_run(self, signal_ids: list[str], run_id: str) -> None:
         clean_ids = [sid for sid in dict.fromkeys(signal_ids) if sid]
@@ -2384,10 +3222,42 @@ class SupabaseRepository(BaseRepository):
             .select("*")
             .eq("status", "pending")
             .order("fetched_at", desc=True)
-            .limit(limit)
+            .limit(limit * 2)
             .execute()
         )
-        return resp.data or []
+        items = [
+            r
+            for r in (resp.data or [])
+            if (r.get("source_role") or (r.get("engagement_meta") or {}).get("_source_role") or "demand")
+            == "demand"
+        ]
+        return items[:limit]
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def list_supply_signals(
+        self, limit: int = 40, source_name: str | None = None
+    ) -> list[dict[str, Any]]:
+        req = (
+            self.client.table("raw_signals")
+            .select("*")
+            .order("fetched_at", desc=True)
+            .limit(max(limit * 4, 100))
+        )
+        if source_name:
+            req = req.eq("source_name", source_name)
+        resp = req.execute()
+        items = [
+            r
+            for r in (resp.data or [])
+            if (r.get("source_role") == "supply")
+            or ((r.get("engagement_meta") or {}).get("_source_role") == "supply")
+        ]
+        return items[:limit]
 
     @retry(
         stop=stop_after_attempt(3),
@@ -2880,8 +3750,31 @@ class SupabaseRepository(BaseRepository):
         reraise=True,
     )
     def create_opportunity(self, opportunity_data: dict[str, Any]) -> dict[str, Any]:
-        resp = self.client.table("opportunities").insert(opportunity_data).execute()
-        return (resp.data or [opportunity_data])[0]
+        try:
+            resp = self.client.table("opportunities").insert(opportunity_data).execute()
+            return (resp.data or [opportunity_data])[0]
+        except Exception as exc:
+            err_str = str(exc)
+            if (
+                "personal_fit" not in err_str
+                and "quadrant" not in err_str
+                and "enrichment_json" not in err_str
+            ):
+                raise
+            fallback = {
+                k: v
+                for k, v in opportunity_data.items()
+                if k
+                not in (
+                    "personal_fit_score",
+                    "personal_fit_breakdown",
+                    "personal_fit_reason",
+                    "quadrant",
+                    "enrichment_json",
+                )
+            }
+            resp = self.client.table("opportunities").insert(fallback).execute()
+            return (resp.data or [fallback])[0]
 
     @retry(
         stop=stop_after_attempt(3),
@@ -3022,6 +3915,8 @@ class SupabaseRepository(BaseRepository):
         self,
         *,
         min_score: int | None = None,
+        min_fit_score: int | None = None,
+        quadrant: str | None = None,
         category: str | None = None,
         platform: str | None = None,
         feedback: str | None = None,
@@ -3037,10 +3932,15 @@ class SupabaseRepository(BaseRepository):
             "pain_point_summary, monetization_model, mvp_action, acquisition_channel, "
             "risks_and_traps, tags, core_evidence, evidence_urls, source_platforms, "
             "mention_count, pushed_at, user_feedback, user_notes, first_seen_at, "
-            "last_seen_at, workflow_stage, deep_dive_status, is_public, telegram_message_id"
+            "last_seen_at, workflow_stage, deep_dive_status, is_public, telegram_message_id, "
+            "personal_fit_score, personal_fit_breakdown, personal_fit_reason, quadrant"
         )
         if min_score is not None:
             req = req.gte("total_score", min_score)
+        if min_fit_score is not None:
+            req = req.gte("personal_fit_score", min_fit_score)
+        if quadrant:
+            req = req.eq("quadrant", quadrant)
         if category:
             req = req.eq("category", category)
         if feedback:
@@ -3053,6 +3953,8 @@ class SupabaseRepository(BaseRepository):
         return _filter_and_sort_opportunities(
             rows,
             min_score=min_score,
+            min_fit_score=min_fit_score,
+            quadrant=quadrant,
             category=category,
             platform=platform,
             feedback=feedback,
@@ -3079,6 +3981,7 @@ class SupabaseRepository(BaseRepository):
         user_notes: str | None = None,
         is_public: bool | None = None,
         feedback_tags: list[str] | None = None,
+        validation_outcome: str | None = None,
     ) -> dict[str, Any] | None:
         payload: dict[str, Any] = {}
         if user_feedback is not None:
@@ -3091,6 +3994,8 @@ class SupabaseRepository(BaseRepository):
             payload["is_public"] = is_public
         if feedback_tags is not None:
             payload["feedback_tags"] = list(feedback_tags)
+        if validation_outcome is not None:
+            payload["validation_outcome"] = validation_outcome
         if not payload:
             return self.get_opportunity_by_id(opportunity_id)
         resp = (
@@ -3911,7 +4816,11 @@ class SupabaseRepository(BaseRepository):
     ) -> list[dict[str, Any]]:
         resp = (
             self.client.table("opportunities")
-            .select("id, title, category, total_score, pain_point_summary, user_notes, feedback_tags, user_feedback, source_platforms, last_seen_at")
+            .select(
+                "id, title, category, total_score, pain_point_summary, target_audience, tags, "
+                "workflow_stage, validation_outcome, user_notes, feedback_tags, user_feedback, "
+                "source_platforms, last_seen_at"
+            )
             .eq("user_feedback", feedback)
             .order("last_seen_at", desc=True)
             .limit(max(1, int(limit)))
@@ -4016,6 +4925,273 @@ class SupabaseRepository(BaseRepository):
         )
         return (resp.data or [payload])[0]
 
+    def match_similar_themes(
+        self,
+        query_embedding: list[float],
+        match_threshold: float = 0.76,
+        match_count: int = 3,
+    ) -> list[dict[str, Any]]:
+        if not query_embedding:
+            return []
+        try:
+            resp = (
+                self.client.table("problem_themes")
+                .select("*")
+                .neq("status", "archived")
+                .limit(200)
+                .execute()
+            )
+        except Exception as exc:
+            if "problem_themes" in str(exc):
+                return []
+            raise
+        matches: list[dict[str, Any]] = []
+        for row in resp.data or []:
+            emb = _parse_pgvector_text(row.get("centroid_embedding"))
+            if not emb:
+                continue
+            sim = _cosine_similarity(query_embedding, emb)
+            if sim >= match_threshold:
+                item = dict(row)
+                item["centroid_embedding"] = emb
+                item["similarity"] = round(sim, 4)
+                matches.append(item)
+        matches.sort(key=lambda r: float(r.get("similarity") or 0.0), reverse=True)
+        return matches[: max(1, int(match_count))]
+
+    def create_problem_theme(self, theme_data: dict[str, Any]) -> dict[str, Any]:
+        payload = {
+            "title": theme_data["title"],
+            "summary": theme_data.get("summary") or "",
+            "category": theme_data.get("category") or "微工具/垂直SaaS",
+            "status": theme_data.get("status") or "emerging",
+            "is_watched": bool(theme_data.get("is_watched", False)),
+            "watch_notes": theme_data.get("watch_notes"),
+            "evidence_count": int(theme_data.get("evidence_count") or 1),
+            "opportunity_count": int(theme_data.get("opportunity_count") or 1),
+            "source_platforms": list(theme_data.get("source_platforms") or []),
+            "paid_evidence_count": int(theme_data.get("paid_evidence_count") or 0),
+            "recent_7d_count": int(theme_data.get("recent_7d_count") or 1),
+            "evidence_score": int(theme_data.get("evidence_score") or 0),
+            "avg_opportunity_score": int(theme_data.get("avg_opportunity_score") or 0),
+            "max_personal_fit_score": theme_data.get("max_personal_fit_score"),
+            "theme_score": int(theme_data.get("theme_score") or 0),
+            "centroid_embedding": theme_data.get("centroid_embedding"),
+            "first_seen_at": theme_data.get("first_seen_at") or _iso_now(),
+            "last_seen_at": theme_data.get("last_seen_at") or _iso_now(),
+        }
+        resp = self.client.table("problem_themes").insert(payload).execute()
+        return _strip_theme_embedding((resp.data or [payload])[0])
+
+    def update_problem_theme(
+        self, theme_id: str, updates: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        if not updates:
+            return self.get_problem_theme_by_id(theme_id)
+        resp = (
+            self.client.table("problem_themes")
+            .update(updates)
+            .eq("id", theme_id)
+            .execute()
+        )
+        rows = resp.data or []
+        return _strip_theme_embedding(rows[0]) if rows else None
+
+    def get_problem_theme_by_id(
+        self, theme_id: str, *, include_embedding: bool = False
+    ) -> dict[str, Any] | None:
+        try:
+            resp = (
+                self.client.table("problem_themes")
+                .select("*")
+                .eq("id", theme_id)
+                .limit(1)
+                .execute()
+            )
+        except Exception as exc:
+            if "problem_themes" in str(exc):
+                return None
+            raise
+        rows = resp.data or []
+        if not rows:
+            return None
+        row = dict(rows[0])
+        if include_embedding:
+            row["centroid_embedding"] = _parse_pgvector_text(row.get("centroid_embedding"))
+            return row
+        return _strip_theme_embedding(row)
+
+    def list_problem_themes(
+        self,
+        *,
+        status: str | None = None,
+        watched_only: bool = False,
+        category: str | None = None,
+        query: str | None = None,
+        sort_by: str = "theme_score",
+        limit: int = 30,
+        offset: int = 0,
+    ) -> tuple[list[dict[str, Any]], int]:
+        try:
+            rows = self.client.table("problem_themes").select("*").limit(500).execute().data or []
+        except Exception as exc:
+            if "problem_themes" in str(exc):
+                return [], 0
+            raise
+        return _filter_and_sort_themes(
+            rows,
+            status=status,
+            watched_only=watched_only,
+            category=category,
+            query=query,
+            sort_by=sort_by,
+            limit=limit,
+            offset=offset,
+        )
+
+    def set_opportunity_theme_id(
+        self, opportunity_id: str, theme_id: str | None
+    ) -> None:
+        self.client.table("opportunities").update({"theme_id": theme_id}).eq("id", opportunity_id).execute()
+
+    def list_opportunities_by_theme(
+        self, theme_id: str, limit: int = 50
+    ) -> list[dict[str, Any]]:
+        try:
+            resp = (
+                self.client.table("opportunities")
+                .select("*")
+                .eq("theme_id", theme_id)
+                .order("total_score", desc=True)
+                .limit(limit)
+                .execute()
+            )
+            return [_strip_embedding(r) for r in (resp.data or [])]
+        except Exception as exc:
+            if "theme_id" in str(exc):
+                return []
+            raise
+
+    def mark_theme_alerted(self, theme_id: str, alert_type: str) -> None:
+        self.client.table("problem_themes").update(
+            {"last_alerted_at": _iso_now(), "last_alert_type": alert_type}
+        ).eq("id", theme_id).execute()
+
+    def update_opportunity_push_meta(
+        self,
+        opportunity_id: str,
+        *,
+        rerank_reason: str | None = None,
+        is_exploration: bool | None = None,
+    ) -> None:
+        payload: dict[str, Any] = {}
+        if rerank_reason is not None:
+            payload["rerank_reason"] = rerank_reason
+        if is_exploration is not None:
+            payload["is_exploration"] = bool(is_exploration)
+        if not payload:
+            return
+        try:
+            self.client.table("opportunities").update(payload).eq("id", opportunity_id).execute()
+        except Exception:
+            pass
+
+    def sample_rejected_signals_for_audit(
+        self, *, days: int = 7, limit: int = 20
+    ) -> list[dict[str, Any]]:
+        since_iso = (_utc_now() - timedelta(days=max(1, int(days)))).isoformat()
+        resp = (
+            self.client.table("raw_signals")
+            .select("*")
+            .eq("status", "rejected")
+            .gte("fetched_at", since_iso)
+            .order("fetched_at", desc=True)
+            .limit(max(1, int(limit) * 3))
+            .execute()
+        )
+        rows = list(resp.data or [])
+        rows.sort(key=lambda r: 0 if r.get("audit_verdict") is None else 1)
+        return [_serialize_run_signal(r) for r in rows[:limit]]
+
+    def record_signal_audit_verdict(
+        self, signal_id: str, verdict: str, note: str | None = None
+    ) -> dict[str, Any] | None:
+        if verdict == "false_negative":
+            self.rescue_raw_signal(signal_id, note=note or "盲审抽检识别为误杀")
+        resp = (
+            self.client.table("raw_signals")
+            .update({"audit_verdict": verdict, "audited_at": _iso_now()})
+            .eq("id", signal_id)
+            .execute()
+        )
+        rows = resp.data or []
+        return _serialize_run_signal(rows[0]) if rows else None
+
+    def get_audit_stats(self, days: int = 30) -> dict[str, Any]:
+        since_iso = (_utc_now() - timedelta(days=max(1, int(days)))).isoformat()
+        try:
+            resp = (
+                self.client.table("raw_signals")
+                .select("audit_verdict")
+                .gte("fetched_at", since_iso)
+                .not_.is_("audit_verdict", "null")
+                .execute()
+            )
+            rows = resp.data or []
+        except Exception:
+            rows = []
+        total = len(rows)
+        fn = sum(1 for r in rows if r.get("audit_verdict") == "false_negative")
+        tn = sum(1 for r in rows if r.get("audit_verdict") == "true_negative")
+        return {
+            "audited_total": total,
+            "false_negative_count": fn,
+            "true_negative_count": tn,
+            "false_negative_rate": round((fn / total) * 100, 1) if total > 0 else 0.0,
+        }
+
+    def create_source_proposals(
+        self, proposals: list[dict[str, Any]]
+    ) -> list[dict[str, Any]]:
+        if not proposals:
+            return []
+        rows = [
+            {
+                "target_source_name": str(p["target_source_name"]),
+                "proposal_type": str(p["proposal_type"]),
+                "proposed_value": str(p["proposed_value"]),
+                "rationale": str(p.get("rationale") or ""),
+                "status": "pending",
+            }
+            for p in proposals
+        ]
+        resp = self.client.table("source_proposals").insert(rows).execute()
+        return resp.data or rows
+
+    def list_source_proposals(
+        self, *, status: str | None = None, limit: int = 30
+    ) -> list[dict[str, Any]]:
+        try:
+            req = self.client.table("source_proposals").select("*")
+            if status:
+                req = req.eq("status", status)
+            resp = req.order("created_at", desc=True).limit(max(1, int(limit))).execute()
+            return resp.data or []
+        except Exception:
+            return []
+
+    def update_source_proposal_status(
+        self, proposal_id: str, status: str
+    ) -> dict[str, Any] | None:
+        resp = (
+            self.client.table("source_proposals")
+            .update({"status": status, "resolved_at": _iso_now()})
+            .eq("id", proposal_id)
+            .execute()
+        )
+        rows = resp.data or []
+        return rows[0] if rows else None
+
 
 class InMemoryRepository(BaseRepository):
     """内存仓库：用于 --dry-run 本地调试与单元测试，无需外部数据库。"""
@@ -4029,6 +5205,8 @@ class InMemoryRepository(BaseRepository):
         self.digest_editions: dict[str, dict[str, Any]] = {}
         self.preference_profiles: dict[str, dict[str, Any]] = {}
         self.app_settings: dict[str, dict[str, Any]] = {}
+        self.problem_themes: dict[str, dict[str, Any]] = {}
+        self.source_proposals: dict[str, dict[str, Any]] = {}
         self.pipeline_runs: dict[str, dict[str, Any]] = {}
         self.blacklist: list[str] = list(
             initial_blacklist
@@ -4052,7 +5230,9 @@ class InMemoryRepository(BaseRepository):
 
     def sync_sources_config(self, sources: list[SourceConfig]) -> None:
         for src in sources:
+            role = getattr(src, "role", "demand") or "demand"
             if src.name in self.sources_config:
+                self.sources_config[src.name]["source_role"] = role
                 continue
             self.sources_config[src.name] = {
                 "source_name": src.name,
@@ -4060,6 +5240,7 @@ class InMemoryRepository(BaseRepository):
                 "collector_type": src.collector,
                 "config_json": dict(src.params),
                 "enabled": src.enabled,
+                "source_role": role,
                 "last_run_at": None,
                 "last_error": None,
             }
@@ -4070,7 +5251,10 @@ class InMemoryRepository(BaseRepository):
             self.sources_config[source_name]["last_error"] = error
 
     def insert_raw_signals(
-        self, signals: list[dict[str, Any]], run_id: str | None = None
+        self,
+        signals: list[dict[str, Any]],
+        run_id: str | None = None,
+        source_role: str = "demand",
     ) -> list[dict[str, Any]]:
         inserted: list[dict[str, Any]] = []
         for item in signals:
@@ -4079,6 +5263,9 @@ class InMemoryRepository(BaseRepository):
             if url_hash in self.raw_signals_by_hash:
                 continue
             signal_id = str(uuid.uuid4())
+            eff_role = str(item.get("source_role") or source_role or "demand")
+            meta = dict(item.get("engagement_meta") or {})
+            meta.setdefault("_source_role", eff_role)
             row = {
                 "id": signal_id,
                 "url_hash": url_hash,
@@ -4088,9 +5275,10 @@ class InMemoryRepository(BaseRepository):
                 "title": item["title"],
                 "raw_content": item["raw_content"],
                 "author": item.get("author"),
-                "engagement_meta": item.get("engagement_meta") or {},
+                "engagement_meta": meta,
                 "published_at": item.get("published_at"),
                 "status": "pending",
+                "source_role": eff_role,
                 "triage_signal_type": None,
                 "triage_reject_reason": None,
                 "triage_core_evidence": None,
@@ -4115,9 +5303,34 @@ class InMemoryRepository(BaseRepository):
         return {h for h in url_hashes if h in self.raw_signals_by_hash}
 
     def get_pending_raw_signals(self, limit: int = 200) -> list[dict[str, Any]]:
-        pending = [r for r in self.raw_signals.values() if r["status"] == "pending"]
+        pending = [
+            r
+            for r in self.raw_signals.values()
+            if r["status"] == "pending"
+            and (
+                r.get("source_role")
+                or (r.get("engagement_meta") or {}).get("_source_role")
+                or "demand"
+            )
+            == "demand"
+        ]
         pending.sort(key=lambda r: r["fetched_at"], reverse=True)
         return pending[:limit]
+
+    def list_supply_signals(
+        self, limit: int = 40, source_name: str | None = None
+    ) -> list[dict[str, Any]]:
+        items = [
+            dict(r)
+            for r in self.raw_signals.values()
+            if (
+                r.get("source_role") == "supply"
+                or (r.get("engagement_meta") or {}).get("_source_role") == "supply"
+            )
+            and (not source_name or r.get("source_name") == source_name)
+        ]
+        items.sort(key=lambda r: str(r.get("fetched_at") or ""), reverse=True)
+        return items[:limit]
 
     def get_active_blacklist(self) -> list[str]:
         active_kws = [
@@ -4300,6 +5513,15 @@ class InMemoryRepository(BaseRepository):
             "deep_dive_status": "none",
             "is_public": False,
             "telegram_message_id": None,
+            "personal_fit_score": None,
+            "personal_fit_breakdown": None,
+            "personal_fit_reason": None,
+            "quadrant": None,
+            "theme_id": None,
+            "enrichment_json": None,
+            "validation_outcome": "none",
+            "rerank_reason": None,
+            "is_exploration": False,
             "first_seen_at": now,
             "last_seen_at": now,
             **opportunity_data,
@@ -4386,6 +5608,8 @@ class InMemoryRepository(BaseRepository):
         self,
         *,
         min_score: int | None = None,
+        min_fit_score: int | None = None,
+        quadrant: str | None = None,
         category: str | None = None,
         platform: str | None = None,
         feedback: str | None = None,
@@ -4399,6 +5623,8 @@ class InMemoryRepository(BaseRepository):
         return _filter_and_sort_opportunities(
             list(self.opportunities.values()),
             min_score=min_score,
+            min_fit_score=min_fit_score,
+            quadrant=quadrant,
             category=category,
             platform=platform,
             feedback=feedback,
@@ -4419,6 +5645,7 @@ class InMemoryRepository(BaseRepository):
         user_notes: str | None = None,
         is_public: bool | None = None,
         feedback_tags: list[str] | None = None,
+        validation_outcome: str | None = None,
     ) -> dict[str, Any] | None:
         opp = self.opportunities.get(opportunity_id)
         if not opp:
@@ -4433,6 +5660,8 @@ class InMemoryRepository(BaseRepository):
             opp["is_public"] = is_public
         if feedback_tags is not None:
             opp["feedback_tags"] = list(feedback_tags)
+        if validation_outcome is not None:
+            opp["validation_outcome"] = validation_outcome
         return _strip_embedding(opp)
 
     def get_linked_raw_signals(
@@ -4803,6 +6032,232 @@ class InMemoryRepository(BaseRepository):
         }
         self.app_settings[setting_key] = row
         return dict(row)
+
+    def match_similar_themes(
+        self,
+        query_embedding: list[float],
+        match_threshold: float = 0.76,
+        match_count: int = 3,
+    ) -> list[dict[str, Any]]:
+        if not query_embedding:
+            return []
+        matches: list[dict[str, Any]] = []
+        for theme in self.problem_themes.values():
+            if theme.get("status") == "archived":
+                continue
+            emb = theme.get("centroid_embedding")
+            if not emb:
+                continue
+            sim = _cosine_similarity(query_embedding, emb)
+            if sim >= match_threshold:
+                item = dict(theme)
+                item["similarity"] = round(sim, 4)
+                matches.append(item)
+        matches.sort(key=lambda t: float(t.get("similarity") or 0.0), reverse=True)
+        return matches[: max(1, int(match_count))]
+
+    def create_problem_theme(self, theme_data: dict[str, Any]) -> dict[str, Any]:
+        theme_id = theme_data.get("id") or str(uuid.uuid4())
+        now = _iso_now()
+        row = {
+            "id": theme_id,
+            "title": theme_data["title"],
+            "summary": theme_data.get("summary") or "",
+            "category": theme_data.get("category") or "微工具/垂直SaaS",
+            "status": theme_data.get("status") or "emerging",
+            "is_watched": bool(theme_data.get("is_watched", False)),
+            "watch_notes": theme_data.get("watch_notes"),
+            "evidence_count": int(theme_data.get("evidence_count") or 1),
+            "opportunity_count": int(theme_data.get("opportunity_count") or 1),
+            "source_platforms": list(theme_data.get("source_platforms") or []),
+            "paid_evidence_count": int(theme_data.get("paid_evidence_count") or 0),
+            "recent_7d_count": int(theme_data.get("recent_7d_count") or 1),
+            "evidence_score": int(theme_data.get("evidence_score") or 0),
+            "avg_opportunity_score": int(theme_data.get("avg_opportunity_score") or 0),
+            "max_personal_fit_score": theme_data.get("max_personal_fit_score"),
+            "theme_score": int(theme_data.get("theme_score") or 0),
+            "centroid_embedding": theme_data.get("centroid_embedding"),
+            "first_seen_at": theme_data.get("first_seen_at") or now,
+            "last_seen_at": theme_data.get("last_seen_at") or now,
+            "last_alerted_at": None,
+            "last_alert_type": None,
+        }
+        self.problem_themes[theme_id] = row
+        return _strip_theme_embedding(row)
+
+    def update_problem_theme(
+        self, theme_id: str, updates: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        theme = self.problem_themes.get(theme_id)
+        if not theme:
+            return None
+        for key, val in updates.items():
+            theme[key] = val
+        return _strip_theme_embedding(theme)
+
+    def get_problem_theme_by_id(
+        self, theme_id: str, *, include_embedding: bool = False
+    ) -> dict[str, Any] | None:
+        theme = self.problem_themes.get(theme_id)
+        if not theme:
+            return None
+        return dict(theme) if include_embedding else _strip_theme_embedding(theme)
+
+    def list_problem_themes(
+        self,
+        *,
+        status: str | None = None,
+        watched_only: bool = False,
+        category: str | None = None,
+        query: str | None = None,
+        sort_by: str = "theme_score",
+        limit: int = 30,
+        offset: int = 0,
+    ) -> tuple[list[dict[str, Any]], int]:
+        return _filter_and_sort_themes(
+            list(self.problem_themes.values()),
+            status=status,
+            watched_only=watched_only,
+            category=category,
+            query=query,
+            sort_by=sort_by,
+            limit=limit,
+            offset=offset,
+        )
+
+    def set_opportunity_theme_id(
+        self, opportunity_id: str, theme_id: str | None
+    ) -> None:
+        if opportunity_id in self.opportunities:
+            self.opportunities[opportunity_id]["theme_id"] = theme_id
+
+    def list_opportunities_by_theme(
+        self, theme_id: str, limit: int = 50
+    ) -> list[dict[str, Any]]:
+        items = [
+            _strip_embedding(o)
+            for o in self.opportunities.values()
+            if o.get("theme_id") == theme_id
+        ]
+        items.sort(
+            key=lambda o: (int(o.get("total_score") or 0), str(o.get("last_seen_at") or "")),
+            reverse=True,
+        )
+        return items[:limit]
+
+    def mark_theme_alerted(self, theme_id: str, alert_type: str) -> None:
+        if theme_id in self.problem_themes:
+            self.problem_themes[theme_id]["last_alerted_at"] = _iso_now()
+            self.problem_themes[theme_id]["last_alert_type"] = alert_type
+
+    def update_opportunity_push_meta(
+        self,
+        opportunity_id: str,
+        *,
+        rerank_reason: str | None = None,
+        is_exploration: bool | None = None,
+    ) -> None:
+        opp = self.opportunities.get(opportunity_id)
+        if not opp:
+            return
+        if rerank_reason is not None:
+            opp["rerank_reason"] = rerank_reason
+        if is_exploration is not None:
+            opp["is_exploration"] = bool(is_exploration)
+
+    def sample_rejected_signals_for_audit(
+        self, *, days: int = 7, limit: int = 20
+    ) -> list[dict[str, Any]]:
+        cutoff = _utc_now() - timedelta(days=max(1, int(days)))
+        rows = []
+        for sig in self.raw_signals.values():
+            if sig.get("status") != "rejected":
+                continue
+            dt = _parse_datetime(sig.get("fetched_at"))
+            if dt and dt < cutoff:
+                continue
+            rows.append(sig)
+        rows.sort(
+            key=lambda r: (
+                0 if r.get("audit_verdict") is None else 1,
+                str(r.get("fetched_at") or ""),
+            ),
+        )
+        return [_serialize_run_signal(r) for r in rows[:limit]]
+
+    def record_signal_audit_verdict(
+        self, signal_id: str, verdict: str, note: str | None = None
+    ) -> dict[str, Any] | None:
+        sig = self.raw_signals.get(signal_id)
+        if not sig:
+            return None
+        if verdict == "false_negative":
+            self.rescue_raw_signal(signal_id, note=note or "盲审抽检识别为误杀")
+        sig["audit_verdict"] = verdict
+        sig["audited_at"] = _iso_now()
+        return _serialize_run_signal(sig)
+
+    def get_audit_stats(self, days: int = 30) -> dict[str, Any]:
+        cutoff = _utc_now() - timedelta(days=max(1, int(days)))
+        audited = []
+        for sig in self.raw_signals.values():
+            if not sig.get("audit_verdict"):
+                continue
+            dt = _parse_datetime(sig.get("fetched_at"))
+            if dt and dt < cutoff:
+                continue
+            audited.append(sig["audit_verdict"])
+        total = len(audited)
+        fn = sum(1 for v in audited if v == "false_negative")
+        tn = sum(1 for v in audited if v == "true_negative")
+        return {
+            "audited_total": total,
+            "false_negative_count": fn,
+            "true_negative_count": tn,
+            "false_negative_rate": round((fn / total) * 100, 1) if total > 0 else 0.0,
+        }
+
+    def create_source_proposals(
+        self, proposals: list[dict[str, Any]]
+    ) -> list[dict[str, Any]]:
+        created: list[dict[str, Any]] = []
+        now = _iso_now()
+        for p in proposals:
+            pid = str(uuid.uuid4())
+            row = {
+                "id": pid,
+                "target_source_name": str(p["target_source_name"]),
+                "proposal_type": str(p["proposal_type"]),
+                "proposed_value": str(p["proposed_value"]),
+                "rationale": str(p.get("rationale") or ""),
+                "status": "pending",
+                "created_at": now,
+                "resolved_at": None,
+            }
+            self.source_proposals[pid] = row
+            created.append(dict(row))
+        return created
+
+    def list_source_proposals(
+        self, *, status: str | None = None, limit: int = 30
+    ) -> list[dict[str, Any]]:
+        items = [
+            dict(p)
+            for p in self.source_proposals.values()
+            if not status or p.get("status") == status
+        ]
+        items.sort(key=lambda p: str(p.get("created_at") or ""), reverse=True)
+        return items[: max(1, int(limit))]
+
+    def update_source_proposal_status(
+        self, proposal_id: str, status: str
+    ) -> dict[str, Any] | None:
+        prop = self.source_proposals.get(proposal_id)
+        if not prop:
+            return None
+        prop["status"] = status
+        prop["resolved_at"] = _iso_now()
+        return dict(prop)
 
 
 def create_repository(settings: Settings, dry_run: bool = False) -> BaseRepository:

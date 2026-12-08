@@ -7,6 +7,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from config.founder_profile import format_founder_profile_for_triage
 from config.settings import Settings
 from db.repository import BaseRepository
 from pipeline.llm_client import LLMClient
@@ -143,11 +144,19 @@ async def run_triage(
         rescued_samples = repository.list_rescued_signals(limit=5)
     except Exception:
         rescued_samples = []
+    try:
+        founder_setting = repository.get_app_setting("founder_profile")
+        founder_profile_data = (
+            founder_setting.get("value_json") if isinstance(founder_setting, dict) else None
+        )
+    except Exception:
+        founder_profile_data = None
+    founder_text = format_founder_profile_for_triage(founder_profile_data)
     pref_text = format_triage_preference_profile(
         pref_profile, rescued_signals=rescued_samples
-    )
+    ) + founder_text
     if pref_text:
-        logger.info("阶段 1 初筛已注入个人选品偏好与人工捞回正样本。")
+        logger.info("阶段 1 初筛已注入个人选品偏好、创始人硬约束与人工捞回正样本。")
     semaphore = asyncio.Semaphore(max(1, settings.triage_concurrency))
 
     passed_items: list[TriagedSignal] = []

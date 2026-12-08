@@ -5,6 +5,11 @@ from collections.abc import Callable
 from collectors.apify_collector import ApifyCollector
 from collectors.base import BaseCollector, RawSignal
 from collectors.community_collector import HackerNewsCollector, ProductHuntCollector
+from collectors.demand_collectors import (
+    DiscourseCollector,
+    StackExchangeCollector,
+    WordPressSupportCollector,
+)
 from collectors.reddit_collector import GitHubTrendingCollector, RedditCollector
 from collectors.web_collector import WebCollector
 from config.settings import GlobalSourceConfig, Settings, SourceConfig
@@ -29,6 +34,12 @@ def build_collector(
             return HackerNewsCollector(source_config, global_config, settings, existing_hash_lookup)
         if platform == "producthunt":
             return ProductHuntCollector(source_config, global_config, settings, existing_hash_lookup)
+        if platform == "stackexchange":
+            return StackExchangeCollector(source_config, global_config, settings, existing_hash_lookup)
+        if platform == "wordpress_org":
+            return WordPressSupportCollector(source_config, global_config, settings, existing_hash_lookup)
+        if platform == "discourse":
+            return DiscourseCollector(source_config, global_config, settings, existing_hash_lookup)
         raise ValueError(f"暂不支持的 api_rss 平台: {platform}")
 
     if collector_type == "firecrawl":
@@ -43,11 +54,14 @@ def build_collector(
 __all__ = [
     "ApifyCollector",
     "BaseCollector",
+    "DiscourseCollector",
     "GitHubTrendingCollector",
     "HackerNewsCollector",
     "ProductHuntCollector",
     "RawSignal",
     "RedditCollector",
+    "StackExchangeCollector",
     "WebCollector",
+    "WordPressSupportCollector",
     "build_collector",
 ]

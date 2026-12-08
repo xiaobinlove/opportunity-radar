@@ -28,6 +28,28 @@ DISMISS_REASON_TAGS: list[str] = [
     "不感兴趣赛道",
 ]
 
+VALIDATION_OUTCOME_WEIGHTS: dict[str, tuple[int, str]] = {
+    "first_revenue": (5, "🚀 已获首单"),
+    "paid_intent": (4, "💰 已有付费意向"),
+    "interview_positive": (3, "💬 访谈正向"),
+    "landing_page": (2, "🧪 已发落地页"),
+    "none": (1, ""),
+}
+
+
+def compute_sample_weight(sample: dict[str, Any]) -> tuple[int, str]:
+    """根据下游验证动作深度给出正样本权重（首单 5x > 付费意向 4x > 访谈 3x > 落地页 2x > 仅收藏 1x）。"""
+    outcome = str(sample.get("validation_outcome") or "none")
+    w, label = VALIDATION_OUTCOME_WEIGHTS.get(outcome, (1, ""))
+    stage = str(sample.get("workflow_stage") or "inbox")
+    if stage == "launched" and w < 5:
+        return 5, "🚀 已上线"
+    if stage == "validating" and w < 3:
+        return 3, "⚡ 验证中"
+    if stage == "researching" and w < 2:
+        return 2, "🔍 已深挖"
+    return w, label
+
 LEARNER_SYSTEM_PROMPT = """# Role
 你是一位商业机会雷达的偏好校准师。你需要分析产品创始人近期【⭐ 收藏】与【👎 毙掉】的商机样本及标注理由，提炼一份精炼、可直接注入 AI 筛选 Prompt 的《个人选品偏好画像》。
 
@@ -72,10 +94,17 @@ class PreferenceLearner:
     def _format_sample_lines(samples: list[dict[str, Any]], label: str) -> str:
         if not samples:
             return f"（暂无 {label} 样本）"
+        ordered = sorted(
+            samples,
+            key=lambda s: (compute_sample_weight(s)[0], int(s.get("total_score") or 0)),
+            reverse=True,
+        )
         lines: list[str] = []
-        for idx, s in enumerate(samples, start=1):
+        for idx, s in enumerate(ordered, start=1):
             tags = [str(t) for t in (s.get("feedback_tags") or []) if t]
             note = str(s.get("user_notes") or "").strip()
+            weight, weight_label = compute_sample_weight(s)
+            weight_tag = f" · 权重{weight}x" + (f" {weight_label}" if weight_label else "") if weight > 1 else ""
             reason_parts = []
             if tags:
                 reason_parts.append("标签=" + "、".join(tags))
@@ -83,7 +112,7 @@ class PreferenceLearner:
                 reason_parts.append("备注=" + note)
             reason_str = f" ｜ 理由：{'；'.join(reason_parts)}" if reason_parts else ""
             lines.append(
-                f"{idx}. [{s.get('total_score', 0)}分 · {s.get('category', '')}] "
+                f"{idx}. [{s.get('total_score', 0)}分 · {s.get('category', '')}{weight_tag}] "
                 f"{s.get('title', '')} —— {str(s.get('pain_point_summary') or '')[:140]}{reason_str}"
             )
         return "\n".join(lines)

@@ -263,6 +263,29 @@ flowchart LR
 2. **结构化结论诊断与预期提醒**：自动计算 `outcome`（新发现 / 归并 / 全部初筛淘汰 + Top 3 淘汰理由 / 无新增 / 熔断 / 失败），并在短间隔重复触发前发出预期提醒。
 3. **信号下钻与误杀捞回闭环**：`raw_signals` 关联 `run_id` 与 `rescued_at`，台账可展开查看分源表现与淘汰明细，支持一键捞回并反哺阶段 1 初筛 Prompt。
 
+### 阶段九：v1.5「创始人画像双轴评分与免费高信噪比增源版」（已完成）
+
+1. **创始人显式画像与 2×2 双轴决策象限（`008_v15_personal_fit_and_source_roles.sql`）**：在 `/sources` 配置技能栈、已有渠道、每周时间预算、目标 MRR 与硬排斥项，初筛提前拦截硬排斥方向，深评同时输出机会质量（`total_score`）与个人适配度（`personal_fit_score`）四象限（🎯 双高必做 / 📈 市场好·适配弱 / 🧩 贴合我·偏小众 / ⏸️ 双低观望）。
+2. **3 个零成本需求侧新采集器 & 垂直买家 Reddit**：新增 `StackExchangeCollector`（`softwarerecs`/`webapps`/`superuser`）、`WordPressSupportCollector`（官方支持论坛与评价 RSS）、`DiscourseCollector`（n8n/Obsidian/Make 等高投票功能请求）及垂直行业买家板块 `reddit_vertical_buyers`。
+3. **数据源角色分层（`demand` / `supply` / `validation`）**：将 `producthunt_daily_launches` 划入 `supply` 供给侧参考流，入库展示于 `/sources` 但不进入 AI 需求漏斗消耗评分预算。
+
+### 阶段十：v1.6「需求主题化聚类与 Watchlist 订阅版」（已完成）
+
+1. **机会单位升级为需求主题（`009_v16_problem_themes.sql`、`backend/pipeline/themes.py`）**：跨平台跨时间将语义相似的机会聚合成 `problem_themes`，维护质心向量 `centroid_embedding` 并建立 `opportunities.theme_id` 关联。
+2. **客观证据分与加速/首现/Watchlist 推送**：确定性计算 4 维客观证据分（证据总量 / 来源多样性 / 近 7 日增速 / 付费证据密度），自动识别 `emerging → accelerating` 跃迁并向 Telegram / 飞书推送趋势提醒。
+3. **主题雷达 & Watchlist 工作台（`/themes`、`/themes/[id]`）**：支持查看跨平台统一证据时间线、一键订阅 Watchlist、编辑主题备注及一键从存量机会聚类归集。
+
+### 阶段十一：v1.7「评分可信度增强版」（已完成）
+
+1. **打分前外部事实检索（Pre-score Enrichment，`backend/pipeline/enricher.py`）**：在阶段 2 打分前对前 12 条候选并发检索 Google Autocomplete 搜索意图、GitHub 开源替代与 DuckDuckGo 市场竞品列表，连同结构化互动元数据（`rating` / `stars` / `views` / `votes`）一并注入 Scorer Prompt 并持久化至 `opportunities.enrichment_json`。
+2. **推送前 Pairwise 相对排序与防过滤气泡探索位（`backend/pipeline/reranker.py`）**：对每日待推送候选池做横向相对排序并记录 `rerank_reason`；当 Top N 全部高适配同质时，自动在第 N 位保留 1 条高质量跨界/低适配 `is_exploration` 探索机会。
+
+### 阶段十二：v1.8「自进化闭环与北极星度量版」（已完成）
+
+1. **行动漏斗真标签与加权学习（`010_v17_v18_enrichment_audit_evolution.sql`、`backend/agents/learner.py`）**：支持记录 `validation_outcome`（已发落地页 2x / 访谈正向 3x / 付费意向 4x / 已获首单 5x），`PreferenceLearner` 按验证深度加权正样本。
+2. **数据源采集健康监控、ROI 与 Thompson Sampling Bandit（`backend/pipeline/evolution.py`）**：自动识别连续空抓或高报错异常源（`healthy` / `warning` / `broken`），统计 `stars_per_dollar` 与 Beta 分布置信均值，给出 `boost` / `keep` / `trim` 预算分配建议。
+3. **扩源 Agent 提案箱 & 盲审漏报率闭环（`backend/agents/expander.py`）**：`SourceExpanderAgent` 从高价值收藏与加速主题外加 WordPress 官方低分高装机插件动态扫描生成扩源提案（支持一键采纳并合并写入源配置）；支持随机抽检淘汰信号估算 `false_negative_rate`（误杀自动捞回），并在首页展示北极星质量指标条。
+
 ---
 
 ## 六、数据库增量模型规划（兼容现有 `db/schema.sql`）
@@ -276,8 +299,11 @@ flowchart LR
 | `opportunity_reports`（新增） | v0.4 | `id`, `opportunity_id`, `version`, `competitors_json`, `positioning_md`, `mvp_blueprint_md`, `gtm_assets_json`, `citations_json`, `estimated_cost_usd`, `created_at` |
 | `digest_editions`（新增） | v1.0 | `id`, `edition_key`, `title`, `subtitle`, `period_days`, `opportunity_ids`, `clusters_json`, `drafts_json`, `is_public`, `published_telegram_at`, `telegram_message_id`, `estimated_cost_usd`, `created_at`, `updated_at` |
 | `preference_profiles`（新增） | v1.2 | `id`, `profile_key`, `summary_md`, `preferred_patterns`, `rejected_patterns`, `suggested_blacklist`, `sample_counts`, `updated_at` |
-| `app_settings`（新增） | v1.3 | `setting_key`（`scheduler` / `llm`）, `value_json`, `updated_at`，持久化在线调度与大模型切换配置 |
-| `raw_signals`（增量字段） | v1.4 | 新增 `run_id`（关联 `pipeline_runs`）与 `rescued_at`（人工误杀捞回时间戳及索引） |
+| `app_settings`（新增） | v1.3 / v1.5 | `setting_key`（`scheduler` / `llm` / `founder_profile`）, `value_json`, `updated_at`，持久化在线调度、大模型切换与创始人显式画像 |
+| `raw_signals`（增量字段） | v1.4–v1.8 | 新增 `run_id`、`rescued_at`、`source_role`（`demand`/`supply`/`validation`）、`audit_verdict` 与 `audited_at` |
+| `opportunities`（v1.5–v1.8 增量） | v1.5–v1.8 | 新增 `personal_fit_*`、`quadrant`、`theme_id`、`enrichment_json`、`validation_outcome`、`rerank_reason`、`is_exploration` |
+| `problem_themes`（新增） | v1.6 | `id`, `title`, `status`, `is_watched`, `evidence_count`, `source_platforms`, `paid_evidence_count`, `recent_7d_count`, `evidence_score`, `theme_score`, `centroid_embedding` |
+| `source_proposals`（新增） | v1.8 | `id`, `target_source_name`, `proposal_type`, `proposed_value`, `rationale`, `status`, `created_at`, `resolved_at` |
 
 ---
 

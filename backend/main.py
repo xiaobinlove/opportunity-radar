@@ -22,7 +22,9 @@ from db.repository import BaseRepository, _parse_datetime, create_repository
 from pipeline.dedup import run_semantic_dedup
 from pipeline.llm_client import LLMClient
 from pipeline.notifier import Notifier
+from pipeline.reranker import rerank_candidates_for_push
 from pipeline.scorer import run_deep_scoring
+from pipeline.themes import sync_themes_for_opportunities
 from pipeline.triage import run_triage
 
 logger = logging.getLogger("opportunity_radar")
@@ -256,6 +258,7 @@ async def run_collectors(
                 logger.info("数据源 %s 仍在冷却期（剩余 %.1fh），本次跳过抓取代替空跑。", src.name, remain_h)
                 source_stats[src.name] = {
                     "platform": src.platform,
+                    "role": src.role,
                     "collected": 0,
                     "inserted": 0,
                     "skipped_reason": "cooldown",
@@ -274,7 +277,9 @@ async def run_collectors(
             logger.info("开始采集数据源: %s (%s / %s)", src.name, src.platform, src.collector)
             raw_signals = await collector.collect()
             db_rows = [sig.to_db_dict(global_config.max_content_chars) for sig in raw_signals]
-            inserted = repository.insert_raw_signals(db_rows, run_id=run_id)
+            inserted = repository.insert_raw_signals(
+                db_rows, run_id=run_id, source_role=src.role
+            )
             repository.update_source_run_status(src.name, error=None)
 
             collected_cnt = len(raw_signals)
@@ -283,10 +288,13 @@ async def run_collectors(
             total_inserted += inserted_cnt
             stat_entry: dict[str, Any] = {
                 "platform": src.platform,
+                "role": src.role,
                 "collected": collected_cnt,
                 "inserted": inserted_cnt,
                 "error": None,
             }
+            if src.role == "supply":
+                stat_entry["skipped_funnel"] = "supply_reference"
             updated_params = compute_adaptive_source_update(
                 src, collected=collected_cnt, inserted=inserted_cnt
             )
@@ -313,6 +321,7 @@ async def run_collectors(
             logger.exception("数据源 %s 采集失败（已隔离，继续后续源）: %s", src.name, exc)
             source_stats[src.name] = {
                 "platform": src.platform,
+                "role": src.role,
                 "collected": 0,
                 "inserted": 0,
                 "error": str(exc)[:300],
@@ -530,9 +539,13 @@ async def run_pipeline(
         "batch_merged": 0,
         "scored": 0,
         "pushed": 0,
+        "themes_created": 0,
+        "themes_updated": 0,
+        "theme_alerts": 0,
         "estimated_cost_usd": 0.0,
         "budget_guard_triggered": False,
     }
+    theme_alerts: list[dict[str, Any]] = []
     source_stats: dict[str, dict[str, Any]] = {}
     collect_cost_usd = 0.0
     llm_cost_usd = 0.0
@@ -634,6 +647,7 @@ async def run_pipeline(
             except Exception as exc:
                 logger.warning("关联 pending 信号到 run_id=%s 失败: %s", run_id, exc)
 
+        llm_client: LLMClient | None = None
         if pending_signals:
             llm_client = LLMClient(settings)
             _emit_progress(
@@ -688,8 +702,13 @@ async def run_pipeline(
                         "triage_passed": len(triaged_list),
                     }
                 )
+            merged_opp_ids: list[str] = []
             novel_candidates, db_merged_count, batch_merged_count, _ = await run_semantic_dedup(
-                triaged_list, repository, llm_client, settings
+                triaged_list,
+                repository,
+                llm_client,
+                settings,
+                on_merged_opportunity=merged_opp_ids.append,
             )
             stats["merged"] = db_merged_count
             stats["batch_merged"] = batch_merged_count
@@ -707,11 +726,33 @@ async def run_pipeline(
                         "triage_passed": len(triaged_list),
                     }
                 )
+            opp_embeddings: dict[str, list[float]] = {}
             created_opps, _ = await run_deep_scoring(
-                novel_candidates, repository, llm_client, settings
+                novel_candidates,
+                repository,
+                llm_client,
+                settings,
+                embeddings_out=opp_embeddings,
             )
             stats["scored"] = len(created_opps)
             llm_cost_usd = float(llm_client.usage_stats.get("estimated_cost_usd") or 0.0)
+
+            # 阶段 2.5：需求主题聚类挂载与加速/首现提醒计算
+            if created_opps or merged_opp_ids:
+                try:
+                    theme_res = sync_themes_for_opportunities(
+                        created_opps,
+                        merged_opp_ids,
+                        opp_embeddings,
+                        repository,
+                        settings,
+                    )
+                    stats["themes_created"] = int(theme_res.get("themes_created") or 0)
+                    stats["themes_updated"] = int(theme_res.get("themes_updated") or 0)
+                    theme_alerts = list(theme_res.get("alerts") or [])
+                    stats["theme_alerts"] = len(theme_alerts)
+                except Exception as exc:
+                    logger.warning("需求主题聚类挂载异常（不影响主流程）: %s", exc)
         else:
             logger.info("当前没有待处理的 pending 信号，跳过 AI 漏斗。")
 
@@ -727,10 +768,32 @@ async def run_pipeline(
                     "scored": stats["scored"],
                 }
             )
-            opps_to_push = repository.get_opportunities_to_push(
+            push_pool = repository.get_opportunities_to_push(
                 min_score=settings.min_push_score,
+                limit=max(settings.max_push_items * 2, 10),
+            )
+            rerank_llm = llm_client
+            if rerank_llm is None and settings.enable_push_rerank and (
+                settings.gemini_api_key or settings.openai_api_key or settings.deepseek_api_key
+            ):
+                rerank_llm = LLMClient(settings)
+            opps_to_push = await rerank_candidates_for_push(
+                push_pool,
+                rerank_llm,
+                settings,
                 limit=settings.max_push_items,
             )
+            if not args.dry_run:
+                for pushed_opp in opps_to_push:
+                    if pushed_opp.get("rerank_reason") or pushed_opp.get("is_exploration"):
+                        try:
+                            repository.update_opportunity_push_meta(
+                                str(pushed_opp["id"]),
+                                rerank_reason=pushed_opp.get("rerank_reason"),
+                                is_exploration=bool(pushed_opp.get("is_exploration", False)),
+                            )
+                        except Exception:
+                            pass
             channels = await notifier.send_daily_digest(
                 opps_to_push,
                 run_stats=stats,
@@ -744,6 +807,22 @@ async def run_pipeline(
                     except Exception as exc:
                         logger.warning("回写机会 %s telegram_message_id 失败: %s", opp_id, exc)
             stats["pushed"] = len(opps_to_push)
+            if theme_alerts:
+                try:
+                    t_channels = await notifier.send_theme_alerts(
+                        theme_alerts, dry_run=args.dry_run
+                    )
+                    if not args.dry_run and any(
+                        c in ("feishu", "telegram") for c in t_channels
+                    ):
+                        for alert in theme_alerts:
+                            t_id = (alert.get("theme") or {}).get("id")
+                            if t_id:
+                                repository.mark_theme_alerted(
+                                    str(t_id), str(alert.get("alert_type") or "first_seen")
+                                )
+                except Exception as exc:
+                    logger.warning("发送需求主题趋势提醒失败（忽略继续）: %s", exc)
 
         total_cost_usd = round(collect_cost_usd + llm_cost_usd, 4)
         stats["estimated_cost_usd"] = total_cost_usd

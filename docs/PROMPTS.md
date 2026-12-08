@@ -182,3 +182,16 @@
 1. **人工捞回即刻生效**：用户在首页运行台账的淘汰信号列表中点击 **「误杀，重新评估」**（可附一句说明）后，接口 `POST /api/signals/{id}/rescue` 将该信号重置为 `status = 'pending'` 并打上 `rescued_at` 时间戳。
 2. **直通阶段 2 深评**：`pipeline/triage.py` 检测到 `rescued_at` 非空时直接尊重人工判断予以放行，送入向量去重与阶段 2 深度评分，避免再次被初筛模型拒绝。
 3. **正样本 Prompt 注入**：`triage.py` 每次构建阶段 1 System Prompt 时，自动拉取最近 5 条人工捞回信号拼入 `# 人工从误杀中捞回的正样本` 区块，让初筛尺度逐步向用户偏好收敛。
+
+---
+
+## 7. v1.5–v1.8 显式画像双轴校准、外部事实约束与行动深度加权
+
+1. **创始人显式画像注入（`config/founder_profile.py`）**
+   - 阶段 1 注入硬排斥方向与偏好形态，作为零延迟的硬边界过滤；
+   - 阶段 2 新增第二轴 **个人匹配度（`personal_fit_score`，0–100 分）** 4 维拆解：`skill_fit` (0–30)、`channel_fit` (0–25)、`time_feasibility` (0–25)、`interest_fit` (0–20)，并在 Pydantic 中重算总和与 `quadrant`（`priority` / `market_only` / `niche_fit` / `skip`）。
+2. **打分前外部事实验证注入（`pipeline/enricher.py`）**
+   - 阶段 2 System Prompt 注入 `# 打分前外部事实参考（Pre-score Enrichment）`（Google 搜索联想词、GitHub 已有开源仓库星标、市场竞品列表），User Prompt 同步注入采集器抽取的 `- 结构化互动元数据`。无检索命中时强制要求模型标明「待验证」、严禁脑补。
+3. **行动深度加权与 Pairwise 相对重排（`agents/learner.py`、`pipeline/reranker.py`）**
+   - 偏好蒸馏器按 `validation_outcome` 对正样本加权（已获首单 `5x` > 付费意向 `4x` > 访谈正向 `3x` > 落地页 `2x` > 仅收藏 `1x`）；
+   - 推送前调用 `rerank_candidates_for_push` 对候选池做横向相对排序并输出 `rerank_reason`。

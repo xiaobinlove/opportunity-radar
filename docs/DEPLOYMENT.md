@@ -1,4 +1,4 @@
-# Opportunity Radar 部署与运维指南（v1.1）
+# Opportunity Radar 部署与运维指南（v1.8）
 
 本文档说明如何将 Opportunity Radar 部署到自有 Linux VPS，并配置后台内置密码登录、HTTPS 泛域名反向代理、数据源轮换/调优、成本熔断及 Telegram 交互 Bot。
 
@@ -148,6 +148,9 @@ docker exec -i opportunity_radar_postgres psql -U radar -d opportunity_radar < b
 docker exec -i opportunity_radar_postgres psql -U radar -d opportunity_radar < backend/db/migrations/005_v12_feedback_learning.sql
 docker exec -i opportunity_radar_postgres psql -U radar -d opportunity_radar < backend/db/migrations/006_v13_scheduler_settings.sql
 docker exec -i opportunity_radar_postgres psql -U radar -d opportunity_radar < backend/db/migrations/007_v14_signal_run_id_and_rescue.sql
+docker exec -i opportunity_radar_postgres psql -U radar -d opportunity_radar < backend/db/migrations/008_v15_personal_fit_and_source_roles.sql
+docker exec -i opportunity_radar_postgres psql -U radar -d opportunity_radar < backend/db/migrations/009_v16_problem_themes.sql
+docker exec -i opportunity_radar_postgres psql -U radar -d opportunity_radar < backend/db/migrations/010_v17_v18_enrichment_audit_evolution.sql
 
 # 查看 API / Bot 日志
 docker logs --tail 50 opportunity_radar_api
@@ -173,6 +176,17 @@ docker logs --tail 50 opportunity_radar_bot
 - `EMBEDDING_MODEL=gemini-embedding-001`（`1536` 维，与线上库现有向量完全兼容）
 - **AI 模型引擎在线切换与 ChatGPT 中转站支持**：在 `.env` 配置 `OPENAI_BASE_URL`、`OPENAI_API_KEY`、`OPENAI_WIRE_API=responses`（支持通过 `OPENAI_EXTRA_HEADERS` 注入自定义认证头 JSON），即可在 `/sources` 页面 **「AI 模型引擎切换」** 面板一键于 Gemini 4、ChatGPT 中转站（下拉选择 `gpt-6.2-sol` / `gpt-6.2-astra` 等可用模型）及 DeepSeek 间手动切换、实测连通性并持久化到 `app_settings` 表。
 - **手动运行实时进度与诊断闭环（`007` 迁移）**：执行 `007_v14_signal_run_id_and_rescue.sql` 为 `raw_signals` 增加 `run_id` 与 `rescued_at` 字段，前端「雷达总览」支持运行实时进度追踪、结果诊断卡（区分无新增 / 全部淘汰 / 归并 / 新发现机会）、台账展开查看分源表现与淘汰信号明细，以及「误杀捞回」正样本反哺初筛。
+
+---
+
+## 8. v1.5–v1.8 新增能力日常运维清单
+
+1. **首次配置创始人画像（`/sources`）**：在「创始人显式画像」面板填好你的技能栈、已有渠道、每周小时数与硬排斥项，下轮运行即自动启用 2×2 双轴评分。
+2. **存量历史机会聚类（`/themes`）**：执行 `009` 迁移后，进入 **「需求主题」** 页点击右上角 **「从存量机会聚类归集」**，即可将历史机会一键聚成主题并开启 Watchlist 订阅。
+3. **自进化巡检（`/sources`）**：
+   - 查看每个数据源的 **健康状态灯**（连续空抓/高报错标红预警）与 **ROI / Bandit 预算建议**；
+   - 点击 **「生成扩源提案」**（含 AI 关键词反推 + WordPress 官方低分高装机插件动态扫描），一键采纳即可自动写入源配置；
+   - 在 **「淘汰信号盲审抽检」** 定期抽检几条淘汰记录，估算真实漏报率（误杀一键捞回重评）。
 
 ### 7.2 Mac 本地调试直连 VPS PostgreSQL（SSH 隧道）
 VPS 上的 `5432` 端口仅监听在 `127.0.0.1`，不暴露公网。本地 Mac 调试后端或工作台时，先启动本地端口转发：

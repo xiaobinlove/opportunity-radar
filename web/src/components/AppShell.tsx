@@ -9,6 +9,7 @@ import {
   Database,
   ExternalLink,
   Globe,
+  Layers,
   LogOut,
   Newspaper,
   Radar,
@@ -41,6 +42,7 @@ export function useToast() {
 const NAV_ITEMS = [
   { href: "/", label: "雷达总览", icon: Activity },
   { href: "/opportunities", label: "机会探索器", icon: Compass },
+  { href: "/themes", label: "需求主题", icon: Layers },
   { href: "/studio", label: "情报出版工坊", icon: Newspaper },
   { href: "/sources", label: "源健康与调优", icon: SlidersHorizontal },
   { href: "/digest", label: "公开展示墙", icon: Globe },

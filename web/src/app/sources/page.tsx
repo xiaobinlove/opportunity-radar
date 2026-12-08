@@ -6,17 +6,24 @@ import {
   AlertTriangle,
   Ban,
   BrainCircuit,
+  Check,
+  ExternalLink,
+  Layers,
   Loader2,
   Plus,
   RefreshCw,
   Save,
+  SearchCheck,
   Settings2,
   ShieldAlert,
   Sparkles,
   Star,
   Trash2,
+  Wand2,
+  X,
 } from "lucide-react";
 import { useToast } from "@/components/AppShell";
+import { FounderProfilePanel } from "@/components/FounderProfilePanel";
 import { LlmSettingsPanel } from "@/components/LlmSettingsPanel";
 import { SchedulerSettingsPanel } from "@/components/SchedulerSettingsPanel";
 import {
@@ -24,23 +31,35 @@ import {
   deleteBlacklistRule,
   distillPreferenceProfile,
   fetchBlacklist,
+  fetchFounderProfile,
   fetchLlmConfig,
   fetchNegativeSamples,
   fetchPreferences,
+  fetchRejectedAuditSample,
   fetchScheduler,
+  fetchSourceProposals,
   fetchSources,
+  fetchSupplySignals,
   formatRelativeTime,
+  generateSourceProposals,
+  resolveSourceProposal,
   savePreferenceProfile,
+  submitSignalAudit,
   toggleSource,
   updateSourceConfig,
 } from "@/lib/api";
 import type {
+  AuditStats,
   BlacklistRule,
+  FounderProfileResponse,
   LlmConfigStatus,
   NegativeSample,
   PreferenceProfile,
+  RejectedAuditItem,
   SchedulerStatus,
   SourceHealth,
+  SourceProposal,
+  SupplySignalItem,
 } from "@/lib/types";
 
 export default function SourcesAndCalibrationPage() {
@@ -69,18 +88,39 @@ export default function SourcesAndCalibrationPage() {
   const [savingConfig, setSavingConfig] = useState(false);
   const [schedulerStatus, setSchedulerStatus] = useState<SchedulerStatus | null>(null);
   const [llmConfig, setLlmConfig] = useState<LlmConfigStatus | null>(null);
+  const [founderProfile, setFounderProfile] = useState<FounderProfileResponse | null>(null);
+  const [supplySignals, setSupplySignals] = useState<SupplySignalItem[]>([]);
+  const [proposals, setProposals] = useState<SourceProposal[]>([]);
+  const [generatingProposals, setGeneratingProposals] = useState(false);
+  const [auditItems, setAuditItems] = useState<RejectedAuditItem[]>([]);
+  const [auditStats, setAuditStats] = useState<AuditStats | null>(null);
 
   const loadAll = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const [srcRes, blRes, negRes, prefRes, schedRes, llmRes] = await Promise.all([
+      const [
+        srcRes,
+        blRes,
+        negRes,
+        prefRes,
+        schedRes,
+        llmRes,
+        founderRes,
+        supplyRes,
+        propRes,
+        auditRes,
+      ] = await Promise.all([
         fetchSources(),
         fetchBlacklist(false),
         fetchNegativeSamples(),
         fetchPreferences().catch(() => null),
         fetchScheduler().catch(() => null),
         fetchLlmConfig().catch(() => null),
+        fetchFounderProfile().catch(() => null),
+        fetchSupplySignals(18).catch(() => null),
+        fetchSourceProposals("pending").catch(() => null),
+        fetchRejectedAuditSample(8).catch(() => null),
       ]);
       setSources(srcRes.items);
       setBlacklist(blRes.items);
@@ -90,6 +130,19 @@ export default function SourcesAndCalibrationPage() {
       }
       if (llmRes) {
         setLlmConfig(llmRes);
+      }
+      if (founderRes) {
+        setFounderProfile(founderRes);
+      }
+      if (supplyRes) {
+        setSupplySignals(supplyRes.items || []);
+      }
+      if (propRes) {
+        setProposals(propRes.items || []);
+      }
+      if (auditRes) {
+        setAuditItems(auditRes.items || []);
+        setAuditStats(auditRes.stats || null);
       }
       if (prefRes) {
         setPrefProfile(prefRes.profile);
@@ -103,6 +156,60 @@ export default function SourcesAndCalibrationPage() {
       setLoading(false);
     }
   }, []);
+
+  const handleGenerateProposals = async () => {
+    setGeneratingProposals(true);
+    try {
+      const res = await generateSourceProposals(true);
+      setProposals((prev) => [...res.items, ...prev]);
+      pushToast(`扩源 Agent 已生成 ${res.created_count} 条新提案`, "success");
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : "生成扩源提案失败", "error");
+    } finally {
+      setGeneratingProposals(false);
+    }
+  };
+
+  const handleResolveProposal = async (
+    proposalId: string,
+    action: "approve" | "reject"
+  ) => {
+    try {
+      await resolveSourceProposal(proposalId, action);
+      setProposals((prev) => prev.filter((p) => p.id !== proposalId));
+      if (action === "approve") {
+        pushToast("已采纳并自动写入目标数据源配置", "success");
+        await loadAll();
+      } else {
+        pushToast("已忽略该扩源提案", "info");
+      }
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : "处理提案失败", "error");
+    }
+  };
+
+  const handleAuditSignal = async (
+    signalId: string,
+    verdict: "true_negative" | "false_negative"
+  ) => {
+    try {
+      const res = await submitSignalAudit(signalId, verdict);
+      setAuditItems((prev) =>
+        prev.map((item) =>
+          item.id === signalId ? { ...item, audit_verdict: verdict } : item
+        )
+      );
+      setAuditStats(res.stats);
+      pushToast(
+        verdict === "false_negative"
+          ? "已标记为误杀并自动捞回待重评队列"
+          : "已确认淘汰无误",
+        "success"
+      );
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : "提交盲审失败", "error");
+    }
+  };
 
   useEffect(() => {
     loadAll();
@@ -325,8 +432,43 @@ export default function SourcesAndCalibrationPage() {
                   <React.Fragment key={src.source_name}>
                     <tr className="hover:bg-slate-800/25">
                       <td className="py-3.5 pr-4">
-                        <div className="font-mono font-semibold text-slate-100">
-                          {src.source_name}
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-mono font-semibold text-slate-100">
+                            {src.source_name}
+                          </span>
+                          <span
+                            className={`text-[10px] px-1.5 py-0.5 rounded border ${
+                              src.source_role === "supply"
+                                ? "bg-amber-500/10 text-amber-300 border-amber-500/30"
+                                : src.source_role === "validation"
+                                ? "bg-indigo-500/10 text-indigo-300 border-indigo-500/30"
+                                : "bg-emerald-500/10 text-emerald-300 border-emerald-500/30"
+                            }`}
+                          >
+                            {src.source_role === "supply"
+                              ? "供给侧 · 参考库"
+                              : src.source_role === "validation"
+                              ? "验证侧"
+                              : "需求侧"}
+                          </span>
+                          {src.health && (
+                            <span
+                              className={`text-[10px] px-1.5 py-0.5 rounded border ${
+                                src.health.health_status === "broken"
+                                  ? "bg-rose-500/15 text-rose-300 border-rose-500/40"
+                                  : src.health.health_status === "warning"
+                                  ? "bg-amber-500/15 text-amber-300 border-amber-500/40"
+                                  : "bg-slate-800/80 text-slate-400 border-slate-700"
+                              }`}
+                              title={src.health.health_note}
+                            >
+                              {src.health.health_status === "broken"
+                                ? "🚨 采集异常"
+                                : src.health.health_status === "warning"
+                                ? "⚠️ 波动"
+                                : "● 正常"}
+                            </span>
+                          )}
                         </div>
                         {src.last_error && (
                           <div className="text-[11px] text-rose-400 mt-0.5 max-w-xs truncate">
@@ -394,6 +536,28 @@ export default function SourcesAndCalibrationPage() {
                             <div className="text-[10px] text-slate-500">
                               ⭐{src.quality.starred_count} / 👎{src.quality.dismissed_count}（共 {src.quality.total_opps}）
                             </div>
+                            {src.roi && (
+                              <div className="text-[10px] flex flex-wrap items-center gap-1 pt-0.5">
+                                <span className="font-mono text-cyan-300">
+                                  ROI {src.roi.stars_per_dollar}★/$
+                                </span>
+                                <span
+                                  className={`px-1 rounded ${
+                                    src.roi.budget_recommendation === "boost"
+                                      ? "bg-emerald-500/15 text-emerald-300"
+                                      : src.roi.budget_recommendation === "trim"
+                                      ? "bg-rose-500/15 text-rose-300"
+                                      : "bg-slate-800 text-slate-400"
+                                  }`}
+                                >
+                                  {src.roi.budget_recommendation === "boost"
+                                    ? "Bandit 提权"
+                                    : src.roi.budget_recommendation === "trim"
+                                    ? "建议收窄"
+                                    : "维持"}
+                                </span>
+                              </div>
+                            )}
                           </div>
                         ) : (
                           <span className="text-slate-600 text-[11px]">暂无评价</span>
@@ -503,6 +667,12 @@ export default function SourcesAndCalibrationPage() {
         </div>
       </section>
 
+      {/* 1.2 Founder Profile (Hard Constraints + Dual-Axis Fit) */}
+      <FounderProfilePanel
+        initialData={founderProfile}
+        onSaved={(updated) => setFounderProfile(updated)}
+      />
+
       {/* 1.5 AI Preference Profile (Taste Memory) */}
       <section className="rounded-2xl bg-[#0F1623] border border-emerald-500/25 p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -601,6 +771,57 @@ export default function SourcesAndCalibrationPage() {
                 <div className="text-slate-500">暂无新屏蔽词建议</div>
               )}
             </div>
+          </div>
+        )}
+      </section>
+
+      {/* 1.8 Supply Side Reference Stream */}
+      <section className="rounded-2xl bg-[#0F1623] border border-amber-500/20 p-5 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Layers className="w-4 h-4 text-amber-400" />
+            <h2 className="text-base font-semibold text-white">
+              供给侧新品参考流（Supply Signals）
+            </h2>
+            <span className="text-[11px] px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30">
+              隔离 AI 漏斗 · 零评分成本
+            </span>
+          </div>
+          <span className="text-xs text-slate-400">
+            来自 Product Hunt 等供给侧渠道，仅作竞品/风向参考
+          </span>
+        </div>
+        {supplySignals.length === 0 ? (
+          <div className="py-8 text-center text-xs text-slate-500 border border-dashed border-slate-800 rounded-xl">
+            暂无供给侧参考记录（下次运行采集含 <code className="text-slate-300">role: supply</code> 的源后将自动沉淀于此）
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5 max-h-80 overflow-y-auto pr-1">
+            {supplySignals.map((sig) => (
+              <a
+                key={sig.id}
+                href={sig.url}
+                target="_blank"
+                rel="noreferrer"
+                className="p-3 rounded-xl bg-[#090D16] hover:bg-slate-900 border border-slate-800 hover:border-amber-500/40 transition-colors space-y-1.5"
+              >
+                <div className="flex items-center justify-between gap-2 text-[11px] text-slate-400">
+                  <span className="px-1.5 py-0.5 rounded bg-slate-800 text-amber-300 font-mono">
+                    {sig.source_platform}
+                  </span>
+                  <span className="inline-flex items-center gap-1">
+                    {formatRelativeTime(sig.fetched_at)}
+                    <ExternalLink className="w-3 h-3" />
+                  </span>
+                </div>
+                <div className="text-xs font-semibold text-slate-100 line-clamp-1">
+                  {sig.title}
+                </div>
+                <div className="text-[11px] text-slate-400 line-clamp-2">
+                  {sig.raw_content}
+                </div>
+              </a>
+            ))}
           </div>
         )}
       </section>
@@ -770,6 +991,174 @@ export default function SourcesAndCalibrationPage() {
               </div>
             );
           })()}
+        </section>
+      </div>
+
+      {/* 3. Source Expander Proposals & Rejected Signal Blind Audit (v1.8) */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        {/* Source Expander Agent Proposals */}
+        <section className="lg:col-span-6 rounded-2xl bg-[#0F1623] border border-cyan-500/25 p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Wand2 className="w-4 h-4 text-cyan-400" />
+              <h2 className="text-base font-semibold text-white">
+                扩源 Agent 提案箱（{proposals.length} 条待审）
+              </h2>
+            </div>
+            <button
+              type="button"
+              disabled={generatingProposals}
+              onClick={handleGenerateProposals}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 disabled:opacity-60 text-slate-950 font-semibold text-xs"
+            >
+              {generatingProposals ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Sparkles className="w-3.5 h-3.5" />
+              )}
+              <span>{generatingProposals ? "分析生成中..." : "生成扩源提案"}</span>
+            </button>
+          </div>
+          <p className="text-xs text-slate-400">
+            结合你近期 ⭐ 收藏与加速主题，外加 WordPress 官方低分高装机插件动态扫描，自动推荐新板块、新关键词与目标插件；点击「采纳」自动写入数据源配置。
+          </p>
+          {proposals.length === 0 ? (
+            <div className="py-8 text-center text-xs text-slate-500 border border-dashed border-slate-800 rounded-xl">
+              当前没有待审批的扩源提案，点击右上角「生成扩源提案」即可触发一次扫描。
+            </div>
+          ) : (
+            <div className="space-y-2.5 max-h-80 overflow-y-auto pr-1">
+              {proposals.map((prop) => (
+                <div
+                  key={prop.id}
+                  className="p-3 rounded-xl bg-[#090D16] border border-slate-800 flex items-start justify-between gap-3"
+                >
+                  <div className="space-y-1 min-w-0">
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                      <span className="px-1.5 py-0.5 rounded bg-slate-800 text-cyan-300 font-mono">
+                        {prop.target_source_name}
+                      </span>
+                      <span className="px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-300 border border-indigo-500/30">
+                        {prop.proposal_type}
+                      </span>
+                      <span className="font-semibold text-emerald-300 font-mono">
+                        {prop.proposed_value}
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-slate-400">
+                      {prop.rationale}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => handleResolveProposal(prop.id, "approve")}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/40 text-xs"
+                      title="采纳并合并写入数据源配置"
+                    >
+                      <Check className="w-3.5 h-3.5" /> 采纳
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleResolveProposal(prop.id, "reject")}
+                      className="p-1.5 rounded-lg bg-slate-800 hover:bg-rose-500/20 text-slate-400 hover:text-rose-300"
+                      title="忽略"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+
+        {/* Rejected Signals Blind Audit */}
+        <section
+          id="audit"
+          className="lg:col-span-6 rounded-2xl bg-[#0F1623] border border-amber-500/25 p-5 space-y-4"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <SearchCheck className="w-4 h-4 text-amber-400" />
+              <h2 className="text-base font-semibold text-white">
+                淘汰信号盲审抽检（召回评估）
+              </h2>
+            </div>
+            {auditStats && (
+              <span className="text-xs px-2.5 py-1 rounded-lg bg-amber-500/15 text-amber-300 border border-amber-500/35 tabular-nums">
+                漏报率 {auditStats.false_negative_rate}%（已审 {auditStats.audited_total} 条 · 误杀 {auditStats.false_negative_count}）
+              </span>
+            )}
+          </div>
+          <p className="text-xs text-slate-400">
+            随机抽检近期被阶段 1 初筛淘汰的信号。若发现有价值商机被误杀，点「误杀捞回」会自动送回重评并刷新系统漏报率指标。
+          </p>
+          {auditItems.length === 0 ? (
+            <div className="py-8 text-center text-xs text-slate-500 border border-dashed border-slate-800 rounded-xl">
+              近期暂无待盲审的淘汰信号。
+            </div>
+          ) : (
+            <div className="space-y-2.5 max-h-80 overflow-y-auto pr-1">
+              {auditItems.map((item) => (
+                <div
+                  key={item.id}
+                  className="p-3 rounded-xl bg-[#090D16] border border-slate-800 space-y-2"
+                >
+                  <div className="flex items-center justify-between gap-2 text-[11px]">
+                    <div className="flex items-center gap-1.5">
+                      <span className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 font-mono">
+                        {item.source_platform}
+                      </span>
+                      {item.triage_reject_reason && (
+                        <span className="text-rose-300">
+                          拒因：{item.triage_reject_reason}
+                        </span>
+                      )}
+                    </div>
+                    <a
+                      href={item.url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="text-cyan-400 hover:underline inline-flex items-center gap-0.5"
+                    >
+                      原文 <ExternalLink className="w-3 h-3" />
+                    </a>
+                  </div>
+                  <div className="text-xs font-semibold text-slate-100 line-clamp-1">
+                    {item.title}
+                  </div>
+                  <div className="text-[11px] text-slate-400 line-clamp-2">
+                    {item.content_preview}
+                  </div>
+                  <div className="flex items-center justify-end gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => handleAuditSignal(item.id, "true_negative")}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] border ${
+                        item.audit_verdict === "true_negative"
+                          ? "bg-slate-700 text-white border-slate-500"
+                          : "bg-slate-900 text-slate-300 border-slate-700 hover:bg-slate-800"
+                      }`}
+                    >
+                      确认淘汰
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleAuditSignal(item.id, "false_negative")}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] border ${
+                        item.audit_verdict === "false_negative"
+                          ? "bg-amber-500/25 text-amber-200 border-amber-400"
+                          : "bg-amber-500/10 text-amber-300 border-amber-500/35 hover:bg-amber-500/20"
+                      }`}
+                    >
+                      误杀捞回
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
         </section>
       </div>
     </div>

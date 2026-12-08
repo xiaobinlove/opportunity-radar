@@ -12,6 +12,7 @@ from fastapi import Depends, FastAPI, HTTPException, Query, status
 from fastapi.middleware.cors import CORSMiddleware
 
 from agents.deep_dive import DeepDiveAgent
+from agents.expander import SourceExpanderAgent, apply_proposal_to_source_config
 from agents.learner import (
     DISMISS_REASON_TAGS,
     STAR_REASON_TAGS,
@@ -25,14 +26,34 @@ from api.schemas import (
     DigestGenerateRequest,
     DigestPatchRequest,
     DigestTelegramPublishRequest,
+    FounderProfileUpdateRequest,
     LlmConfigUpdateRequest,
     LlmTestRequest,
     ManualRunRequest,
     OpportunityPatchRequest,
     PreferenceProfileUpdateRequest,
+    ProposalGenerateRequest,
+    ProposalResolveRequest,
     SchedulerConfigUpdateRequest,
+    SignalAuditRequest,
     SignalRescueRequest,
     SourceToggleRequest,
+    ThemePatchRequest,
+    ThemeRebuildRequest,
+)
+from pipeline.evolution import (
+    compute_north_star_metrics,
+    compute_source_health_and_roi,
+)
+from pipeline.themes import (
+    build_theme_evidence_timeline,
+    compute_theme_metrics,
+    rebuild_themes_from_history,
+)
+from config.founder_profile import (
+    FOUNDER_PROFILE_PRESETS,
+    is_founder_profile_configured,
+    normalize_founder_profile,
 )
 from config.settings import (
     Settings,
@@ -50,6 +71,8 @@ def _aggregate_sources_with_runs(
     sources: list[dict[str, Any]],
     runs: list[dict[str, Any]],
     quality_metrics: dict[str, dict[str, Any]] | None = None,
+    role_fallback: dict[str, str] | None = None,
+    health_roi_map: dict[str, dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """把 sources_config 与近 N 次 pipeline_runs 的分源统计合并，生成数据源健康视图。"""
     agg: dict[str, dict[str, Any]] = {}
@@ -104,14 +127,23 @@ def _aggregate_sources_with_runs(
                 "false_positive_rate": 0.0,
             },
         )
+        source_role = str(
+            src.get("source_role")
+            or (role_fallback or {}).get(name)
+            or "demand"
+        )
+        hr_info = (health_roi_map or {}).get(name) or {}
         enriched.append(
             {
                 **src,
+                "source_role": source_role,
                 "metrics": {
                     **metrics,
                     "avg_pass_rate": avg_pass_rate,
                 },
                 "quality": quality,
+                "health": hr_info.get("health"),
+                "roi": hr_info.get("roi"),
             }
         )
     return enriched
@@ -305,6 +337,8 @@ def create_app(
     @application.get("/api/opportunities", dependencies=[Depends(verify_api_token)])
     def list_opportunities(
         min_score: int | None = Query(default=None, ge=0, le=100),
+        min_fit_score: int | None = Query(default=None, ge=0, le=100),
+        quadrant: str | None = Query(default=None),
         category: str | None = Query(default=None),
         platform: str | None = Query(default=None),
         feedback: str | None = Query(default=None),
@@ -318,6 +352,8 @@ def create_app(
     ) -> dict[str, Any]:
         items, total = repo.list_opportunities(
             min_score=min_score,
+            min_fit_score=min_fit_score,
+            quadrant=quadrant,
             category=category,
             platform=platform,
             feedback=feedback,
@@ -378,10 +414,16 @@ def create_app(
             )
         linked_signals = repo.get_linked_raw_signals(opportunity_id)
         latest_report = repo.get_latest_opportunity_report(opportunity_id)
+        theme = (
+            repo.get_problem_theme_by_id(str(opp["theme_id"]))
+            if opp.get("theme_id")
+            else None
+        )
         return {
             **opp,
             "linked_signals": linked_signals,
             "latest_report": latest_report,
+            "theme": theme,
         }
 
     @application.get(
@@ -465,6 +507,7 @@ def create_app(
             user_notes=payload.user_notes,
             is_public=payload.is_public,
             feedback_tags=payload.feedback_tags,
+            validation_outcome=payload.validation_outcome,
         )
         if not updated:
             raise HTTPException(
@@ -477,17 +520,227 @@ def create_app(
     def list_sources(
         repo: BaseRepository = Depends(get_repository),
     ) -> dict[str, Any]:
+        role_fallback: dict[str, str] = {}
+        try:
+            cfg = load_sources_config()
+            role_fallback = {s.name: s.role for s in cfg.sources}
+        except Exception:
+            cfg = None
+
         sources = repo.list_sources_status()
-        if not sources:
+        if not sources and cfg is not None:
             try:
-                cfg = load_sources_config()
                 repo.sync_sources_config(cfg.sources)
                 sources = repo.list_sources_status()
             except Exception as exc:
                 logger.warning("读取并同步 sources_config 失败: %s", exc)
         runs = repo.list_pipeline_runs(limit=14)
         quality_metrics = repo.get_source_quality_metrics()
-        return {"items": _aggregate_sources_with_runs(sources, runs, quality_metrics)}
+        all_opps, _ = repo.list_opportunities(limit=300, offset=0)
+        health_roi_map = compute_source_health_and_roi(sources, runs, all_opps)
+        return {
+            "items": _aggregate_sources_with_runs(
+                sources,
+                runs,
+                quality_metrics,
+                role_fallback=role_fallback,
+                health_roi_map=health_roi_map,
+            )
+        }
+
+    @application.get("/api/supply-signals", dependencies=[Depends(verify_api_token)])
+    def list_supply_signals(
+        limit: int = Query(default=30, ge=1, le=100),
+        source_name: str | None = Query(default=None),
+        repo: BaseRepository = Depends(get_repository),
+    ) -> dict[str, Any]:
+        items = repo.list_supply_signals(limit=limit, source_name=source_name)
+        return {"items": items, "total": len(items)}
+
+    @application.get("/api/themes", dependencies=[Depends(verify_api_token)])
+    def list_themes(
+        status_filter: str | None = Query(default=None, alias="status"),
+        watched_only: bool = Query(default=False),
+        category: str | None = Query(default=None),
+        q: str | None = Query(default=None),
+        sort_by: str = Query(default="theme_score"),
+        limit: int = Query(default=30, ge=1, le=100),
+        offset: int = Query(default=0, ge=0),
+        repo: BaseRepository = Depends(get_repository),
+    ) -> dict[str, Any]:
+        items, total = repo.list_problem_themes(
+            status=status_filter,
+            watched_only=watched_only,
+            category=category,
+            query=q,
+            sort_by=sort_by,
+            limit=limit,
+            offset=offset,
+        )
+        all_themes, all_total = repo.list_problem_themes(limit=500, offset=0)
+        summary = {
+            "total_themes": all_total,
+            "accelerating_count": sum(
+                1 for t in all_themes if t.get("status") == "accelerating"
+            ),
+            "watched_count": sum(1 for t in all_themes if bool(t.get("is_watched"))),
+            "validated_count": sum(
+                1 for t in all_themes if t.get("status") == "validated"
+            ),
+        }
+        return {
+            "items": items,
+            "total": total,
+            "limit": limit,
+            "offset": offset,
+            "summary": summary,
+        }
+
+    @application.post("/api/themes/rebuild", dependencies=[Depends(verify_api_token)])
+    def rebuild_themes(
+        payload: ThemeRebuildRequest | None = None,
+        repo: BaseRepository = Depends(get_repository),
+        cfg: Settings = Depends(get_app_settings),
+    ) -> dict[str, Any]:
+        days = payload.days if payload else 90
+        return rebuild_themes_from_history(repo, cfg, days=days)
+
+    @application.get("/api/themes/{theme_id}", dependencies=[Depends(verify_api_token)])
+    def get_theme_detail(
+        theme_id: str,
+        repo: BaseRepository = Depends(get_repository),
+    ) -> dict[str, Any]:
+        theme = repo.get_problem_theme_by_id(theme_id)
+        if not theme:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Problem theme not found",
+            )
+        opps = repo.list_opportunities_by_theme(theme_id, limit=100)
+        metrics = compute_theme_metrics(
+            opps, current_status=str(theme.get("status") or "emerging")
+        )
+        timeline = build_theme_evidence_timeline(opps)
+        return {
+            **theme,
+            "evidence_breakdown": metrics["evidence_breakdown"],
+            "opportunities": opps,
+            "evidence_timeline": timeline,
+        }
+
+    @application.patch("/api/themes/{theme_id}", dependencies=[Depends(verify_api_token)])
+    def patch_theme(
+        theme_id: str,
+        payload: ThemePatchRequest,
+        repo: BaseRepository = Depends(get_repository),
+    ) -> dict[str, Any]:
+        updates = payload.model_dump(exclude_none=True)
+        updated = repo.update_problem_theme(theme_id, updates)
+        if not updated:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Problem theme not found",
+            )
+        return updated
+
+    @application.get("/api/metrics/north-star", dependencies=[Depends(verify_api_token)])
+    def get_north_star_metrics(
+        repo: BaseRepository = Depends(get_repository),
+    ) -> dict[str, Any]:
+        opps, _ = repo.list_opportunities(limit=300, offset=0)
+        themes, _ = repo.list_problem_themes(limit=300, offset=0)
+        runs = repo.list_pipeline_runs(limit=30)
+        sources = repo.list_sources_status()
+        audit_stats = repo.get_audit_stats(days=30)
+        source_hr = compute_source_health_and_roi(sources, runs, opps)
+        return compute_north_star_metrics(opps, themes, audit_stats, source_hr)
+
+    @application.get("/api/audit/rejected-sample", dependencies=[Depends(verify_api_token)])
+    def get_rejected_audit_sample(
+        days: int = Query(default=14, ge=1, le=90),
+        limit: int = Query(default=12, ge=1, le=50),
+        repo: BaseRepository = Depends(get_repository),
+    ) -> dict[str, Any]:
+        items = repo.sample_rejected_signals_for_audit(days=days, limit=limit)
+        stats = repo.get_audit_stats(days=30)
+        return {"items": items, "stats": stats}
+
+    @application.post("/api/audit/signals/{signal_id}", dependencies=[Depends(verify_api_token)])
+    def submit_signal_audit(
+        signal_id: str,
+        payload: SignalAuditRequest,
+        repo: BaseRepository = Depends(get_repository),
+    ) -> dict[str, Any]:
+        updated = repo.record_signal_audit_verdict(
+            signal_id, payload.verdict, note=payload.note
+        )
+        if not updated:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Signal not found",
+            )
+        stats = repo.get_audit_stats(days=30)
+        return {"signal": updated, "stats": stats}
+
+    @application.get("/api/source-proposals", dependencies=[Depends(verify_api_token)])
+    def list_source_proposals(
+        status_filter: str | None = Query(default=None, alias="status"),
+        limit: int = Query(default=30, ge=1, le=100),
+        repo: BaseRepository = Depends(get_repository),
+    ) -> dict[str, Any]:
+        items = repo.list_source_proposals(status=status_filter, limit=limit)
+        return {"items": items, "total": len(items)}
+
+    @application.post("/api/source-proposals/generate", dependencies=[Depends(verify_api_token)])
+    async def generate_source_proposals(
+        payload: ProposalGenerateRequest | None = None,
+        repo: BaseRepository = Depends(get_repository),
+        cfg: Settings = Depends(get_app_settings),
+    ) -> dict[str, Any]:
+        agent = SourceExpanderAgent(cfg, repo)
+        created = await agent.generate_proposals(
+            include_dynamic_discovery=(
+                payload.include_dynamic_discovery if payload else True
+            )
+        )
+        return {"items": created, "created_count": len(created)}
+
+    @application.post(
+        "/api/source-proposals/{proposal_id}/resolve",
+        dependencies=[Depends(verify_api_token)],
+    )
+    def resolve_source_proposal(
+        proposal_id: str,
+        payload: ProposalResolveRequest,
+        repo: BaseRepository = Depends(get_repository),
+    ) -> dict[str, Any]:
+        proposals = repo.list_source_proposals(limit=200)
+        target = next((p for p in proposals if str(p.get("id")) == proposal_id), None)
+        if not target:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Source proposal not found",
+            )
+        if payload.action == "reject":
+            updated = repo.update_source_proposal_status(proposal_id, "rejected")
+            return {"proposal": updated, "updated_source": None}
+
+        sources = repo.list_sources_status()
+        src_row = next(
+            (s for s in sources if s.get("source_name") == target.get("target_source_name")),
+            None,
+        )
+        if not src_row:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Target source {target.get('target_source_name')} not found",
+            )
+        merged_cfg = apply_proposal_to_source_config(target, src_row.get("config_json"))
+        updated_source = repo.update_source_config(
+            str(src_row["source_name"]), config_json=merged_cfg
+        )
+        updated_prop = repo.update_source_proposal_status(proposal_id, "approved")
+        return {"proposal": updated_prop, "updated_source": updated_source}
 
     @application.patch(
         "/api/sources/{source_name}",
@@ -813,6 +1066,34 @@ def create_app(
             limit=cfg.negative_sample_limit,
         )
         return {"items": items, "total": len(items)}
+
+    @application.get("/api/founder-profile", dependencies=[Depends(verify_api_token)])
+    def get_founder_profile(
+        repo: BaseRepository = Depends(get_repository),
+    ) -> dict[str, Any]:
+        saved = repo.get_app_setting("founder_profile")
+        raw_val = saved.get("value_json") if isinstance(saved, dict) else None
+        normalized = normalize_founder_profile(raw_val)
+        return {
+            "profile": normalized,
+            "configured": is_founder_profile_configured(normalized),
+            "updated_at": saved.get("updated_at") if isinstance(saved, dict) else None,
+            "presets": FOUNDER_PROFILE_PRESETS,
+        }
+
+    @application.put("/api/founder-profile", dependencies=[Depends(verify_api_token)])
+    def update_founder_profile(
+        payload: FounderProfileUpdateRequest,
+        repo: BaseRepository = Depends(get_repository),
+    ) -> dict[str, Any]:
+        normalized = normalize_founder_profile(payload.model_dump())
+        saved = repo.upsert_app_setting("founder_profile", normalized)
+        return {
+            "profile": normalized,
+            "configured": is_founder_profile_configured(normalized),
+            "updated_at": saved.get("updated_at") if isinstance(saved, dict) else None,
+            "presets": FOUNDER_PROFILE_PRESETS,
+        }
 
     @application.get("/api/preferences", dependencies=[Depends(verify_api_token)])
     def get_preferences(

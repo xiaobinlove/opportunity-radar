@@ -16,6 +16,8 @@ import { FeedbackReasonModal } from "@/components/FeedbackReasonModal";
 import {
   FeedbackBadge,
   isResonance,
+  PersonalFitBadge,
+  QuadrantBadge,
   ResonanceBadge,
   ScoreBadge,
   WorkflowStageBadge,
@@ -48,6 +50,7 @@ export default function OpportunitiesPage() {
   const [appliedQuery, setAppliedQuery] = useState("");
   const [semanticMode, setSemanticMode] = useState(false);
   const [minScore, setMinScore] = useState<string>("");
+  const [quadrant, setQuadrant] = useState<string>("");
   const [category, setCategory] = useState<string>("");
   const [feedback, setFeedback] = useState<string>("");
   const [workflowStage, setWorkflowStage] = useState<string>("");
@@ -72,6 +75,7 @@ export default function OpportunitiesPage() {
       } else {
         const res = await fetchOpportunities({
           min_score: minScore ? Number(minScore) : undefined,
+          quadrant: quadrant || undefined,
           category: category || undefined,
           feedback: feedback || undefined,
           workflow_stage: workflowStage || undefined,
@@ -93,6 +97,7 @@ export default function OpportunitiesPage() {
     semanticMode,
     appliedQuery,
     minScore,
+    quadrant,
     category,
     feedback,
     workflowStage,
@@ -232,6 +237,21 @@ export default function OpportunitiesPage() {
             </select>
 
             <select
+              value={quadrant}
+              onChange={(e) => {
+                setQuadrant(e.target.value);
+                setPage(0);
+              }}
+              className="px-3 py-1.5 rounded-lg bg-[#090D16] border border-slate-800 text-xs text-slate-200"
+            >
+              <option value="">全部象限（双轴）</option>
+              <option value="priority">🎯 双高必做</option>
+              <option value="market_only">📈 市场好·适配弱</option>
+              <option value="niche_fit">🧩 贴合我·偏小众</option>
+              <option value="skip">⏸️ 双低观望</option>
+            </select>
+
+            <select
               value={category}
               onChange={(e) => {
                 setCategory(e.target.value);
@@ -287,7 +307,9 @@ export default function OpportunitiesPage() {
               className="px-3 py-1.5 rounded-lg bg-[#090D16] border border-slate-800 text-xs text-slate-200"
             >
               <option value="last_seen_at">按最近活跃排序</option>
-              <option value="total_score">按评分从高到低</option>
+              <option value="composite_score">按综合分（机会×适配）</option>
+              <option value="personal_fit_score">按个人适配度排序</option>
+              <option value="total_score">按机会质量分排序</option>
               <option value="mention_count">按跨源提及次数</option>
             </select>
 
@@ -332,8 +354,9 @@ export default function OpportunitiesPage() {
             >
               <div className="space-y-2.5">
                 <div className="flex items-start justify-between gap-2">
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
                     <ScoreBadge score={opp.total_score} />
+                    <PersonalFitBadge score={opp.personal_fit_score} size="sm" />
                     {opp.similarity !== undefined && (
                       <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">
                         {(opp.similarity * 100).toFixed(0)}% 相似
@@ -341,6 +364,7 @@ export default function OpportunitiesPage() {
                     )}
                   </div>
                   <div className="flex flex-wrap justify-end gap-1">
+                    <QuadrantBadge quadrant={opp.quadrant} />
                     {isResonance(opp.mention_count, opp.source_platforms) && (
                       <ResonanceBadge />
                     )}
@@ -371,6 +395,11 @@ export default function OpportunitiesPage() {
                 <div className="text-xs text-emerald-300/90 truncate">
                   变现：{opp.monetization_model}
                 </div>
+                {opp.personal_fit_reason && (
+                  <div className="text-[11px] text-indigo-300/90 line-clamp-2 bg-indigo-500/5 border border-indigo-500/20 rounded-lg px-2.5 py-1.5">
+                    适配：{opp.personal_fit_reason}
+                  </div>
+                )}
               </div>
 
               <div className="pt-3 border-t border-slate-800/80 flex items-center justify-between gap-1.5">
@@ -434,8 +463,18 @@ export default function OpportunitiesPage() {
             <tbody className="divide-y divide-slate-800/60">
               {items.map((opp) => (
                 <tr key={opp.id} className="hover:bg-slate-800/30">
-                  <td className="p-3.5 align-top">
+                  <td className="p-3.5 align-top space-y-1">
                     <ScoreBadge score={opp.total_score} size="sm" />
+                    {opp.personal_fit_score !== null && opp.personal_fit_score !== undefined && (
+                      <div>
+                        <PersonalFitBadge score={opp.personal_fit_score} size="sm" />
+                      </div>
+                    )}
+                    {opp.quadrant && (
+                      <div>
+                        <QuadrantBadge quadrant={opp.quadrant} />
+                      </div>
+                    )}
                   </td>
                   <td className="p-3.5 max-w-md">
                     <Link

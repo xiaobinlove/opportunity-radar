@@ -13,6 +13,9 @@ class OpportunityPatchRequest(BaseModel):
     user_notes: str | None = Field(default=None, max_length=10000)
     is_public: bool | None = None
     feedback_tags: list[str] | None = None
+    validation_outcome: Literal[
+        "none", "landing_page", "interview_positive", "paid_intent", "first_revenue"
+    ] | None = None
 
 
 class PreferenceProfileUpdateRequest(BaseModel):
@@ -86,3 +89,38 @@ class LlmTestRequest(BaseModel):
 
 class SignalRescueRequest(BaseModel):
     note: str | None = Field(default=None, max_length=240)
+
+
+class FounderProfileUpdateRequest(BaseModel):
+    skills: list[str] = Field(default_factory=list)
+    channels_assets: list[str] = Field(default_factory=list)
+    weekly_hours: int = Field(default=15, ge=1, le=80)
+    target_mrr_usd: int = Field(default=2000, ge=0, le=1000000)
+    preferred_models: list[str] = Field(default_factory=list)
+    hard_exclusions: list[str] = Field(default_factory=list)
+    bio_notes: str = Field(default="", max_length=1000)
+
+
+class ThemePatchRequest(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=200)
+    summary: str | None = Field(default=None, max_length=2000)
+    status: Literal["emerging", "accelerating", "validated", "archived"] | None = None
+    is_watched: bool | None = None
+    watch_notes: str | None = Field(default=None, max_length=2000)
+
+
+class ThemeRebuildRequest(BaseModel):
+    days: int = Field(default=90, ge=1, le=365)
+
+
+class SignalAuditRequest(BaseModel):
+    verdict: Literal["true_negative", "false_negative"]
+    note: str | None = Field(default=None, max_length=240)
+
+
+class ProposalGenerateRequest(BaseModel):
+    include_dynamic_discovery: bool = True
+
+
+class ProposalResolveRequest(BaseModel):
+    action: Literal["approve", "reject"]

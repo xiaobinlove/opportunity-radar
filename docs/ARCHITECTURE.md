@@ -15,22 +15,24 @@
 
 ```text
 [采集调度器] (Tier A 免Key/直抓 · Tier B Firecrawl正文下钻 · Tier C Apify差评/定制)
+      │  └─ 源角色分层：demand (需求痛点) / supply (供给参考库，不进AI漏斗)
+      ▼  URL 规范化 + SHA-256 硬去重 -> 写入 raw_signals (status=pending, source_role)
+[阶段 1：初筛去噪] (轻量模型并发 + blacklist_rules + 创始人硬排斥 + 误杀捞回正样本)
       │
-      ▼  URL 规范化 + SHA-256 硬去重 -> 写入 raw_signals (status=pending)
-[阶段 1：初筛去噪] (轻量模型 asyncio 并发 + 动态注入 blacklist_rules)
-      │
-      ├─ pass=false -> 更新 raw_signals (status=rejected)
+      ├─ pass=false -> 更新 raw_signals (status=rejected -> 盲审抽检估算 FNR)
       │
       ▼  pass=true (提取 core_evidence)
-[向量语义去重] (Embedding -> 批次内内存余弦去重 [v0.2] + 近 14 天数据库 pgvector 检索 >= 0.88)
+[向量语义去重] (Embedding -> 批次内内存余弦去重 + 近 14 天数据库 pgvector 检索 >= 0.88)
       │
-      ├─ 命中已有/同批机会 -> mention_count + 1，追加 evidence_urls，跳过阶段 2
+      ├─ 命中已有/同批机会 -> mention_count + 1，刷新所属主题指标
       │
-      ▼  全新机会
-[阶段 2：深度评分] (强模型 5 维打分 + 历史高分负样本校准 + Pydantic 强校验 -> 写入 opportunities)
+      ▼  全新机会 -> 打分前外部事实验证 (Google Autocomplete / GitHub / DuckDuckGo 竞品)
+[阶段 2：双轴深度评分] (机会质量 5 维 + 个人适配 4 维 + 2×2 象限 + 行动深度加权 Few-Shot)
       │
-      ▼  筛选当日新增或共振升级且 total_score >= 75 的 Top 3-5
-[分发与闭环] (Telegram 独立交互卡片 / Web 工作台 -> 收藏/毙掉/拉黑 -> 触发 Deep Dive / 情报出版)
+      ▼  [阶段 2.5：需求主题聚类] -> 挂载/新建 problem_themes + 4 维客观证据分 + 首现/加速/Watchlist 提醒
+      │
+      ▼  推送前 Pairwise 小组相对重排 + 保留 1 条探索位 (is_exploration)
+[分发与自进化] (Telegram / 飞书 / Web 工作台 -> 行动漏斗验证 -> 扩源 Agent / Bandit ROI 反馈)
 ```
 
 ## 3. 核心模块设计
@@ -94,6 +96,12 @@ class RawSignal(BaseModel):
 
 - **多模型热切换与独立向量路由（`pipeline/llm_client.py` + `app_settings`）**：支持在 Google Gemini 4 官方 SDK（`thinking_level` + `thoughts_token_count` 账单计入）、ChatGPT 中转站（OpenAI `Responses API` / `Chat Completions`，支持 `OPENAI_EXTRA_HEADERS`）与 DeepSeek 之间通过 `/sources` 面板在线热切换并持久化至 `app_settings['llm']`；向量检索始终独立使用 `gemini-embedding-001`（`1536` 维），切换聊天大模型不破坏历史向量空间。
 - **调度热更新与运行状态观测（`api/scheduler.py` + `raw_signals.run_id`）**：`APScheduler` 的周期与开关配置持久化在 `app_settings['scheduler']`，支持首页及 `/sources` 无重启热加载；运行过程中通过 `progress_callback` 上报阶段进度与当前数据源，结束时计算 `outcome` 诊断结论与 Top 3 淘汰理由；`raw_signals.run_id` 与 `rescued_at` 将单次运行与原始信号明细精确关联，支撑台账下钻与「误杀捞回」重评闭环。
+
+### 3.6 双轴评估、需求主题聚类与自进化架构（v1.5–v1.8）
+
+- **显式创始人画像与 2×2 双轴决策**：`app_settings['founder_profile']` 持久化技能栈、已有渠道、时间预算、目标 MRR 与硬排斥项；阶段 1 提前拦截硬排斥方向，阶段 2 输出机会质量分（`total_score`）+ 个人匹配度（`personal_fit_score`）及四象限分类（`priority` / `market_only` / `niche_fit` / `skip`）。
+- **需求主题聚合引擎（`pipeline/themes.py`）**：通过 `problem_themes.centroid_embedding` 将跨平台相似机会聚合成长期主题，确定性计算 4 维客观证据分并识别 `emerging → accelerating` 跃迁与 Watchlist 订阅提醒。
+- **评分可信度增强与自进化闭环**：`pipeline/enricher.py` 在打分前并发检索外部意图与竞品事实；`pipeline/reranker.py` 在推送前执行小组相对排序并保留探索位；`pipeline/evolution.py` 与 `agents/expander.py` 持续追踪北极星指标（`Precision@5` / `FNR` / 可立项主题数）、Thompson Sampling Bandit ROI 与一键采纳扩源提案。
 
 ## 4. 定时调度与部署架构演进
 

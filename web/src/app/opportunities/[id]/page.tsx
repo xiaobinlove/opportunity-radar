@@ -7,6 +7,7 @@ import {
   ArrowLeft,
   ExternalLink,
   Globe,
+  Layers,
   Loader2,
   Lock,
   Save,
@@ -20,6 +21,8 @@ import { FeedbackReasonModal } from "@/components/FeedbackReasonModal";
 import {
   FeedbackBadge,
   isResonance,
+  PersonalFitBadge,
+  QuadrantBadge,
   ResonanceBadge,
   ScoreBadge,
   WORKFLOW_STAGE_LABELS,
@@ -37,6 +40,7 @@ import type {
   OpportunityDetail,
   OpportunityReport,
   UserFeedback,
+  ValidationOutcome,
   WorkflowStage,
 } from "@/lib/types";
 
@@ -46,6 +50,17 @@ const STAGE_ORDER: WorkflowStage[] = [
   "validating",
   "launched",
   "archived",
+];
+
+const VALIDATION_OUTCOME_OPTIONS: Array<{
+  value: ValidationOutcome;
+  label: string;
+}> = [
+  { value: "none", label: "尚未验证" },
+  { value: "landing_page", label: "🧪 已发落地页 (2x)" },
+  { value: "interview_positive", label: "💬 访谈正向 (3x)" },
+  { value: "paid_intent", label: "💰 已有付费意向 (4x)" },
+  { value: "first_revenue", label: "🚀 已获首单收款 (5x)" },
 ];
 
 export default function OpportunityDetailPage() {
@@ -137,6 +152,7 @@ export default function OpportunityDetailPage() {
     user_notes?: string;
     is_public?: boolean;
     feedback_tags?: string[];
+    validation_outcome?: ValidationOutcome;
   }) => {
     if (!opp) return;
     try {
@@ -149,6 +165,8 @@ export default function OpportunityDetailPage() {
         pushToast("⭐ 已收藏，AI 将据此强化同类机会识别", "success");
       else if (payload.user_feedback === "dismissed")
         pushToast("👎 已毙掉，已纳入动态负样本校准", "success");
+      else if (payload.validation_outcome)
+        pushToast("已记录下游验证结果（偏好学习器将按行动深度加权）", "success");
       else if (payload.workflow_stage)
         pushToast(`工作流阶段已切换为：${WORKFLOW_STAGE_LABELS[payload.workflow_stage]}`, "success");
       else if (payload.is_public !== undefined)
@@ -207,6 +225,13 @@ export default function OpportunityDetailPage() {
           <div className="space-y-2.5">
             <div className="flex flex-wrap items-center gap-2.5">
               <ScoreBadge score={opp.total_score} size="lg" />
+              <PersonalFitBadge score={opp.personal_fit_score} size="lg" />
+              <QuadrantBadge quadrant={opp.quadrant} />
+              {opp.is_exploration && (
+                <span className="px-2.5 py-1 rounded-lg text-xs font-medium bg-cyan-500/15 text-cyan-200 border border-cyan-500/35">
+                  🧭 探索位
+                </span>
+              )}
               <span className="px-2.5 py-1 rounded-lg text-xs font-medium bg-slate-800 text-slate-200 border border-slate-700">
                 {opp.category}
               </span>
@@ -291,25 +316,70 @@ export default function OpportunityDetailPage() {
           </div>
         </div>
 
-        {/* Workflow Stepper */}
-        <div className="rounded-xl bg-[#0F1623] border border-slate-800/80 p-3 flex flex-wrap items-center gap-2">
-          <span className="text-xs text-slate-400 mr-1">跟进阶段：</span>
-          {STAGE_ORDER.map((stage) => {
-            const active = opp.workflow_stage === stage;
-            return (
-              <button
-                key={stage}
-                onClick={() => handlePatch({ workflow_stage: stage })}
-                className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
-                  active
-                    ? "bg-emerald-500 text-slate-950 border-emerald-400 font-semibold"
-                    : "bg-[#090D16] text-slate-400 border-slate-800 hover:text-slate-100 hover:border-slate-700"
-                }`}
+        {/* Theme Link Bar (v1.6) */}
+        {opp.theme && (
+          <div className="rounded-xl bg-indigo-500/10 border border-indigo-500/30 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <Layers className="w-4 h-4 text-indigo-300 shrink-0" />
+              <span className="text-indigo-200 font-medium">所属需求主题：</span>
+              <Link
+                href={`/themes/${opp.theme.id}`}
+                className="font-semibold text-white hover:text-indigo-200 underline underline-offset-2"
               >
-                {WORKFLOW_STAGE_LABELS[stage]}
-              </button>
-            );
-          })}
+                {opp.theme.title}
+              </Link>
+              <span className="px-2 py-0.5 rounded bg-indigo-500/20 text-indigo-200 text-[11px] tabular-nums">
+                证据 {opp.theme.evidence_count} 条 · {opp.theme.source_platforms.length} 平台 · 主题分 {opp.theme.theme_score}
+              </span>
+            </div>
+            <Link
+              href={`/themes/${opp.theme.id}`}
+              className="text-xs font-medium text-indigo-300 hover:text-indigo-200"
+            >
+              查看主题证据链 →
+            </Link>
+          </div>
+        )}
+
+        {/* Workflow Stepper & Action Validation Funnel */}
+        <div className="rounded-xl bg-[#0F1623] border border-slate-800/80 p-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-xs text-slate-400 mr-1">跟进阶段：</span>
+            {STAGE_ORDER.map((stage) => {
+              const active = opp.workflow_stage === stage;
+              return (
+                <button
+                  key={stage}
+                  onClick={() => handlePatch({ workflow_stage: stage })}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
+                    active
+                      ? "bg-emerald-500 text-slate-950 border-emerald-400 font-semibold"
+                      : "bg-[#090D16] text-slate-400 border-slate-800 hover:text-slate-100 hover:border-slate-700"
+                  }`}
+                >
+                  {WORKFLOW_STAGE_LABELS[stage]}
+                </button>
+              );
+            })}
+          </div>
+          <div className="flex items-center gap-2">
+            <span className="text-xs text-slate-400">行动结果：</span>
+            <select
+              value={opp.validation_outcome || "none"}
+              onChange={(e) =>
+                handlePatch({
+                  validation_outcome: e.target.value as ValidationOutcome,
+                })
+              }
+              className="px-2.5 py-1.5 rounded-lg bg-[#090D16] border border-slate-800 text-xs text-emerald-300"
+            >
+              {VALIDATION_OUTCOME_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          </div>
         </div>
 
         {/* Deep Dive Report Panel */}
@@ -357,6 +427,77 @@ export default function OpportunityDetailPage() {
               </div>
             )}
           </div>
+
+          {/* Pre-score External Enrichment Facts (v1.7) */}
+          {opp.enrichment_json && opp.enrichment_json.verified && (
+            <div className="rounded-2xl bg-[#0F1623] border border-cyan-500/25 p-5 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-sm font-semibold text-white">
+                  打分前外部事实验证（Pre-score Enrichment）
+                </h2>
+                {opp.enrichment_json.query && (
+                  <span className="text-[11px] font-mono text-cyan-300 px-2 py-0.5 rounded bg-cyan-500/10 border border-cyan-500/25">
+                    {opp.enrichment_json.query}
+                  </span>
+                )}
+              </div>
+              {opp.enrichment_json.autocomplete_suggestions &&
+                opp.enrichment_json.autocomplete_suggestions.length > 0 && (
+                  <div className="space-y-1">
+                    <div className="text-xs text-slate-400">Google 搜索联想意图</div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {opp.enrichment_json.autocomplete_suggestions.map((s) => (
+                        <span
+                          key={s}
+                          className="px-2 py-0.5 rounded bg-[#090D16] border border-slate-800 text-[11px] text-slate-300"
+                        >
+                          {s}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              {opp.enrichment_json.github_repos &&
+                opp.enrichment_json.github_repos.length > 0 && (
+                  <div className="space-y-1">
+                    <div className="text-xs text-slate-400">GitHub 已有开源方案</div>
+                    <div className="space-y-1">
+                      {opp.enrichment_json.github_repos.map((r) => (
+                        <a
+                          key={r.url}
+                          href={r.url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="flex items-center justify-between text-xs text-cyan-300 hover:underline"
+                        >
+                          <span>{r.name}</span>
+                          <span className="font-mono text-amber-300">{r.stars}★</span>
+                        </a>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              {opp.enrichment_json.market_competitors &&
+                opp.enrichment_json.market_competitors.length > 0 && (
+                  <div className="space-y-1">
+                    <div className="text-xs text-slate-400">市场现有竞品线索</div>
+                    <div className="space-y-1">
+                      {opp.enrichment_json.market_competitors.map((c) => (
+                        <a
+                          key={c.url}
+                          href={c.url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="block text-xs text-emerald-300 hover:underline truncate"
+                        >
+                          {c.title}
+                        </a>
+                      ))}
+                    </div>
+                  </div>
+                )}
+            </div>
+          )}
 
           {/* Evidence & Linked Signals */}
           <div className="rounded-2xl bg-[#0F1623] border border-slate-800/80 p-5 space-y-4">
@@ -424,6 +565,56 @@ export default function OpportunityDetailPage() {
           <div className="rounded-2xl bg-[#0F1623] border border-slate-800/80 p-5">
             <h2 className="text-sm font-semibold text-white mb-3">五维评分雷达图</h2>
             <ScoreRadarChart scores={opp.scores} />
+          </div>
+
+          <div className="rounded-2xl bg-[#0F1623] border border-indigo-500/25 p-5 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-sm font-semibold text-white">个人匹配度拆解（第二轴）</h2>
+              <div className="flex items-center gap-1.5">
+                <PersonalFitBadge score={opp.personal_fit_score} size="sm" />
+                <QuadrantBadge quadrant={opp.quadrant} />
+              </div>
+            </div>
+            {opp.personal_fit_breakdown ? (
+              <div className="space-y-2.5">
+                {[
+                  { label: "技能与技术栈契合度", val: opp.personal_fit_breakdown.skill_fit, max: 30 },
+                  { label: "渠道与冷启动契合度", val: opp.personal_fit_breakdown.channel_fit, max: 25 },
+                  { label: "时间预算可行性", val: opp.personal_fit_breakdown.time_feasibility, max: 25 },
+                  { label: "兴趣与目标 MRR 匹配", val: opp.personal_fit_breakdown.interest_fit, max: 20 },
+                ].map((dim) => (
+                  <div key={dim.label} className="space-y-1">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="text-slate-300">{dim.label}</span>
+                      <span className="font-mono text-indigo-300">
+                        {dim.val} / {dim.max}
+                      </span>
+                    </div>
+                    <div className="h-1.5 rounded-full bg-slate-800 overflow-hidden">
+                      <div
+                        className="h-full rounded-full bg-gradient-to-r from-indigo-500 to-cyan-400"
+                        style={{ width: `${Math.min(100, Math.round((dim.val / dim.max) * 100))}%` }}
+                      />
+                    </div>
+                  </div>
+                ))}
+                {opp.personal_fit_reason && (
+                  <p className="text-xs text-indigo-200/90 bg-indigo-500/10 border border-indigo-500/25 rounded-xl p-3 leading-relaxed">
+                    {opp.personal_fit_reason}
+                  </p>
+                )}
+              </div>
+            ) : (
+              <div className="text-xs text-slate-400 leading-relaxed space-y-2">
+                <p>该机会产生于双轴评分启用前，暂无个人匹配度数据。</p>
+                <Link
+                  href="/sources"
+                  className="inline-block text-indigo-400 hover:text-indigo-300 underline"
+                >
+                  前往「数据源与校准」配置你的创始人画像 →
+                </Link>
+              </div>
+            )}
           </div>
 
           <div className="rounded-2xl bg-[#0F1623] border border-slate-800/80 p-5 space-y-3">

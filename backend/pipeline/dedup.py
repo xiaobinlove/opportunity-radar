@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import Any
 
@@ -25,6 +26,8 @@ async def run_semantic_dedup(
     repository: BaseRepository,
     llm_client: LLMClient,
     settings: Settings,
+    *,
+    on_merged_opportunity: Callable[[str], None] | None = None,
 ) -> tuple[list[DedupCandidate], int, int, int]:
     """
     第二层 & 第三层去重：
@@ -72,6 +75,11 @@ async def run_semantic_dedup(
                     core_evidence=evidence,
                     opportunity_id=opp_id,
                 )
+                if on_merged_opportunity is not None:
+                    try:
+                        on_merged_opportunity(str(opp_id))
+                    except Exception:
+                        pass
                 db_merged_count += 1
                 logger.info(
                     "命中跨日语义去重 (similarity=%.3f): signal=%s -> opportunity=%s",

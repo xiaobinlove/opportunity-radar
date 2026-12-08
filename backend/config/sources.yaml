@@ -13,6 +13,7 @@ sources:
   - name: reddit_pain_points
     platform: reddit
     collector: api_rss
+    role: demand
     enabled: true
     description: "海外 SaaS、电商与插件板块付费痛点与替代品求助（Arctic Shift 主贴 + Top 10 评论区下钻）"
     params:
@@ -41,9 +42,138 @@ sources:
         - "willing to pay"
       min_content_chars: 80
 
+  - name: reddit_vertical_buyers
+    platform: reddit
+    collector: api_rss
+    role: demand
+    enabled: true
+    description: "垂直传统行业真实买家板块（房产/财税/亚马逊Etsy卖家/MSP运维/律所）刚需痛点与工具求助"
+    params:
+      subreddits:
+        - realtors
+        - bookkeeping
+        - Accounting
+        - EtsySellers
+        - AmazonSeller
+        - FulfillmentByAmazon
+        - PPC
+        - msp
+        - sysadmin
+        - propertymanagement
+        - LawFirm
+      per_subreddit_limit: 80
+      fetch_comments: true
+      top_comments_limit: 8
+      max_comment_posts: 20
+      query_keywords:
+        - "looking for"
+        - "recommend a"
+        - "alternative to"
+        - "too expensive"
+        - "manually"
+        - "automate"
+        - "spreadsheet"
+        - "is there a tool"
+        - "is there a way to"
+        - "software for"
+        - "spend hours"
+        - "hate using"
+      min_content_chars: 80
+
+  - name: stackexchange_software_recs
+    platform: stackexchange
+    collector: api_rss
+    role: demand
+    enabled: true
+    description: "Stack Exchange (softwarerecs / webapps / superuser) 结构化求工具与工作流痛点问答（官方免费 API）"
+    params:
+      sites:
+        - softwarerecs
+        - webapps
+        - superuser
+      bypass_keyword_sites:
+        - softwarerecs
+      lookback_hours: 72
+      pagesize: 30
+      min_score: 0
+      min_views: 10
+      min_content_chars: 60
+      query_keywords:
+        - "looking for"
+        - "alternative"
+        - "extension"
+        - "plugin"
+        - "automate"
+        - "tool"
+        - "recommend"
+        - "workflow"
+
+  - name: wordpress_plugin_pain_points
+    platform: wordpress_org
+    collector: api_rss
+    role: demand
+    enabled: true
+    description: "WordPress.org 热门商业/高频插件官方支持论坛与评价 RSS 痛点（免费）"
+    params:
+      plugin_slugs:
+        - woocommerce
+        - elementor
+        - wpforms-lite
+        - yoast-seo
+        - contact-form-7
+        - mailchimp-for-wp
+        - all-in-one-wp-migration
+        - advanced-custom-fields
+        - fluentform
+        - wp-mail-smtp
+      feed_types:
+        - support
+        - reviews
+      lookback_hours: 72
+      max_items_per_plugin: 8
+      min_content_chars: 80
+      query_keywords:
+        - "missing"
+        - "alternative"
+        - "pro"
+        - "paid"
+        - "expensive"
+        - "broken"
+        - "workaround"
+        - "feature"
+        - "cannot"
+        - "bug"
+        - "export"
+        - "sync"
+
+  - name: discourse_feature_requests
+    platform: discourse
+    collector: api_rss
+    role: demand
+    enabled: true
+    description: "Discourse 产品社区（n8n / Obsidian / Make）高投票功能请求板块（官方免费 JSON API）"
+    params:
+      forums:
+        - name: n8n
+          base_url: "https://community.n8n.io"
+          endpoint: "/c/feature-requests/12.json"
+        - name: Obsidian
+          base_url: "https://forum.obsidian.md"
+          endpoint: "/c/feature-requests/8.json"
+        - name: Make
+          base_url: "https://community.make.com"
+          endpoint: "/c/idea-exchange/8.json"
+      lookback_hours: 168
+      min_likes: 2
+      min_views: 30
+      max_items_per_forum: 15
+      fetch_topic_detail: true
+      max_detail_topics: 8
+
   - name: github_trending_ai_tools
     platform: github
     collector: api_rss
+    role: demand
     enabled: true
     description: "每日飙升的 AI 与效率开源项目（含 README 摘要），挖掘托管 SaaS 或轻量插件产品化机会"
     params:
@@ -66,6 +196,7 @@ sources:
   - name: hackernews_pain_points
     platform: hackernews
     collector: api_rss
+    role: demand
     enabled: true
     description: "Hacker News Ask HN / Show HN 与高赞开发者痛点讨论（官方免费 Algolia API）"
     params:
@@ -88,14 +219,16 @@ sources:
   - name: producthunt_daily_launches
     platform: producthunt
     collector: api_rss
+    role: supply
     enabled: true
-    description: "Product Hunt 官方 Atom 新品流，追踪微工具与 AI 生产力新品风向（免 Key）"
+    description: "Product Hunt 官方 Atom 新品流（供给侧参考库：采集沉淀新品动态，不消耗 AI 需求漏斗预算）"
     params:
       feed_url: "https://www.producthunt.com/feed"
 
   - name: indiehackers_revenue_cases
     platform: indiehackers
     collector: firecrawl
+    role: demand
     enabled: false
     description: "海外带收入披露的小而美产品案例（默认停用：转化偏低，可在控制台按需开启）"
     params:
@@ -115,6 +248,7 @@ sources:
   - name: shopify_app_low_ratings
     platform: shopify_app_store
     collector: apify
+    role: demand
     enabled: true
     description: "高收费 Shopify 插件的 1-3 星最新差评（12 款热门插件游标轮换 + 自适应动态冷却 24h–168h）"
     params:
@@ -148,6 +282,7 @@ sources:
   - name: chrome_web_store_low_ratings
     platform: chrome_web_store
     collector: apify
+    role: demand
     enabled: true
     description: "高频效率/跨境/AI Chrome 插件 1-3 星最新差评（9 款插件游标轮换 + 自适应动态冷却 24h–168h）"
     params:
@@ -181,6 +316,7 @@ sources:
   - name: g2_b2b_dislikes
     platform: g2
     collector: apify
+    role: demand
     enabled: false
     description: "垂直传统行业 B2B 软件差评区，挖掘高客单价轻量化外挂或替代机会"
     params:
@@ -199,6 +335,7 @@ sources:
   - name: upwork_productizable_jobs
     platform: upwork
     collector: apify
+    role: demand
     enabled: false
     description: "预算 >= $300 的高频插件/脚本/API 集成定制需求，反向抽象标准微工具（非接廉价外包）"
     params:
@@ -217,6 +354,7 @@ sources:
   - name: xiaohongshu_info_gap
     platform: xiaohongshu
     collector: apify
+    role: demand
     enabled: false
     description: "国内高赞求工具/平替痛点贴，与海外已验证方案对照并反哺中文内容 IP 选题"
     params:

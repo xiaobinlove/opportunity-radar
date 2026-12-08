@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import logging
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import yaml
 from pydantic import BaseModel, Field
@@ -27,6 +27,7 @@ class SourceConfig(BaseModel):
     name: str
     platform: str
     collector: str
+    role: Literal["demand", "supply", "validation"] = "demand"
     enabled: bool = True
     description: str = ""
     params: dict[str, Any] = Field(default_factory=dict)
@@ -83,6 +84,12 @@ class Settings(BaseSettings):
     max_push_items: int = 5
     similarity_threshold: float = 0.88
     dedup_lookback_days: int = 14
+    theme_similarity_threshold: float = 0.76
+    theme_first_seen_min_score: int = 80
+    enable_pre_score_enrichment: bool = True
+    enrichment_max_candidates: int = 12
+    enable_push_rerank: bool = True
+    enable_exploration_slot: bool = True
     triage_concurrency: int = 5
     scorer_concurrency: int = 3
     negative_sample_days: int = 30
