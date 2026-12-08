@@ -197,6 +197,9 @@ def test_load_sources_config() -> None:
         "producthunt_daily_launches",
         "shopify_app_low_ratings",
         "chrome_web_store_low_ratings",
+        "g2_b2b_dislikes",
+        "upwork_productizable_jobs",
+        "xiaohongshu_info_gap",
     }
     roles = {s.name: s.role for s in cfg.sources}
     assert roles["producthunt_daily_launches"] == "supply"

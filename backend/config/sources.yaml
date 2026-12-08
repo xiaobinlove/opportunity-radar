@@ -317,7 +317,7 @@ sources:
     platform: g2
     collector: apify
     role: demand
-    enabled: false
+    enabled: true
     description: "垂直传统行业 B2B 软件差评区，挖掘高客单价轻量化外挂或替代机会"
     params:
       apify_actor: "<替换为你在 Apify Store 选用的 G2 Actor ID>"
@@ -336,7 +336,7 @@ sources:
     platform: upwork
     collector: apify
     role: demand
-    enabled: false
+    enabled: true
     description: "预算 >= $300 的高频插件/脚本/API 集成定制需求，反向抽象标准微工具（非接廉价外包）"
     params:
       apify_actor: "<替换为你在 Apify Store 选用的 Upwork Actor ID>"
@@ -355,7 +355,7 @@ sources:
     platform: xiaohongshu
     collector: apify
     role: demand
-    enabled: false
+    enabled: true
     description: "国内高赞求工具/平替痛点贴，与海外已验证方案对照并反哺中文内容 IP 选题"
     params:
       apify_actor: "<替换为你在 Apify Store 或第三方平台选用的小红书采集接口>"
