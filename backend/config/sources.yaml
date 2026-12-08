@@ -320,17 +320,18 @@ sources:
     enabled: true
     description: "垂直传统行业 B2B 软件差评区，挖掘高客单价轻量化外挂或替代机会"
     params:
-      apify_actor: "<替换为你在 Apify Store 选用的 G2 Actor ID>"
-      hard_max_items: 30
-      min_review_chars: 60
+      apify_actor: "themineworks/g2-reviews-scraper"
+      hard_max_items: 20
+      max_star_rating: 3
+      min_review_chars: 40
+      rotation_batch_size: 1
       actor_input:
-        categories:
-          - crm
-          - accounting
-          - real-estate
-          - legal-practice-management
-        focus_field: "what_do_you_dislike"
-        maxItems: 30
+        productUrls:
+          - "https://www.g2.com/products/quickbooks-online/reviews"
+          - "https://www.g2.com/products/hubspot-crm/reviews"
+          - "https://www.g2.com/products/clio/reviews"
+        maxReviewsPerProduct: 20
+        includeReviewInsights: false
 
   - name: upwork_productizable_jobs
     platform: upwork
@@ -339,17 +340,16 @@ sources:
     enabled: true
     description: "预算 >= $300 的高频插件/脚本/API 集成定制需求，反向抽象标准微工具（非接廉价外包）"
     params:
-      apify_actor: "<替换为你在 Apify Store 选用的 Upwork Actor ID>"
-      hard_max_items: 30
+      apify_actor: "first-penguin/upwork-jobs-scraper"
+      hard_max_items: 10
+      min_review_chars: 40
       actor_input:
-        search_queries:
-          - "chrome extension"
-          - "shopify app custom"
-          - "API integration automation"
-          - "n8n make workflow"
-        min_budget_usd: 300
-        posted_within_hours: 24
-        maxItems: 30
+        keywords:
+          - "Shopify QA"
+          - "n8n automation"
+        maxResults: 10
+        maxResultsPerSearch: 5
+        enrichDetails: false
 
   - name: xiaohongshu_info_gap
     platform: xiaohongshu
@@ -358,13 +358,12 @@ sources:
     enabled: true
     description: "国内高赞求工具/平替痛点贴，与海外已验证方案对照并反哺中文内容 IP 选题"
     params:
-      apify_actor: "<替换为你在 Apify Store 或第三方平台选用的小红书采集接口>"
-      hard_max_items: 30
+      apify_actor: "unitbytes/rednote-xiaohongshu-search-scraper"
+      hard_max_items: 10
       actor_input:
         keywords:
-          - "求一个好用的插件"
-          - "太贵了有没有平替"
-          - "效率工具推荐"
-          - "自动化办公"
-        min_likes: 50
-        maxItems: 30
+          - "跨境电商对账"
+          - "独立站客服工具"
+        maxItems: 10
+        sort: "time_descending"
+        enrichDetails: false
