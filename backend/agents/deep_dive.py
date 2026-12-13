@@ -14,61 +14,61 @@ from pipeline.notifier import Notifier
 logger = logging.getLogger("opportunity_radar.deep_dive")
 
 QUERY_PLANNER_PROMPT = """# Role
-你是一名商业竞品情报研究员。请根据给定的微工具/SaaS/插件机会，设计用于真实联网搜索现有竞品、定价页和商店评价的检索关键词。
+你是一名海外 Web / AI 工具站商业竞品情报研究员。请根据给定的工具机会，设计用于真实联网搜索竞品定价、最便宜免费替代品、以及英文搜索词竞争度的检索关键词。
 
 # 要求
-- 输出 2–3 条高精准检索词，优先英文（覆盖 Shopify App Store / Chrome Web Store / SaaS 定价与替代品）。
+- 输出 2–3 条高精准英文检索词（必须包含：1. 最便宜/免费无水印替代品检索 `free online no watermark`；2. 头部竞品定价与差评 `pricing reviews alternative`；3. 英文用户任务词）。
 - 仅输出合法 JSON：
 {
   "queries": ["query 1", "query 2", "query 3"]
 }"""
 
 DEEP_DIVE_SYSTEM_PROMPT = """# Role
-你是一位精通微工具、垂直小 SaaS 与浏览器/电商插件的资深独立产品顾问。你需要结合【原始商机信号】与【真实联网检索证据】，输出一份可以直接指导 7 天立项落地的《Deep Dive 深度研报与冷启动执行包》。
+你是一位精通**海外免备案 Web 微工具 / AI 单点工作流工具站（首站聚焦英文，免费体验 + $5-$19 点数包或 Creem/LemonSqueezy 买断）**的资深产品顾问。你需要结合【原始商机信号】与【真实联网检索证据】，输出一份可以直接指导独立开发者开干的《Deep Dive 深度研报与英文首站冷启动执行包》。
 
-# 反幻觉铁律（极其重要）
-1. 所有竞品名称、URL、定价数据**必须严格来自下方提供的【联网检索证据】或【原始信号上下文】**。
-2. 如果检索证据中没有某个竞品的直接 URL 或明确价格，必须在对应字段明确写 `"待验证"`，**严禁凭借记忆编造不存在的域名或精确价格**。
-3. `mvp_blueprint_md` 与 `gtm_assets` 必须高度可复制、具体到插件形态/技术栈/页面结构、双语 Landing Page 文案与真实可发帖的社区草稿，禁止空洞套话。
+# 反幻觉与三条硬核验铁律（极其重要）
+1. 所有竞品名称、URL、定价数据**必须严格来自下方提供的【联网检索证据】或【原始信号上下文】**；未核实链接与价格一律写 `"待验证"`，严禁编造域名或假收入。
+2. **强制免费竞品天花板核验**：在 `positioning_md` 必须专门列出“当前最便宜的免费无水印竞品是谁、免费是否已够用、我们的价格天花板在哪”；若免费竞品已完全够用且无硬伤，`verdict` 必须判 `"建议放弃"`。
+3. **商业证据等级核查**：明确区分收入/流量是真实披露还是纯推测；首站 GTM 只聚焦英文长尾词 + 导航站 + 极简 Chrome 钩子 + Creem/LemonSqueezy 点数包，多语种（西/日/德）仅作为英文首站跑通后的第二阶段放大建议。
 
 # Output Format
 严格输出以下 JSON 结构（所有分析说明使用简体中文，英文文案字段除外）：
 {
   "verdict": "强烈建议验证" | "谨慎试水" | "建议放弃",
-  "executive_summary": "3 句话给出核心立项判断、最大差异化筹码与主要卡点",
+  "executive_summary": "3 句话给出核心立项判断、商业证据等级与免费竞品天花板结论",
   "competitors": [
     {
-      "name": "竞品名称",
+      "name": "竞品名称（优先包含最便宜免费替代品）",
       "url": "来自证据的真实 URL 或 '待验证'",
-      "pricing": "定价模式与价格（如无证据写 '待验证'）",
+      "pricing": "定价模式与价格（如：完全免费无水印 / 免费有限额 + $9 Credits / $29/月，无证据写 '待验证'）",
       "core_features": "核心功能概述",
-      "key_weaknesses": "用户差评或明显短板",
+      "key_weaknesses": "用户差评、水印/额度卡点或明显短板",
       "differentiation_angle": "我们切入的具体差异化角度"
     }
   ],
-  "positioning_md": "Markdown：差异化定位（砍掉什么重功能、只做哪 1 个痛点、建议定价锚点与收支测算）",
-  "mvp_blueprint_md": "Markdown：载体选型（Chrome MV3 / Shopify App / Web 微工具）、核心页面与 API 清单、Day 1–Day 7 拆解里程碑",
+  "positioning_md": "Markdown：1. 免费竞品天花板与证据等级核查；2. 「不是A而是B」定位与单次算力毛利账本；3. 建议 $5-$19 点数包/买断（或 AI 点数 Credits）定价方案",
+  "mvp_blueprint_md": "Markdown：Web 工具站架构（输入→免费甜头→付费导出卡点）、AI 工作流/公开提取方案、Creem/LemonSqueezy 结算页接入与可选极简 Chrome 钩子规格",
   "gtm_assets": {
     "landing_page_zh": {
-      "headline": "中文首屏主标题",
-      "subheadline": "中文副标题（直击痛点与 ROI）",
+      "headline": "中文对照版首屏主标题（方便创始人理解）",
+      "subheadline": "中文副标题（直击「不是A而是B」与痛点）",
       "bullet_points": ["卖点1", "卖点2", "卖点3"],
-      "cta": "行动号召按钮文案"
+      "cta": "免费体验 / 购买点数包"
     },
     "landing_page_en": {
-      "headline": "English hero headline",
-      "subheadline": "English subheadline focusing on pain point and ROI",
+      "headline": "English hero headline targeting primary search intent",
+      "subheadline": "English subheadline focusing on input->output and clear value",
       "bullet_points": ["Benefit 1", "Benefit 2", "Benefit 3"],
-      "cta": "CTA button copy"
+      "cta": "Try Free Now"
     },
     "community_posts": [
       {
-        "channel": "Reddit r/shopify / IndieHackers / X 等具体渠道",
-        "title": "无硬广、高共鸣的调研或冷启动标题",
-        "body": "可直接发布的完整帖子正文草稿"
+        "channel": "Reddit r/SideProject / Show HN / X 无露脸演示对比帖 + 免费导航站提交清单",
+        "title": "无硬广、前后效果对比鲜明的冷启动标题",
+        "body": "可直接发布的完整英文帖子或 15 秒无露脸录屏配音脚本"
       }
     ],
-    "seo_keywords": ["长尾词1", "长尾词2", "长尾词3"]
+    "seo_keywords": ["english long-tail keyword 1", "english long-tail keyword 2", "english long-tail keyword 3"]
   }
 }"""
 
@@ -159,8 +159,8 @@ class DeepDiveAgent:
         title = str(opp.get("title") or "").strip()
         tags = " ".join(str(t) for t in (opp.get("tags") or [])[:3])
         return [
-            f"{title} alternative pricing",
-            f"{tags} plugin software reviews".strip(),
+            f"{title} free online alternative no watermark",
+            f"{tags} pricing reviews".strip(),
         ][:max_q]
 
     async def synthesize_report(

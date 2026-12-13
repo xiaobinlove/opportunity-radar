@@ -165,9 +165,36 @@ class HackerNewsCollector(BaseCollector):
 
 
 class ProductHuntCollector(BaseCollector):
-    """Tier A：基于 Product Hunt 官方公开 Atom Feed 的免 Key 每日新品趋势采集器。"""
+    """Tier A+：有 PRODUCTHUNT_TOKEN 走 GraphQL v2（48h 高赞与外链直达），无 Token 自动降级官方 Atom Feed。"""
 
     FEED_URL = "https://www.producthunt.com/feed"
+    GRAPHQL_URL = "https://api.producthunt.com/v2/api/graphql"
+    GRAPHQL_QUERY = """
+    query RecentPosts($postedAfter: DateTime!, $first: Int!) {
+      posts(postedAfter: $postedAfter, order: VOTES, first: $first) {
+        edges {
+          node {
+            id
+            name
+            tagline
+            description
+            url
+            website
+            votesCount
+            commentsCount
+            createdAt
+            topics(first: 6) {
+              edges {
+                node {
+                  name
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+    """
 
     @retry(
         stop=stop_after_attempt(3),
@@ -245,7 +272,15 @@ class ProductHuntCollector(BaseCollector):
             )
             published_at = _parse_iso_datetime(pub_el.text if pub_el is not None else None)
 
-            body = f"Product Hunt Launch: {title}\n\n{summary}" if summary else f"Product Hunt Launch: {title}"
+            body = (
+                f"Product Hunt Launch: {title}\n\n{summary}\n\n"
+                "证据等级: discovery_signal（Product Hunt 仅作新品发现线索，严禁把票数当作付费收入证据）"
+                if summary
+                else (
+                    f"Product Hunt Launch: {title}\n\n"
+                    "证据等级: discovery_signal（Product Hunt 仅作新品发现线索，严禁把票数当作付费收入证据）"
+                )
+            )
             results.append(
                 RawSignal(
                     source_platform=self.platform,
@@ -254,7 +289,105 @@ class ProductHuntCollector(BaseCollector):
                     title=f"[PH] {title}"[:500],
                     raw_content=truncate_text(body, self.global_config.max_content_chars),
                     author=author or None,
-                    engagement_meta={"source": "producthunt_feed"},
+                    engagement_meta={
+                        "source": "producthunt_feed",
+                        "evidence_level": "discovery_signal",
+                    },
+                    published_at=published_at,
+                )
+            )
+            if len(results) >= max_items:
+                break
+        return results
+
+    async def _fetch_graphql(self, client: httpx.AsyncClient, token: str) -> list[RawSignal]:
+        lookback_hours = max(1, int(self.params.get("lookback_hours", 48)))
+        min_votes = max(0, int(self.params.get("min_votes", 50)))
+        first = min(50, max(5, int(self.params.get("graphql_limit", 35))))
+        max_items = int(self.global_config.max_items_per_source)
+        keywords = [
+            str(k).strip().lower()
+            for k in (self.params.get("query_keywords") or [])
+            if str(k).strip()
+        ]
+        posted_after = (datetime.now(timezone.utc) - timedelta(hours=lookback_hours)).isoformat()
+
+        resp = await client.post(
+            self.GRAPHQL_URL,
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+            },
+            json={
+                "query": self.GRAPHQL_QUERY,
+                "variables": {"postedAfter": posted_after, "first": first},
+            },
+            timeout=25.0,
+        )
+        resp.raise_for_status()
+        payload = resp.json()
+        if payload.get("errors"):
+            raise RuntimeError(f"Product Hunt GraphQL errors: {payload['errors']}")
+
+        edges = (((payload.get("data") or {}).get("posts") or {}).get("edges")) or []
+        results: list[RawSignal] = []
+        for edge in edges:
+            node = edge.get("node") if isinstance(edge, dict) else None
+            if not isinstance(node, dict):
+                continue
+            name = str(node.get("name") or "").strip()
+            tagline = str(node.get("tagline") or "").strip()
+            description = str(node.get("description") or "").strip()
+            votes = int(node.get("votesCount") or 0)
+            comments = int(node.get("commentsCount") or 0)
+            if not name or votes < min_votes:
+                continue
+
+            topics = [
+                str(((t.get("node") or {}).get("name")) or "").strip()
+                for t in ((node.get("topics") or {}).get("edges") or [])
+                if isinstance(t, dict) and ((t.get("node") or {}).get("name"))
+            ]
+            combined_text = f"{name} {tagline} {description} {' '.join(topics)}".lower()
+            if keywords and not any(kw in combined_text for kw in keywords):
+                continue
+
+            ph_url = str(node.get("url") or "").strip()
+            website = str(node.get("website") or "").strip()
+            target_url = website if website.startswith(("http://", "https://")) else ph_url
+            if not target_url.startswith(("http://", "https://")):
+                continue
+
+            published_at = _parse_iso_datetime(node.get("createdAt"))
+            lines = [
+                f"Product Hunt Launch: {name} — {tagline}" if tagline else f"Product Hunt Launch: {name}",
+                f"票数: {votes} upvotes | 评论数: {comments}",
+                f"Topics: {', '.join(topics) if topics else '无'}",
+                f"产品官网: {website or '未提供外链'} | PH 页: {ph_url}",
+                "证据等级: discovery_signal（Product Hunt 票数仅作新品曝光发现线索，严禁当作付费收入证据，需另查定价页与 CrUX 流量）",
+            ]
+            if description:
+                lines.append(f"\n产品描述:\n{description}")
+
+            results.append(
+                RawSignal(
+                    source_platform=self.platform,
+                    source_name=self.source_name,
+                    url=target_url,
+                    title=f"[PH {votes}▲] {name} — {tagline}"[:500] if tagline else f"[PH {votes}▲] {name}"[:500],
+                    raw_content=truncate_text("\n".join(lines), self.global_config.max_content_chars),
+                    author=None,
+                    engagement_meta={
+                        "source": "producthunt_graphql",
+                        "evidence_level": "discovery_signal",
+                        "votes": votes,
+                        "comments_count": comments,
+                        "topics": topics,
+                        "website": website,
+                        "ph_url": ph_url,
+                        "votes_not_revenue": True,
+                    },
                     published_at=published_at,
                 )
             )
@@ -263,9 +396,18 @@ class ProductHuntCollector(BaseCollector):
         return results
 
     async def collect(self) -> list[RawSignal]:
+        token = (self.settings.producthunt_token or "").strip()
         feed_url = str(self.params.get("feed_url") or self.FEED_URL).strip()
         async with httpx.AsyncClient(
-            headers={"User-Agent": "Mozilla/5.0 (compatible; OpportunityRadar/1.1)"}
+            headers={"User-Agent": "Mozilla/5.0 (compatible; OpportunityRadar/2.1)"}
         ) as client:
+            if token:
+                try:
+                    graphql_signals = await self._fetch_graphql(client, token)
+                    if graphql_signals:
+                        return graphql_signals
+                    logger.info("Product Hunt GraphQL 未命中符合条件的帖子，降级抓取 Atom Feed")
+                except Exception as exc:
+                    logger.warning("Product Hunt GraphQL 请求失败，自动降级 Atom Feed: %s", exc)
             xml_text = await self._fetch_feed(client, feed_url)
         return self._parse_feed_xml(xml_text)

@@ -15,13 +15,12 @@ from pipeline.llm_client import LLMClient
 logger = logging.getLogger("opportunity_radar.expander")
 
 EXPANDER_SYSTEM_PROMPT = """# Role
-你是一位商业机会雷达的数据源增长架构师。你需要根据用户近期收藏的高价值机会与加速升温的需求主题，为现有采集器生成精准的「扩源提案」。
+你是一位海外 Web / AI 工具站机会雷达的数据源增长架构师。你需要根据用户近期收藏的高价值机会与加速升温的需求主题，为现有采集器生成精准的「扩源提案」。
 
 # 可用的目标数据源与提案类型
-1. `target_source_name="reddit_vertical_buyers"` + `proposal_type="add_subreddit"`：建议新增真实买家所在的垂直行业 subreddit 名称（不含 r/，例如 `Bookkeeping`、`ecommerce`）。
-2. `target_source_name="reddit_vertical_buyers"` 或 `"reddit_pain_points"` + `proposal_type="add_keyword"`：建议新增表达痛点或求工具的英文短语（2–4 个词）。
-3. `target_source_name="wordpress_plugin_pain_points"` + `proposal_type="add_plugin_slug"`：建议新增 WordPress.org 插件 slug。
-4. `target_source_name="shopify_app_low_ratings"` + `proposal_type="add_shopify_slug"`：建议新增 Shopify App Store 插件 slug。
+1. `target_source_name="reddit_pain_points"` + `proposal_type="add_subreddit"`：建议新增创作者、独立产品或 AI 工作流相关的 subreddit 名称（不含 r/，例如 `VideoEditing`、`Notion`、`ObsidianMD`）。严禁推荐房产/律所/会计/Shopify 等重售后行业板块。
+2. `target_source_name="reddit_pain_points"` + `proposal_type="add_keyword"`：建议新增表达「输入 A → 输出 B」转换或公开提取需求的英文短语（2–4 个词，如 `extract table pdf`、`youtube transcript`）。
+3. `target_source_name="github_trending_ai_tools"` + `proposal_type="add_topic"`：建议新增适合转成在线点数网页工具的开源领域词（如 `transcribe`、`watermark`、`markdown`）。
 
 # 要求
 - 仅输出尚未在已有配置中出现的新标的或新关键词。
@@ -32,10 +31,10 @@ EXPANDER_SYSTEM_PROMPT = """# Role
 {
   "proposals": [
     {
-      "target_source_name": "reddit_vertical_buyers",
-      "proposal_type": "add_subreddit",
-      "proposed_value": "Dentistry",
-      "rationale": "诊所软件管理与患者随访痛点高频"
+      "target_source_name": "reddit_pain_points",
+      "proposal_type": "add_keyword",
+      "proposed_value": "batch convert pdf",
+      "rationale": "高频批量文件处理单点任务需求"
     }
   ]
 }"""
@@ -153,6 +152,11 @@ def apply_proposal_to_source_config(
         if value.lower() not in {k.lower() for k in kws}:
             kws.append(value)
         cfg["query_keywords"] = kws
+    elif ptype == "add_topic":
+        topics = list(cfg.get("focus_topics") or [])
+        if value.lower() not in {t.lower() for t in topics}:
+            topics.append(value)
+        cfg["focus_topics"] = topics
     elif ptype == "add_plugin_slug":
         slugs = list(cfg.get("plugin_slugs") or [])
         if value.lower() not in {s.lower() for s in slugs}:
@@ -196,9 +200,9 @@ class SourceExpanderAgent:
                     tag_counter[tok] += 1
         proposals: list[dict[str, Any]] = []
         default_candidates = [
-            ("reddit_vertical_buyers", "add_keyword", "replace excel", "高频电子表格人工替代痛点"),
-            ("reddit_vertical_buyers", "add_keyword", "manual data entry", "高频手工录入自动化求助"),
-            ("reddit_vertical_buyers", "add_subreddit", "smallbusinessowner", "真实中小企业主采购与工具吐槽"),
+            ("reddit_pain_points", "add_keyword", "convert pdf to", "高频文件格式转换单点任务"),
+            ("reddit_pain_points", "add_keyword", "extract from video", "公开视频内容提取与 AI 工作流需求"),
+            ("reddit_pain_points", "add_subreddit", "VideoEditing", "创作者高频素材与字幕处理痛点"),
         ]
         for tname, ptype, val, reason in default_candidates:
             if val.lower() not in existing:
@@ -280,7 +284,7 @@ class SourceExpanderAgent:
                 proposals.append(item)
                 blocked_vals.add(str(item["proposed_value"]).lower())
 
-        if include_dynamic_discovery:
+        if include_dynamic_discovery and False:
             wp_kws = ["invoice", "export", "booking"]
             wp_found = await discover_wordpress_pain_plugins(
                 wp_kws, existing_slugs=blocked_vals, max_results=2

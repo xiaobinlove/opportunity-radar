@@ -205,7 +205,7 @@ export function FounderProfilePanel({
             )}
           </div>
           <p className="text-xs text-slate-400">
-            填好技能栈、已有渠道、每周时间与硬排斥项后，系统会对每个新机会同时打出「机会质量分」与「个人匹配度」，并自动划入 2×2 决策象限。
+            聚焦海外免备案 Web / AI 单点工作流工具站：填好你的技术栈、英文冷启动通道与硬排斥红线后，系统会同步输出「机会质量分」与「个人匹配度」。
           </p>
         </div>
         <button
@@ -299,7 +299,7 @@ export function FounderProfilePanel({
             onChange={(e) =>
               setProfile((p) => ({ ...p, bio_notes: e.target.value }))
             }
-            placeholder="例如：熟悉跨境电商选品流程、英语读写无障碍"
+            placeholder="例如：熟悉 AI 工作流编排、英文读写无障碍、已有 Creem 收款账号"
             className="w-full px-3 py-1.5 rounded-lg bg-[#070B12] border border-slate-800 text-xs text-slate-100 placeholder:text-slate-600 focus:outline-none focus:border-indigo-500"
           />
         </label>

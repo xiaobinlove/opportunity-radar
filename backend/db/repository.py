@@ -240,6 +240,8 @@ PUBLIC_OPPORTUNITY_FIELDS = {
     "id",
     "title",
     "category",
+    "opportunity_track",
+    "card_v2_json",
     "total_score",
     "scores",
     "target_audience",
@@ -331,6 +333,7 @@ def _filter_and_sort_opportunities(
     min_score: int | None = None,
     min_fit_score: int | None = None,
     quadrant: str | None = None,
+    track: str | None = None,
     category: str | None = None,
     platform: str | None = None,
     feedback: str | None = None,
@@ -352,6 +355,8 @@ def _filter_and_sort_opportunities(
             if fit_val is None or int(fit_val) < min_fit_score:
                 continue
         if quadrant and opp.get("quadrant") != quadrant:
+            continue
+        if track and opp.get("opportunity_track") != track:
             continue
         if category and opp.get("category") != category:
             continue
@@ -665,6 +670,7 @@ class BaseRepository(ABC):
         min_score: int | None = None,
         min_fit_score: int | None = None,
         quadrant: str | None = None,
+        track: str | None = None,
         category: str | None = None,
         platform: str | None = None,
         feedback: str | None = None,
@@ -1461,6 +1467,27 @@ class PostgresRepository(BaseRepository):
         fit_breakdown = opportunity_data.get("personal_fit_breakdown")
         fit_score = opportunity_data.get("personal_fit_score")
         enrichment_data = opportunity_data.get("enrichment_json")
+        opportunity_track = opportunity_data.get("opportunity_track")
+        card_v2_data = opportunity_data.get("card_v2_json")
+        sql_v20 = """
+            INSERT INTO public.opportunities (
+                title, category, total_score, scores, target_audience,
+                pain_point_summary, monetization_model, mvp_action,
+                acquisition_channel, risks_and_traps, tags, core_evidence,
+                evidence_urls, source_platforms, mention_count, embedding,
+                personal_fit_score, personal_fit_breakdown, personal_fit_reason, quadrant,
+                enrichment_json, opportunity_track, card_v2_json
+            )
+            VALUES (
+                %s, %s, %s, %s, %s,
+                %s, %s, %s,
+                %s, %s, %s, %s,
+                %s, %s, %s, %s::vector,
+                %s, %s, %s, %s,
+                %s, %s, %s
+            )
+            RETURNING *
+        """
         sql_v17 = """
             INSERT INTO public.opportunities (
                 title, category, total_score, scores, target_audience,
@@ -1509,10 +1536,15 @@ class PostgresRepository(BaseRepository):
             *v15_params,
             Jsonb(enrichment_data) if enrichment_data is not None else None,
         )
+        v20_params = (
+            *v17_params,
+            opportunity_track,
+            Jsonb(card_v2_data) if card_v2_data is not None else None,
+        )
         try:
             with self.pool.connection() as conn:
                 with conn.transaction():
-                    row = conn.execute(sql_v17, v17_params).fetchone()
+                    row = conn.execute(sql_v20, v20_params).fetchone()
             return _normalize_pg_row(row)
         except Exception as exc:
             err_str = str(exc)
@@ -1520,8 +1552,23 @@ class PostgresRepository(BaseRepository):
                 "personal_fit" not in err_str
                 and "quadrant" not in err_str
                 and "enrichment_json" not in err_str
+                and "opportunity_track" not in err_str
+                and "card_v2_json" not in err_str
             ):
                 raise
+            if "opportunity_track" in err_str or "card_v2_json" in err_str:
+                try:
+                    with self.pool.connection() as conn:
+                        with conn.transaction():
+                            row = conn.execute(sql_v17, v17_params).fetchone()
+                    return _normalize_pg_row(row)
+                except Exception as exc_v17:
+                    if (
+                        "personal_fit" not in str(exc_v17)
+                        and "quadrant" not in str(exc_v17)
+                        and "enrichment_json" not in str(exc_v17)
+                    ):
+                        raise
             sql_legacy = """
                 INSERT INTO public.opportunities (
                     title, category, total_score, scores, target_audience,
@@ -1686,6 +1733,7 @@ class PostgresRepository(BaseRepository):
         min_score: int | None = None,
         min_fit_score: int | None = None,
         quadrant: str | None = None,
+        track: str | None = None,
         category: str | None = None,
         platform: str | None = None,
         feedback: str | None = None,
@@ -1708,6 +1756,9 @@ class PostgresRepository(BaseRepository):
         if quadrant:
             conditions.append("quadrant = %s")
             params.append(quadrant)
+        if track:
+            conditions.append("opportunity_track = %s")
+            params.append(track)
         if category:
             conditions.append("category = %s")
             params.append(category)
@@ -3759,6 +3810,8 @@ class SupabaseRepository(BaseRepository):
                 "personal_fit" not in err_str
                 and "quadrant" not in err_str
                 and "enrichment_json" not in err_str
+                and "opportunity_track" not in err_str
+                and "card_v2_json" not in err_str
             ):
                 raise
             fallback = {
@@ -3771,6 +3824,8 @@ class SupabaseRepository(BaseRepository):
                     "personal_fit_reason",
                     "quadrant",
                     "enrichment_json",
+                    "opportunity_track",
+                    "card_v2_json",
                 )
             }
             resp = self.client.table("opportunities").insert(fallback).execute()
@@ -3917,6 +3972,7 @@ class SupabaseRepository(BaseRepository):
         min_score: int | None = None,
         min_fit_score: int | None = None,
         quadrant: str | None = None,
+        track: str | None = None,
         category: str | None = None,
         platform: str | None = None,
         feedback: str | None = None,
@@ -3928,7 +3984,7 @@ class SupabaseRepository(BaseRepository):
         offset: int = 0,
     ) -> tuple[list[dict[str, Any]], int]:
         req = self.client.table("opportunities").select(
-            "id, title, category, total_score, scores, target_audience, "
+            "id, title, category, opportunity_track, card_v2_json, total_score, scores, target_audience, "
             "pain_point_summary, monetization_model, mvp_action, acquisition_channel, "
             "risks_and_traps, tags, core_evidence, evidence_urls, source_platforms, "
             "mention_count, pushed_at, user_feedback, user_notes, first_seen_at, "
@@ -3941,6 +3997,8 @@ class SupabaseRepository(BaseRepository):
             req = req.gte("personal_fit_score", min_fit_score)
         if quadrant:
             req = req.eq("quadrant", quadrant)
+        if track:
+            req = req.eq("opportunity_track", track)
         if category:
             req = req.eq("category", category)
         if feedback:
@@ -3955,6 +4013,7 @@ class SupabaseRepository(BaseRepository):
             min_score=min_score,
             min_fit_score=min_fit_score,
             quadrant=quadrant,
+            track=track,
             category=category,
             platform=platform,
             feedback=feedback,
@@ -5519,6 +5578,8 @@ class InMemoryRepository(BaseRepository):
             "quadrant": None,
             "theme_id": None,
             "enrichment_json": None,
+            "opportunity_track": None,
+            "card_v2_json": None,
             "validation_outcome": "none",
             "rerank_reason": None,
             "is_exploration": False,
@@ -5610,6 +5671,7 @@ class InMemoryRepository(BaseRepository):
         min_score: int | None = None,
         min_fit_score: int | None = None,
         quadrant: str | None = None,
+        track: str | None = None,
         category: str | None = None,
         platform: str | None = None,
         feedback: str | None = None,
@@ -5625,6 +5687,7 @@ class InMemoryRepository(BaseRepository):
             min_score=min_score,
             min_fit_score=min_fit_score,
             quadrant=quadrant,
+            track=track,
             category=category,
             platform=platform,
             feedback=feedback,

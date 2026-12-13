@@ -100,6 +100,7 @@ export interface ListOpportunitiesParams {
   min_score?: number;
   min_fit_score?: number;
   quadrant?: string;
+  track?: string;
   category?: string;
   platform?: string;
   feedback?: string;
@@ -117,6 +118,7 @@ export function fetchOpportunities(params: ListOpportunitiesParams = {}) {
   if (params.min_fit_score !== undefined)
     qs.set("min_fit_score", String(params.min_fit_score));
   if (params.quadrant) qs.set("quadrant", params.quadrant);
+  if (params.track) qs.set("track", params.track);
   if (params.category) qs.set("category", params.category);
   if (params.platform) qs.set("platform", params.platform);
   if (params.feedback) qs.set("feedback", params.feedback);

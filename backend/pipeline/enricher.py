@@ -9,7 +9,31 @@ from urllib.parse import parse_qs, unquote, urlsplit
 import httpx
 from bs4 import BeautifulSoup
 
+from collectors.crux_service import lookup_crux_rank, normalize_domain
+
 logger = logging.getLogger(__name__)
+
+_AGGREGATOR_HOSTS: frozenset[str] = frozenset(
+    {
+        "github.com",
+        "news.ycombinator.com",
+        "producthunt.com",
+        "reddit.com",
+        "old.reddit.com",
+        "stackexchange.com",
+        "stackoverflow.com",
+        "chromewebstore.google.com",
+        "chrome.google.com",
+        "trustmrr.com",
+        "uneed.best",
+        "microlaunch.net",
+        "wordpress.org",
+        "x.com",
+        "twitter.com",
+        "youtube.com",
+        "youtu.be",
+    }
+)
 
 _STOPWORDS = {
     "a",
@@ -89,8 +113,9 @@ def format_structured_signal_meta(engagement_meta: dict[str, Any] | None) -> str
 def extract_search_query(signal: dict[str, Any], core_evidence: str = "") -> str:
     """从信号标题与核心证据确定性提取 3–6 个核心检索词（零 LLM 成本）。"""
     title = str(signal.get("title") or "").strip()
-    # 去掉前缀标签如 [WP:woocommerce] [softwarerecs] [PH]
+    # 去掉前缀标签如 [PH] [GitHub Trending] [uneed] [trustmrr] [microlaunch]
     cleaned_title = re.sub(r"\[[^\]]+\]", " ", title)
+    cleaned_title = re.sub(r"\(\+\d+\s*stars\)", " ", cleaned_title, flags=re.IGNORECASE)
     raw = f"{cleaned_title} {core_evidence}".strip()
     tokens = re.findall(r"[A-Za-z0-9][A-Za-z0-9\-\+]{1,24}|[\u4e00-\u9fff]{2,8}", raw)
     selected: list[str] = []
@@ -173,15 +198,15 @@ def _unwrap_ddg_href(href: str) -> str:
     return href
 
 
-async def fetch_market_competitors(
-    client: httpx.AsyncClient, query: str
+async def _search_duckduckgo(
+    client: httpx.AsyncClient, search_query: str, *, max_results: int = 3
 ) -> list[dict[str, Any]]:
-    if not query.strip():
+    if not search_query.strip():
         return []
     try:
         resp = await client.get(
             "https://html.duckduckgo.com/html/",
-            params={"q": f"{query} tool OR app OR extension pricing"},
+            params={"q": search_query},
             headers={
                 "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36",
                 "Accept-Language": "en-US,en;q=0.9",
@@ -207,12 +232,127 @@ async def fetch_market_competitors(
                     "snippet": (snippet_el.get_text(" ", strip=True) if snippet_el else "")[:140],
                 }
             )
-            if len(results) >= 3:
+            if len(results) >= max_results:
                 break
         return results
     except Exception as exc:
-        logger.debug("DuckDuckGo 轻量竞品查询跳过 (%s): %s", query, exc)
+        logger.debug("DuckDuckGo 检索跳过 (%s): %s", search_query, exc)
     return []
+
+
+async def _search_serper(
+    client: httpx.AsyncClient,
+    search_query: str,
+    *,
+    api_key: str,
+    max_results: int = 3,
+) -> list[dict[str, Any]]:
+    if not search_query.strip() or not api_key.strip():
+        return []
+    try:
+        resp = await client.post(
+            "https://google.serper.dev/search",
+            headers={
+                "X-API-KEY": api_key.strip(),
+                "Content-Type": "application/json",
+            },
+            json={"q": search_query, "num": max(5, max_results)},
+            timeout=8.0,
+        )
+        if resp.status_code != 200:
+            logger.debug("Serper 返回状态 %s，准备降级 DuckDuckGo", resp.status_code)
+            return []
+        organic = resp.json().get("organic") or []
+        results: list[dict[str, Any]] = []
+        for item in organic:
+            if not isinstance(item, dict):
+                continue
+            link = str(item.get("link") or "").strip()
+            if not link.startswith(("http://", "https://")):
+                continue
+            results.append(
+                {
+                    "title": str(item.get("title") or link)[:100],
+                    "url": link,
+                    "snippet": str(item.get("snippet") or "")[:140],
+                }
+            )
+            if len(results) >= max_results:
+                break
+        return results
+    except Exception as exc:
+        logger.debug("Serper 检索跳过 (%s): %s", search_query, exc)
+    return []
+
+
+async def _search_web(
+    client: httpx.AsyncClient,
+    search_query: str,
+    *,
+    serper_api_key: str = "",
+    max_results: int = 3,
+) -> list[dict[str, Any]]:
+    if serper_api_key.strip():
+        serper_results = await _search_serper(
+            client,
+            search_query,
+            api_key=serper_api_key,
+            max_results=max_results,
+        )
+        if serper_results:
+            return serper_results
+    return await _search_duckduckgo(client, search_query, max_results=max_results)
+
+
+async def fetch_market_competitors(
+    client: httpx.AsyncClient,
+    query: str,
+    *,
+    serper_api_key: str = "",
+) -> list[dict[str, Any]]:
+    if not query.strip():
+        return []
+    return await _search_web(
+        client,
+        f"{query} tool OR app OR extension pricing",
+        serper_api_key=serper_api_key,
+    )
+
+
+async def fetch_free_alternatives(
+    client: httpx.AsyncClient,
+    query: str,
+    *,
+    serper_api_key: str = "",
+) -> list[dict[str, Any]]:
+    """专门检索最便宜/免费无水印竞品线索，用于核算价格天花板与防红海误判。"""
+    if not query.strip():
+        return []
+    return await _search_web(
+        client,
+        f"{query} free online OR open source OR no watermark",
+        serper_api_key=serper_api_key,
+    )
+
+
+def _extract_product_domain(signal: dict[str, Any]) -> str:
+    meta = signal.get("engagement_meta") if isinstance(signal.get("engagement_meta"), dict) else {}
+    candidates = [
+        meta.get("domain"),
+        meta.get("website"),
+        meta.get("homepage"),
+        signal.get("url"),
+    ]
+    for raw in candidates:
+        domain = normalize_domain(str(raw or ""))
+        if not domain or "." not in domain:
+            continue
+        is_aggregator = any(
+            domain == host or domain.endswith(f".{host}") for host in _AGGREGATOR_HOSTS
+        )
+        if not is_aggregator:
+            return domain
+    return ""
 
 
 async def enrich_candidate_signal(
@@ -220,38 +360,78 @@ async def enrich_candidate_signal(
     core_evidence: str = "",
     *,
     client: httpx.AsyncClient | None = None,
+    serper_api_key: str = "",
+    enable_crux: bool = True,
+    crux_cache_dir: str | None = None,
 ) -> dict[str, Any]:
-    """打分前轻量外部事实检索（搜索联想 + GitHub 开源替代 + 市场竞品列表）。"""
+    """打分前轻量外部事实检索（搜索联想 + GitHub 开源替代 + Serper/DDG 市场竞品 + 免费替代品 + CrUX 流量校验）。"""
     query = extract_search_query(signal, core_evidence)
-    if not query:
+    target_domain = _extract_product_domain(signal) if enable_crux else ""
+
+    if not query and not target_domain:
         return {
             "query": "",
             "autocomplete_suggestions": [],
             "github_repos": [],
             "market_competitors": [],
+            "free_alternatives": [],
+            "crux_traffic": None,
             "verified": False,
         }
 
     owns_client = client is None
     http_client = client or httpx.AsyncClient(
-        headers={"User-Agent": "OpportunityRadar/1.7"}
+        headers={"User-Agent": "OpportunityRadar/2.1"}
     )
     try:
-        ac_res, gh_res, comp_res = await asyncio.gather(
-            fetch_google_autocomplete(http_client, query),
-            fetch_github_repos(http_client, query),
-            fetch_market_competitors(http_client, query),
+        async def _empty_list() -> list[dict[str, Any]]:
+            return []
+
+        async def _no_crux() -> dict[str, Any] | None:
+            return None
+
+        ac_coro = fetch_google_autocomplete(http_client, query) if query else _empty_list()
+        gh_coro = fetch_github_repos(http_client, query) if query else _empty_list()
+        comp_coro = (
+            fetch_market_competitors(http_client, query, serper_api_key=serper_api_key)
+            if query
+            else _empty_list()
+        )
+        free_coro = (
+            fetch_free_alternatives(http_client, query, serper_api_key=serper_api_key)
+            if query
+            else _empty_list()
+        )
+        crux_coro = (
+            lookup_crux_rank(
+                target_domain, cache_dir=crux_cache_dir, client=http_client
+            )
+            if target_domain
+            else _no_crux()
+        )
+
+        ac_res, gh_res, comp_res, free_res, crux_res = await asyncio.gather(
+            ac_coro,
+            gh_coro,
+            comp_coro,
+            free_coro,
+            crux_coro,
             return_exceptions=True,
         )
         ac = ac_res if isinstance(ac_res, list) else []
         gh = gh_res if isinstance(gh_res, list) else []
         comp = comp_res if isinstance(comp_res, list) else []
+        free_alt = free_res if isinstance(free_res, list) else []
+        crux_info = crux_res if isinstance(crux_res, dict) else None
         return {
             "query": query,
             "autocomplete_suggestions": ac,
             "github_repos": gh,
             "market_competitors": comp,
-            "verified": bool(ac or gh or comp),
+            "free_alternatives": free_alt,
+            "crux_traffic": crux_info,
+            "search_provider": "serper" if serper_api_key.strip() else "duckduckgo",
+            "verified": bool(ac or gh or comp or free_alt or crux_info),
         }
     finally:
         if owns_client:
@@ -263,13 +443,25 @@ def format_enrichment_for_scorer(enrichment: dict[str, Any] | None) -> str:
     if not isinstance(enrichment, dict) or not enrichment.get("verified"):
         return (
             "\n# 打分前外部事实参考（Pre-score Enrichment）\n"
-            "- 当前外部轻量检索未返回直接竞品或搜索量数据；评估 `competition_gap` 与 `acquisition_clarity` 时，"
-            "严禁编造竞品名或搜索量，不确定项请标明「待验证」并保守给分。\n"
+            "- 当前外部轻量检索未返回直接竞品、CrUX 流量或搜索联想词；填写 `benchmarks` 与 `cold_start_pack.search_keywords` 时，"
+            "优先引用原文中真实出现的产品 URL，未核实链接或收入一律标为「待验证」，严禁编造虚假竞品域名。"
+            "同时必须诚实评估是否存在免费无水印工具已够用的天花板风险。\n"
         )
 
     lines = [
-        f"\n# 打分前外部事实参考（检索词：{enrichment.get('query', '')}，请据此客观校准竞品缝隙与获客难度）"
+        f"\n# 打分前外部事实参考（检索词：{enrichment.get('query', '')}，请优先据此核对真实对标品、CrUX 自然流量、免费竞品天花板与搜索词）"
     ]
+    crux_info = enrichment.get("crux_traffic")
+    if isinstance(crux_info, dict):
+        domain = crux_info.get("domain", "")
+        rank = crux_info.get("rank")
+        bucket = crux_info.get("bucket_label", "")
+        if crux_info.get("in_crux") and rank:
+            lines.append(
+                f"- Google CrUX 全球流量核验（{domain}）：第 {int(rank):,} 桶位（{bucket}，Chrome 真实自然访客验证，仅作流量证据非收入证明）"
+            )
+        else:
+            lines.append(f"- Google CrUX 全球流量核验（{domain}）：{bucket}")
     ac = enrichment.get("autocomplete_suggestions") or []
     if ac:
         lines.append("- Google 搜索联想意图：" + " | ".join(str(x) for x in ac[:6]))
@@ -291,4 +483,16 @@ def format_enrichment_for_scorer(enrichment: dict[str, Any] | None) -> str:
         ]
         if comp_strs:
             lines.append("- 市场现有竞品线索：" + "；".join(comp_strs))
+    free_alt = enrichment.get("free_alternatives") or []
+    if free_alt:
+        free_strs = [
+            f"{c.get('title', '')} ({c.get('url', '')}) — {c.get('snippet', '')}"
+            for c in free_alt[:3]
+            if isinstance(c, dict)
+        ]
+        if free_strs:
+            lines.append(
+                "- 最便宜/免费无水印竞品线索（用于核算价格天花板，若免费版已足够好用且无明显硬伤请判 `free_good_enough_kill`）："
+                + "；".join(free_strs)
+            )
     return "\n".join(lines) + "\n"

@@ -534,7 +534,7 @@ def test_v15_api_endpoints_founder_profile_supply_and_quadrant_filter() -> None:
         res_sources = client.get("/api/sources", headers=headers)
         assert res_sources.status_code == 200
         role_map = {s["source_name"]: s["source_role"] for s in res_sources.json()["items"]}
-        assert role_map["producthunt_daily_launches"] == "supply"
+        assert role_map["producthunt_daily_launches"] == "demand"
         assert role_map["reddit_vertical_buyers"] == "demand"
 
         # 4. Opportunities quadrant filter & composite_score sort

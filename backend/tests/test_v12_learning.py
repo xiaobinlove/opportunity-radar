@@ -329,6 +329,6 @@ def test_telegram_bot_quick_reason_callback_flow() -> None:
     latest = repo.get_opportunity_by_id(opp["id"])
     assert latest is not None
     assert latest["user_feedback"] == "starred"
-    assert latest["feedback_tags"] == ["付费痛点极强"]
+    assert latest["feedback_tags"] == ["搜索词清晰好拿量"]
     edit_call_after = next(p for m, p in telegram_calls if m == "editMessageText")
     assert len(edit_call_after["reply_markup"]["inline_keyboard"]) == 2

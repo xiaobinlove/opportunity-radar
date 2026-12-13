@@ -11,6 +11,11 @@ from collectors.demand_collectors import (
     WordPressSupportCollector,
 )
 from collectors.reddit_collector import GitHubTrendingCollector, RedditCollector
+from collectors.v2_collectors import (
+    CruxBreakoutCollector,
+    GitHubSearchCollector,
+    TrustMRRCollector,
+)
 from collectors.web_collector import WebCollector
 from config.settings import GlobalSourceConfig, Settings, SourceConfig
 
@@ -30,6 +35,12 @@ def build_collector(
             return RedditCollector(source_config, global_config, settings, existing_hash_lookup)
         if platform == "github":
             return GitHubTrendingCollector(source_config, global_config, settings, existing_hash_lookup)
+        if platform == "github_search":
+            return GitHubSearchCollector(source_config, global_config, settings, existing_hash_lookup)
+        if platform == "trustmrr":
+            return TrustMRRCollector(source_config, global_config, settings, existing_hash_lookup)
+        if platform == "crux_breakouts":
+            return CruxBreakoutCollector(source_config, global_config, settings, existing_hash_lookup)
         if platform == "hackernews":
             return HackerNewsCollector(source_config, global_config, settings, existing_hash_lookup)
         if platform == "producthunt":

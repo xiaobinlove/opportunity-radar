@@ -14,12 +14,15 @@ import {
 import { useToast } from "@/components/AppShell";
 import { FeedbackReasonModal } from "@/components/FeedbackReasonModal";
 import {
+  EvidenceTierBadge,
   FeedbackBadge,
+  FreeCeilingBadge,
   isResonance,
   PersonalFitBadge,
   QuadrantBadge,
   ResonanceBadge,
   ScoreBadge,
+  TrackBadge,
   WorkflowStageBadge,
 } from "@/components/ScoreBadge";
 import {
@@ -28,14 +31,32 @@ import {
   patchOpportunity,
   semanticSearchOpportunities,
 } from "@/lib/api";
-import type { Opportunity, UserFeedback, WorkflowStage } from "@/lib/types";
+import type {
+  Opportunity,
+  OpportunityTrack,
+  UserFeedback,
+  WorkflowStage,
+} from "@/lib/types";
 
 const CATEGORIES = [
+  "早鸟新秀跟进",
+  "起势微赛道",
+  "开源/工作流转网页",
+  "贵价单点剥离",
+  "细分场景工具",
+  // 历史兼容分类
   "微工具/垂直SaaS",
   "浏览器/电商插件",
   "竞品差评平替",
   "开源托管封装",
   "跨市场产品化",
+];
+
+const TRACK_TABS: Array<{ value: "" | OpportunityTrack; label: string }> = [
+  { value: "", label: "全部轨道" },
+  { value: "early_bird", label: "🌱 早鸟新秀" },
+  { value: "rising_wave", label: "🌊 起势微赛道" },
+  { value: "oss_workflow", label: "⚡ 开源/工作流转网页" },
 ];
 
 export default function OpportunitiesPage() {
@@ -51,6 +72,7 @@ export default function OpportunitiesPage() {
   const [semanticMode, setSemanticMode] = useState(false);
   const [minScore, setMinScore] = useState<string>("");
   const [quadrant, setQuadrant] = useState<string>("");
+  const [track, setTrack] = useState<"" | OpportunityTrack>("");
   const [category, setCategory] = useState<string>("");
   const [feedback, setFeedback] = useState<string>("");
   const [workflowStage, setWorkflowStage] = useState<string>("");
@@ -76,6 +98,7 @@ export default function OpportunitiesPage() {
         const res = await fetchOpportunities({
           min_score: minScore ? Number(minScore) : undefined,
           quadrant: quadrant || undefined,
+          track: track || undefined,
           category: category || undefined,
           feedback: feedback || undefined,
           workflow_stage: workflowStage || undefined,
@@ -98,6 +121,7 @@ export default function OpportunitiesPage() {
     appliedQuery,
     minScore,
     quadrant,
+    track,
     category,
     feedback,
     workflowStage,
@@ -178,6 +202,30 @@ export default function OpportunitiesPage() {
         </div>
       </div>
 
+      {/* Track Tabs (Stringers 3-shelf style) */}
+      <div className="flex flex-wrap items-center gap-2">
+        {TRACK_TABS.map((tab) => {
+          const active = track === tab.value;
+          return (
+            <button
+              key={tab.value || "all"}
+              type="button"
+              onClick={() => {
+                setTrack(tab.value);
+                setPage(0);
+              }}
+              className={`px-3.5 py-1.5 rounded-xl text-xs font-medium border transition-colors ${
+                active
+                  ? "bg-emerald-500/20 text-emerald-200 border-emerald-500/45"
+                  : "bg-[#0F1623] text-slate-400 border-slate-800 hover:text-slate-200 hover:border-slate-700"
+              }`}
+            >
+              {tab.label}
+            </button>
+          );
+        })}
+      </div>
+
       {/* Filter Bar */}
       <div className="rounded-2xl bg-[#0F1623] border border-slate-800/80 p-4 space-y-3">
         <form onSubmit={handleSearchSubmit} className="flex flex-col sm:flex-row gap-2.5">
@@ -189,8 +237,8 @@ export default function OpportunitiesPage() {
               onChange={(e) => setSearchInput(e.target.value)}
               placeholder={
                 semanticMode
-                  ? "输入概念描述进行向量语义检索（如：Shopify invoice billing trap）..."
-                  : "搜索标题、痛点摘要、目标人群或标签..."
+                  ? "输入概念描述进行向量语义检索（如：youtube tutorial to pdf guide）..."
+                  : "搜索标题、痛点摘要、目标人群或英文搜索词..."
               }
               className="w-full pl-10 pr-4 py-2 rounded-lg bg-[#090D16] border border-slate-800 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-emerald-500/60"
             />
@@ -380,17 +428,39 @@ export default function OpportunitiesPage() {
                 </Link>
 
                 <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400">
+                  <TrackBadge track={opp.opportunity_track} />
+                  {opp.card_v2_json?.evidence_tier && (
+                    <EvidenceTierBadge tier={opp.card_v2_json.evidence_tier} />
+                  )}
+                  {opp.card_v2_json?.free_ceiling_verdict && (
+                    <FreeCeilingBadge verdict={opp.card_v2_json.free_ceiling_verdict} />
+                  )}
                   <span className="px-2 py-0.5 rounded bg-slate-800 text-slate-300">
                     {opp.category}
                   </span>
                   <WorkflowStageBadge stage={opp.workflow_stage} />
-                  <span>· 提及 {opp.mention_count} 次</span>
                   <span>· {formatRelativeTime(opp.last_seen_at)}</span>
                 </div>
 
                 <p className="text-xs text-slate-300 line-clamp-3 leading-relaxed">
-                  {opp.pain_point_summary}
+                  {opp.card_v2_json?.positioning_contrast || opp.pain_point_summary}
                 </p>
+
+                {opp.card_v2_json?.cold_start_pack?.search_keywords &&
+                  opp.card_v2_json.cold_start_pack.search_keywords.length > 0 && (
+                    <div className="flex flex-wrap gap-1">
+                      {opp.card_v2_json.cold_start_pack.search_keywords
+                        .slice(0, 3)
+                        .map((kw) => (
+                          <span
+                            key={kw}
+                            className="px-1.5 py-0.5 rounded bg-cyan-500/10 border border-cyan-500/25 text-[10px] font-mono text-cyan-200 truncate max-w-[180px]"
+                          >
+                            {kw}
+                          </span>
+                        ))}
+                    </div>
+                  )}
 
                 <div className="text-xs text-emerald-300/90 truncate">
                   变现：{opp.monetization_model}

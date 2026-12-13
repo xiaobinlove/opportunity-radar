@@ -9,6 +9,43 @@ interface AxisItem {
 }
 
 function buildAxes(scores: OpportunityScores): AxisItem[] {
+  const isV20 =
+    scores.cold_start_clarity !== undefined ||
+    scores.monetization_margin !== undefined;
+
+  if (isV20) {
+    return [
+      {
+        key: "cold_start_clarity",
+        label: "英文冷启动拿量确定性",
+        shortLabel: "英文冷启动",
+        value: Number(scores.cold_start_clarity || 0),
+        max: 35,
+      },
+      {
+        key: "monetization_margin",
+        label: "首单付费与点数毛利",
+        shortLabel: "付费毛利",
+        value: Number(scores.monetization_margin || 0),
+        max: 30,
+      },
+      {
+        key: "entry_window",
+        label: "新人进场窗口与切口",
+        shortLabel: "进场窗口",
+        value: Number(scores.entry_window || 0),
+        max: 20,
+      },
+      {
+        key: "lightweight_verifiability",
+        label: "轻运维与10秒可验收",
+        shortLabel: "轻运维验收",
+        value: Number(scores.lightweight_verifiability || 0),
+        max: 15,
+      },
+    ];
+  }
+
   const isV2 =
     scores.mvp_feasibility !== undefined ||
     scores.retention_compounding !== undefined;

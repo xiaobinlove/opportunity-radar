@@ -9,11 +9,12 @@ from pipeline.llm_client import LLMClient
 logger = logging.getLogger(__name__)
 
 RERANK_SYSTEM_PROMPT = """# Role
-你是一位商业机会雷达的首席投资人。你需要对今日候选机会池做**横向相对比较（Pairwise / 小组排序）**，挑出最值得创业者立刻下场验证的 Top 序列。
+你是一位专注于海外 Web / AI 工具站的独立产品投资人。你需要对今日候选机会池做**横向相对比较（Pairwise / 小组排序）**，挑出最值得创业者立刻下场做出网页并拿到第一笔美金的 Top 序列。
 
-# 排序铁律
-1. 不要只看绝对分高低，重点比较：谁的**付费证据更硬（含真实金额/付费竞品）**、谁的**7 天验证路径更直接**、谁与创始人能力圈**更契合**。
-2. 若两个机会同质化严重，把证据更实、竞品缝隙更清晰的排在前面。
+# 排序铁律（按优先级依次权衡）
+1. **已通过免费竞品天花板检验 + 商业证据更硬优先**：优先排「真实收入披露 / 流量热度佐证」且不存在免费无水印够用竞品的机会；纯推测假设与撞免费天花板的必须往后排。
+2. **零预算英文搜索词 / Chrome 钩子冷启动清晰度优先**：明确给出老外真正在搜的英文任务长尾词或 Chrome 钩子形态的机会，排在只靠发帖碰运气或拿多语种翻译凑数的机会前面。
+3. **最短 0 → 首笔美金闭环 & 轻运维优先**：交付清爽、不擦屁股、点数毛利算得平的机会优先；同质化时保留证据更实的那条。
 
 # Output Format
 仅输出合法 JSON，列出全部输入候选的 ID 排序及一句 15 字以内的相对胜出/排名理由：
@@ -115,11 +116,27 @@ async def rerank_candidates_for_push(
             for idx, item in enumerate(pool, start=1):
                 fit = item.get("personal_fit_score")
                 fit_str = f"适配{fit}" if fit is not None else "未校准适配"
+                card_v2 = item.get("card_v2_json") if isinstance(item.get("card_v2_json"), dict) else {}
+                positioning = str(card_v2.get("positioning_contrast") or "").strip()
+                csp = card_v2.get("cold_start_pack") if isinstance(card_v2.get("cold_start_pack"), dict) else {}
+                kws = ", ".join(str(k) for k in (csp.get("search_keywords") or [])[:4])
+                ev_tier = str(card_v2.get("evidence_tier") or "")
+                free_verdict = str(card_v2.get("free_ceiling_verdict") or "")
+                extra_v2 = ""
+                if ev_tier:
+                    extra_v2 += f" | 证据={ev_tier}"
+                if free_verdict:
+                    extra_v2 += f" | 免费天花板={free_verdict}"
+                if positioning:
+                    extra_v2 += f" | 定位={positioning[:90]}"
+                if kws:
+                    extra_v2 += f" | 搜索词={kws}"
                 lines.append(
                     f"{idx}. id={item['id']} | 标题={item.get('title', '')} | "
                     f"机会分={item.get('total_score', 0)} ({fit_str}) | "
                     f"平台={','.join(item.get('source_platforms') or [])} | "
                     f"核心证据={str(item.get('core_evidence') or item.get('pain_point_summary') or '')[:120]}"
+                    f"{extra_v2}"
                 )
             user_prompt = "请对以下今日候选机会做相对强弱排序：\n" + "\n".join(lines)
             raw_json = await llm_client.chat_json(

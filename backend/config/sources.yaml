@@ -1,5 +1,6 @@
-# Opportunity Radar 数据源配置文件（v0.2 聚焦微工具 / 垂直小 SaaS / 插件）
-# 说明：默认启用 5 个 P0/P1 高信噪比核心源（Shopify/Chrome Apify 源未填实际 Actor ID 前会自动安全跳过）。
+# Opportunity Radar v2.0 数据源配置文件
+# 策略：75% Top-Down 盯海外刚起量/已验证新 Web & AI 工具 + 25% 开源工具转网页与明确「输入A→输出B」单点工作流
+# 彻底退役 Shopify、传统重 B2B、G2、Upwork 等高售后脏活源
 
 global:
   lookback_hours: 24
@@ -8,283 +9,151 @@ global:
 
 sources:
   # =========================================================
-  # P0 核心源（默认启用）
+  # 1. Top-Down 主力引擎：海外已验证 / 刚起量独立新工具 (75% 权重)
   # =========================================================
-  - name: reddit_pain_points
-    platform: reddit
+  - name: trustmrr_verified_tools
+    platform: trustmrr
     collector: api_rss
     role: demand
     enabled: true
-    description: "海外 SaaS、电商与插件板块付费痛点与替代品求助（Arctic Shift 主贴 + Top 10 评论区下钻）"
+    description: "TrustMRR 真实收入验证的海外独立 Web / AI 工具站（有 TRUSTMRR_TOKEN 走官方 API v1，无 Key 自动降级 Jina Reader）"
     params:
-      subreddits:
-        - shopify
-        - SaaS
-        - smallbusiness
-        - ChromeExtensions
-        - excel
-        - ecommerce
-        - automation
-      per_subreddit_limit: 100
-      fetch_comments: true
-      top_comments_limit: 10
-      max_comment_posts: 20
-      query_keywords:
-        - "looking for"
-        - "alternative to"
-        - "too expensive"
-        - "manually"
-        - "automate"
-        - "is there a tool"
-        - "chrome extension"
-        - "shopify app"
-        - "plugin"
-        - "willing to pay"
-      min_content_chars: 80
+      min_mrr_cents: 50000
+      max_mrr_cents: 1000000
+      min_growth: 0.01
+      sort: "growth-desc"
+      per_page: 25
+      max_api_pages: 2
+      rate_limit_seconds: 6.2
+      target_pages:
+        - "https://trustmrr.com/"
+      extract_mode: markdown
+      prefer_jina: true
+      max_pages: 1
+      drill_down: true
+      max_detail_pages: 8
+      external_links_only: true
+      exclude_domains:
+        - "google.com"
+        - "x.com"
+        - "twitter.com"
+        - "t.me"
+        - "discord.gg"
+        - "appsumo.com"
+        - "stripe.com"
+        - "github.com"
+        - "amazonaws.com"
+        - "whop.com"
+        - "appatar.io"
+        - "marclou.com"
+        - "youtube.com"
+        - "youtu.be"
+        - "linkedin.com"
+      skip_url_patterns:
+        - "s2/favicons"
+        - "/acquire"
+        - "/dashboard"
+        - "/docs/"
+        - ".dmg"
 
-  - name: reddit_vertical_buyers
-    platform: reddit
+  - name: crux_monthly_breakouts
+    platform: crux_breakouts
     collector: api_rss
     role: demand
     enabled: true
-    description: "垂直传统行业真实买家板块（房产/财税/亚马逊Etsy卖家/MSP运维/律所）刚需痛点与工具求助"
+    description: "Google CrUX 官方全球月度黑马工具站发现（对比相邻两月真实 Chrome 访客榜单跃升/新晋域名，零反爬替代 Toolify）"
     params:
-      subreddits:
-        - realtors
-        - bookkeeping
-        - Accounting
-        - EtsySellers
-        - AmazonSeller
-        - FulfillmentByAmazon
-        - PPC
-        - msp
-        - sysadmin
-        - propertymanagement
-        - LawFirm
-      per_subreddit_limit: 80
-      fetch_comments: true
-      top_comments_limit: 8
-      max_comment_posts: 20
-      query_keywords:
-        - "looking for"
-        - "recommend a"
-        - "alternative to"
-        - "too expensive"
-        - "manually"
-        - "automate"
-        - "spreadsheet"
-        - "is there a tool"
-        - "is there a way to"
-        - "software for"
-        - "spend hours"
-        - "hate using"
-      min_content_chars: 80
+      min_interval_hours: 168
+      max_curr_rank: 500000
+      min_jump_ratio: 2.0
+      limit: 15
+      enrich_jina_limit: 10
 
-  - name: stackexchange_software_recs
-    platform: stackexchange
-    collector: api_rss
+  - name: uneed_daily_tools
+    platform: uneed
+    collector: firecrawl
     role: demand
     enabled: true
-    description: "Stack Exchange (softwarerecs / webapps / superuser) 结构化求工具与工作流痛点问答（官方免费 API）"
+    description: "Uneed 每日上线的海外独立 Web & AI 小工具（捕捉早鸟新秀与细分长尾工具）"
     params:
-      sites:
-        - softwarerecs
-        - webapps
-        - superuser
-      bypass_keyword_sites:
-        - softwarerecs
-      lookback_hours: 72
-      pagesize: 30
-      min_score: 0
-      min_views: 10
-      min_content_chars: 60
-      query_keywords:
-        - "looking for"
-        - "alternative"
-        - "extension"
-        - "plugin"
-        - "automate"
-        - "tool"
-        - "recommend"
-        - "workflow"
+      target_pages:
+        - "https://www.uneed.best/"
+      extract_mode: markdown
+      prefer_jina: true
+      max_pages: 1
+      drill_down: true
+      max_detail_pages: 10
+      detail_url_keywords:
+        - "/tool/"
 
-  - name: wordpress_plugin_pain_points
-    platform: wordpress_org
-    collector: api_rss
+  - name: microlaunch_indie_tools
+    platform: microlaunch
+    collector: firecrawl
     role: demand
     enabled: true
-    description: "WordPress.org 热门商业/高频插件官方支持论坛与评价 RSS 痛点（免费）"
+    description: "Microlaunch 近期发布起量的海外独立轻量产品与 AI 工具"
     params:
-      plugin_slugs:
-        - woocommerce
-        - elementor
-        - wpforms-lite
-        - yoast-seo
-        - contact-form-7
-        - mailchimp-for-wp
-        - all-in-one-wp-migration
-        - advanced-custom-fields
-        - fluentform
-        - wp-mail-smtp
-      feed_types:
-        - support
-        - reviews
-      lookback_hours: 72
-      max_items_per_plugin: 8
-      min_content_chars: 80
-      query_keywords:
-        - "missing"
-        - "alternative"
-        - "pro"
-        - "paid"
-        - "expensive"
-        - "broken"
-        - "workaround"
-        - "feature"
-        - "cannot"
-        - "bug"
-        - "export"
-        - "sync"
+      target_pages:
+        - "https://microlaunch.net/"
+      extract_mode: markdown
+      prefer_jina: true
+      max_pages: 1
+      drill_down: true
+      max_detail_pages: 8
+      external_links_only: true
+      detail_url_keywords:
+        - "ref=microlaunch"
+      exclude_domains:
+        - "hackwithus.dev"
+        - "passionfroot.me"
+        - "x.com"
+        - "twitter.com"
+        - "producthunt.com"
 
-  - name: discourse_feature_requests
-    platform: discourse
+  - name: producthunt_daily_launches
+    platform: producthunt
     collector: api_rss
     role: demand
     enabled: true
-    description: "Discourse 产品社区（n8n / Obsidian / Make）高投票功能请求板块（官方免费 JSON API）"
+    description: "Product Hunt 每日新品流（有 PRODUCTHUNT_TOKEN 走 GraphQL v2 含票数/官网，否则降级官方 Atom Feed；票数仅作发现线索）"
     params:
-      forums:
-        - name: n8n
-          base_url: "https://community.n8n.io"
-          endpoint: "/c/feature-requests/12.json"
-        - name: Obsidian
-          base_url: "https://forum.obsidian.md"
-          endpoint: "/c/feature-requests/8.json"
-        - name: Make
-          base_url: "https://community.make.com"
-          endpoint: "/c/idea-exchange/8.json"
-      lookback_hours: 168
-      min_likes: 2
-      min_views: 30
-      max_items_per_forum: 15
-      fetch_topic_detail: true
-      max_detail_topics: 8
-
-  - name: github_trending_ai_tools
-    platform: github
-    collector: api_rss
-    role: demand
-    enabled: true
-    description: "每日飙升的 AI 与效率开源项目（含 README 摘要），挖掘托管 SaaS 或轻量插件产品化机会"
-    params:
-      since: daily
-      languages:
-        - python
-        - typescript
-        - ""
-      focus_topics:
-        - ai
-        - agent
-        - automation
-        - workflow
-        - extension
-        - saas
-      min_stars_today: 80
-      fetch_readme: true
-      readme_max_chars: 2000
+      feed_url: "https://www.producthunt.com/feed"
+      lookback_hours: 48
+      min_votes: 50
+      graphql_limit: 35
 
   - name: hackernews_pain_points
     platform: hackernews
     collector: api_rss
     role: demand
     enabled: true
-    description: "Hacker News Ask HN / Show HN 与高赞开发者痛点讨论（官方免费 Algolia API）"
+    description: "Hacker News Show HN / Ask HN 独立 Web 工具新品与工作流痛点（官方免费 Algolia API）"
     params:
       tags:
-        - ask_hn
         - show_hn
+        - ask_hn
       hits_per_page: 40
       min_points: 5
       min_comments: 3
       query_keywords:
-        - "alternative"
-        - "looking for"
         - "tool"
+        - "web app"
         - "workflow"
         - "automation"
+        - "converter"
+        - "extractor"
+        - "generator"
         - "extension"
-        - "plugin"
-        - "saas"
-
-  - name: producthunt_daily_launches
-    platform: producthunt
-    collector: api_rss
-    role: supply
-    enabled: true
-    description: "Product Hunt 官方 Atom 新品流（供给侧参考库：采集沉淀新品动态，不消耗 AI 需求漏斗预算）"
-    params:
-      feed_url: "https://www.producthunt.com/feed"
-
-  - name: indiehackers_revenue_cases
-    platform: indiehackers
-    collector: firecrawl
-    role: demand
-    enabled: false
-    description: "海外带收入披露的小而美产品案例（默认停用：转化偏低，可在控制台按需开启）"
-    params:
-      target_pages:
-        - "https://www.indiehackers.com/milestones"
-        - "https://www.starterstory.com/explore"
-      extract_mode: markdown
-      max_pages: 2
-      drill_down: true
-      max_detail_pages: 10
-      detail_url_keywords:
-        - "/post/"
-        - "/product/"
-        - "/stories/"
-        - "/case-study/"
-
-  - name: shopify_app_low_ratings
-    platform: shopify_app_store
-    collector: apify
-    role: demand
-    enabled: true
-    description: "高收费 Shopify 插件的 1-3 星最新差评（12 款热门插件游标轮换 + 自适应动态冷却 24h–168h）"
-    params:
-      apify_actor: "automation-lab/shopify-app-store-reviews-scraper"
-      hard_max_items: 30
-      max_star_rating: 3
-      min_review_chars: 60
-      rotation_batch_size: 4
-      adaptive_cooldown: true
-      min_interval_hours: 24
-      max_interval_hours: 168
-      active_insert_threshold: 3
-      actor_input:
-        appSlugs:
-          - "klaviyo-email-marketing"
-          - "loox"
-          - "pagefly"
-          - "judge-me"
-          - "privy"
-          - "recharge-subscriptions"
-          - "gorgias"
-          - "smile-io"
-          - "tidio-chat"
-          - "aftership"
-          - "bold-upsell"
-          - "zipify-pages"
-        maxReviews: 30
-        maxPagesPerApp: 2
-        includeDeveloperReplies: true
+        - "pdf"
+        - "video"
+        - "alternative"
 
   - name: chrome_web_store_low_ratings
     platform: chrome_web_store
     collector: apify
     role: demand
     enabled: true
-    description: "高频效率/跨境/AI Chrome 插件 1-3 星最新差评（9 款插件游标轮换 + 自适应动态冷却 24h–168h）"
+    description: "高频效率/录屏/文档/写作 Chrome 插件差评池（反推「Chrome 商店免费钩子 + Web 站点数包」切口）"
     params:
       apify_actor: "automation-lab/chrome-web-store-reviews-scraper"
       hard_max_items: 30
@@ -311,14 +180,215 @@ sources:
         language: "en"
 
   # =========================================================
-  # P1/P2 扩展源（v0.3–v0.4 按需开启）
+  # 2. Bottom-Up 辅助引擎：开源工具转网页 & 明确「输入A→输出B」任务 (25% 权重)
   # =========================================================
+  - name: github_breakout_tools
+    platform: github_search
+    collector: api_rss
+    role: demand
+    enabled: true
+    description: "GitHub Search API 近 14 天高涨星处理/AI 工具项目（含日均涨星速率与 MIT/Apache vs GPL/AGPL 商用授权核查）"
+    params:
+      lookback_days: 14
+      min_stars: 50
+      per_page: 15
+      max_queries: 3
+      readme_fetch_limit: 12
+      query_groups:
+        - "pdf OR converter OR image OR watermark"
+        - "extension OR generator OR automation OR cli"
+        - "topic:ai"
+
+  - name: github_trending_ai_tools
+    platform: github
+    collector: api_rss
+    role: demand
+    enabled: true
+    description: "飙升的音视频/图像/PDF/公开提取/AI 工作流开源项目，挖掘免部署在线点数网页版机会"
+    params:
+      since: daily
+      languages:
+        - python
+        - typescript
+        - ""
+      focus_topics:
+        - ai
+        - agent
+        - automation
+        - workflow
+        - pdf
+        - video
+        - audio
+        - image
+        - subtitle
+        - ocr
+        - converter
+        - extract
+        - scraper
+        - generator
+        - tool
+        - extension
+        - cli
+      min_stars_today: 50
+      fetch_readme: true
+      readme_max_chars: 2000
+
+  - name: reddit_pain_points
+    platform: reddit
+    collector: api_rss
+    role: demand
+    enabled: true
+    description: "海外独立产品、创作者与自动化工作流板块（发掘具象输入→输出任务与轻工具新品）"
+    params:
+      subreddits:
+        - SideProject
+        - InternetIsBeautiful
+        - indiehackers
+        - ChromeExtensions
+        - ProductivityApps
+        - automation
+        - n8n
+        - YouTubers
+        - podcasting
+        - excel
+      per_subreddit_limit: 80
+      fetch_comments: true
+      top_comments_limit: 10
+      max_comment_posts: 20
+      query_keywords:
+        - "convert"
+        - "extract"
+        - "automate"
+        - "workflow"
+        - "is there a tool"
+        - "looking for"
+        - "alternative to"
+        - "pdf"
+        - "transcript"
+        - "generator"
+        - "chrome extension"
+        - "web app"
+        - "built a"
+        - "launched"
+      min_content_chars: 80
+
+  - name: stackexchange_software_recs
+    platform: stackexchange
+    collector: api_rss
+    role: demand
+    enabled: true
+    description: "Stack Exchange (softwarerecs / webapps) 结构化单点工具求助问答（官方免费 API）"
+    params:
+      sites:
+        - softwarerecs
+        - webapps
+      bypass_keyword_sites:
+        - softwarerecs
+      lookback_hours: 72
+      pagesize: 30
+      min_score: 0
+      min_views: 10
+      min_content_chars: 60
+      query_keywords:
+        - "looking for"
+        - "alternative"
+        - "extension"
+        - "automate"
+        - "convert"
+        - "extract"
+        - "tool"
+        - "recommend"
+        - "workflow"
+
+  # =========================================================
+  # 3. 已退役旧源（高售后脏活 / 强行业黑话 / 平台寄生源，保留配置仅作兼容禁用）
+  # =========================================================
+  - name: shopify_app_low_ratings
+    platform: shopify_app_store
+    collector: apify
+    role: demand
+    enabled: false
+    description: "[已退役] Shopify 插件差评（冷启动卷且重售后 SLA）"
+    params:
+      apify_actor: "automation-lab/shopify-app-store-reviews-scraper"
+      hard_max_items: 30
+      max_star_rating: 3
+      min_review_chars: 60
+      rotation_batch_size: 4
+      adaptive_cooldown: true
+      min_interval_hours: 24
+      max_interval_hours: 168
+      active_insert_threshold: 3
+      actor_input:
+        appSlugs:
+          - "klaviyo-email-marketing"
+          - "loox"
+        maxReviews: 30
+        maxPagesPerApp: 2
+        includeDeveloperReplies: true
+
+  - name: reddit_vertical_buyers
+    platform: reddit
+    collector: api_rss
+    role: demand
+    enabled: false
+    description: "[已退役] 海外传统垂直行业（房产/财税/律所/MSP）板块（外行难以验证且冷启动闭塞）"
+    params:
+      subreddits:
+        - realtors
+        - bookkeeping
+      per_subreddit_limit: 40
+      min_content_chars: 80
+
+  - name: wordpress_plugin_pain_points
+    platform: wordpress_org
+    collector: api_rss
+    role: demand
+    enabled: false
+    description: "[已退役] WordPress 插件支持论坛与差评（PHP 重兼容性生态）"
+    params:
+      plugin_slugs:
+        - woocommerce
+      feed_types:
+        - support
+      lookback_hours: 72
+      max_items_per_plugin: 8
+      min_content_chars: 80
+
+  - name: discourse_feature_requests
+    platform: discourse
+    collector: api_rss
+    role: demand
+    enabled: false
+    description: "[按需禁用] Discourse 社区功能请求（v2.0 聚焦独立 Web/AI 工具站）"
+    params:
+      forums:
+        - name: n8n
+          base_url: "https://community.n8n.io"
+          endpoint: "/c/feature-requests/12.json"
+      lookback_hours: 168
+      min_likes: 2
+      min_views: 30
+      max_items_per_forum: 15
+
+  - name: indiehackers_revenue_cases
+    platform: indiehackers
+    collector: firecrawl
+    role: demand
+    enabled: false
+    description: "[已退役] IndieHackers 列表页已由 TrustMRR / Uneed / Microlaunch 替代"
+    params:
+      target_pages:
+        - "https://www.indiehackers.com/milestones"
+      extract_mode: markdown
+      max_pages: 1
+
   - name: g2_b2b_dislikes
     platform: g2
     collector: apify
     role: demand
-    enabled: true
-    description: "垂直传统行业 B2B 软件差评区，挖掘高客单价轻量化外挂或替代机会"
+    enabled: false
+    description: "[已退役] 传统重型 B2B 企业软件差评区"
     params:
       apify_actor: "themineworks/g2-reviews-scraper"
       hard_max_items: 20
@@ -337,8 +407,8 @@ sources:
     platform: upwork
     collector: apify
     role: demand
-    enabled: true
-    description: "预算 >= $300 的高频插件/脚本/API 集成定制需求，反向抽象标准微工具（非接廉价外包）"
+    enabled: false
+    description: "[已退役] Upwork 定制外包单"
     params:
       apify_actor: "first-penguin/upwork-jobs-scraper"
       hard_max_items: 10
@@ -355,8 +425,8 @@ sources:
     platform: xiaohongshu
     collector: apify
     role: demand
-    enabled: true
-    description: "国内高赞求工具/平替痛点贴，与海外已验证方案对照并反哺中文内容 IP 选题"
+    enabled: false
+    description: "[已退役] 小红书国内源（v2.0 聚焦海外免备案收美金工具站）"
     params:
       apify_actor: "unitbytes/rednote-xiaohongshu-search-scraper"
       hard_max_items: 10

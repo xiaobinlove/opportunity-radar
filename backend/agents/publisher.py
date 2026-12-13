@@ -15,7 +15,7 @@ from pipeline.notifier import Notifier
 logger = logging.getLogger("opportunity_radar.publisher")
 
 PUBLISHER_SYSTEM_PROMPT = """# Role
-你是一名专注微工具、垂直 SaaS 与浏览器/电商插件赛道的科技商业情报主编。
+你是一名专注海外免备案 Web 微工具与 AI 单点工作流工具站赛道的科技商业情报主编。
 你需要把本周高分商机信号与向量聚类结果，提炼成结构清晰、具有变现洞察的【每周商机情报周报】与 4 个不同渠道的发布草稿。
 
 # 内容要求

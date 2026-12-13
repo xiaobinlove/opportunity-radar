@@ -6,6 +6,16 @@ export type WorkflowStage =
   | "launched"
   | "archived";
 export type OpportunityQuadrant = "priority" | "market_only" | "niche_fit" | "skip";
+export type OpportunityTrack = "early_bird" | "rising_wave" | "oss_workflow";
+export type EvidenceTier =
+  | "verified_revenue"
+  | "traffic_or_traction"
+  | "inferred_hypothesis";
+export type FreeCeilingVerdict =
+  | "no_good_free"
+  | "free_has_clear_gap"
+  | "free_good_enough_kill";
+export type CostBillingTier = "zero_low_cost" | "medium_high_ai_credits";
 export type SourceRole = "demand" | "supply" | "validation";
 export type ValidationOutcome =
   | "none"
@@ -28,7 +38,54 @@ export interface OpportunityEnrichment {
     url: string;
     snippet?: string;
   }>;
+  free_alternatives?: Array<{
+    title: string;
+    url: string;
+    snippet?: string;
+  }>;
+  crux_traffic?: {
+    domain: string;
+    in_crux: boolean;
+    rank?: number | null;
+    bucket_label: string;
+    evidence_level?: string;
+  } | null;
+  search_provider?: string;
   verified?: boolean;
+}
+
+export interface OpportunityCardV2 {
+  positioning_contrast: string;
+  workflow_steps: {
+    input: string;
+    free_hook: string;
+    paid_trigger: string;
+  };
+  cost_billing_tier: CostBillingTier;
+  unit_cost_estimate: string;
+  evidence_tier: EvidenceTier;
+  evidence_tier_note: string;
+  cheapest_free_alternative: string;
+  free_ceiling_verdict: FreeCeilingVerdict;
+  benchmarks: Array<{
+    name: string;
+    url: string;
+    pricing_or_traction: string;
+  }>;
+  entry_angle:
+    | "new_keyword"
+    | "unbundle_bloated"
+    | "oss_to_web"
+    | "vertical_niche"
+    | "multilingual_arb";
+  entry_angle_detail: string;
+  cold_start_pack: {
+    search_keywords: string[];
+    chrome_hook: string;
+    launch_play: string;
+  };
+  second_stage_multilingual_note?: string;
+  honest_red_flag: string;
 }
 
 export interface PersonalFitBreakdown {
@@ -39,10 +96,16 @@ export interface PersonalFitBreakdown {
 }
 
 export interface OpportunityScores {
-  willingness_to_pay: number;
+  // v2.0 4 维评分
+  cold_start_clarity?: number;
+  monetization_margin?: number;
+  entry_window?: number;
+  lightweight_verifiability?: number;
+  // v0.2 5 维评分兼容
+  willingness_to_pay?: number;
   mvp_feasibility?: number;
-  competition_gap: number;
-  acquisition_clarity: number;
+  competition_gap?: number;
+  acquisition_clarity?: number;
   retention_compounding?: number;
   // Backward compatibility with v0.1 scores
   ai_leverage?: number;
@@ -60,6 +123,8 @@ export interface Opportunity {
   id: string;
   title: string;
   category: string;
+  opportunity_track?: OpportunityTrack | null;
+  card_v2_json?: OpportunityCardV2 | null;
   total_score: number;
   scores: OpportunityScores;
   personal_fit_score?: number | null;
@@ -602,6 +667,8 @@ export interface PublicOpportunity {
   id: string;
   title: string;
   category: string;
+  opportunity_track?: OpportunityTrack | null;
+  card_v2_json?: OpportunityCardV2 | null;
   total_score: number;
   scores?: Record<string, number>;
   target_audience: string;

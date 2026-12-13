@@ -29,10 +29,12 @@ import {
 } from "@/components/RunDiagnostics";
 import { SchedulerSettingsPanel } from "@/components/SchedulerSettingsPanel";
 import {
+  EvidenceTierBadge,
   FeedbackBadge,
   isResonance,
   ResonanceBadge,
   ScoreBadge,
+  TrackBadge,
   WorkflowStageBadge,
 } from "@/components/ScoreBadge";
 import {
@@ -604,6 +606,10 @@ export default function DashboardPage() {
                   </Link>
 
                   <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400">
+                    <TrackBadge track={opp.opportunity_track} />
+                    {opp.card_v2_json?.evidence_tier && (
+                      <EvidenceTierBadge tier={opp.card_v2_json.evidence_tier} />
+                    )}
                     <span className="px-2 py-0.5 rounded bg-slate-800 text-slate-300">
                       {opp.category}
                     </span>
@@ -612,7 +618,7 @@ export default function DashboardPage() {
                   </div>
 
                   <p className="text-xs text-slate-300 line-clamp-3 leading-relaxed">
-                    {opp.pain_point_summary}
+                    {opp.card_v2_json?.positioning_contrast || opp.pain_point_summary}
                   </p>
                 </div>
 

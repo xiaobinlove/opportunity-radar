@@ -21,7 +21,10 @@ PAID_EVIDENCE_PATTERN = re.compile(
 def has_paid_evidence_signal(opp: dict[str, Any]) -> bool:
     """判断一条机会记录是否包含明确的付费强度或价格证据。"""
     scores = opp.get("scores") if isinstance(opp.get("scores"), dict) else {}
-    if int(scores.get("willingness_to_pay") or 0) >= 22:
+    if (
+        int(scores.get("monetization_margin") or 0) >= 22
+        or int(scores.get("willingness_to_pay") or 0) >= 22
+    ):
         return True
     haystack = " ".join(
         [
@@ -270,7 +273,7 @@ def _attach_or_create_theme_for_opportunity(
         {
             "title": str(opp.get("title") or "未命名需求主题"),
             "summary": str(opp.get("pain_point_summary") or ""),
-            "category": str(opp.get("category") or "微工具/垂直SaaS"),
+            "category": str(opp.get("category") or "早鸟新秀跟进"),
             "status": metrics["status"],
             "is_watched": False,
             "evidence_count": metrics["evidence_count"],

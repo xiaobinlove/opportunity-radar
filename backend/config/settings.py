@@ -69,6 +69,12 @@ class Settings(BaseSettings):
     # Collectors
     apify_api_token: str = ""
     firecrawl_api_key: str = ""
+    trustmrr_token: str = ""
+    producthunt_token: str = ""
+    github_token: str = ""
+    serper_api_key: str = ""
+    crux_cache_dir: str = ""
+    enable_crux_lookup: bool = True
     reddit_api_base_url: str = "https://arctic-shift.photon-reddit.com/api/posts/search"
     reddit_user_agent: str = "opportunity-radar/0.1"
 
@@ -80,8 +86,8 @@ class Settings(BaseSettings):
 
     # Pipeline Guardrails
     max_deep_score_per_run: int = 50
-    min_push_score: int = 75
-    max_push_items: int = 5
+    min_push_score: int = 78
+    max_push_items: int = 3
     similarity_threshold: float = 0.88
     dedup_lookback_days: int = 14
     theme_similarity_threshold: float = 0.76

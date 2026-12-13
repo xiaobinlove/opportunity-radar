@@ -1,4 +1,11 @@
-import type { OpportunityQuadrant, UserFeedback, WorkflowStage } from "@/lib/types";
+import type {
+  EvidenceTier,
+  FreeCeilingVerdict,
+  OpportunityQuadrant,
+  OpportunityTrack,
+  UserFeedback,
+  WorkflowStage,
+} from "@/lib/types";
 
 export function isResonance(mentionCount: number, platforms: string[]): boolean {
   return (mentionCount || 1) >= 3 && new Set(platforms || []).size >= 2;
@@ -94,6 +101,104 @@ export function QuadrantBadge({
   return (
     <span
       className={`inline-flex items-center px-2 py-0.5 rounded-md text-xs font-medium border ${meta.cls}`}
+    >
+      {meta.label}
+    </span>
+  );
+}
+
+const TRACK_META: Record<OpportunityTrack, { label: string; cls: string }> = {
+  early_bird: {
+    label: "🌱 早鸟新秀",
+    cls: "bg-emerald-500/15 text-emerald-300 border-emerald-500/35",
+  },
+  rising_wave: {
+    label: "🌊 起势微赛道",
+    cls: "bg-cyan-500/15 text-cyan-300 border-cyan-500/35",
+  },
+  oss_workflow: {
+    label: "⚡ 开源/工作流转网页",
+    cls: "bg-violet-500/15 text-violet-300 border-violet-500/35",
+  },
+};
+
+export function TrackBadge({
+  track,
+}: {
+  track: OpportunityTrack | null | undefined;
+}) {
+  if (!track) return null;
+  const meta = TRACK_META[track];
+  if (!meta) return null;
+  return (
+    <span
+      className={`inline-flex items-center px-2 py-0.5 rounded-md text-xs font-medium border ${meta.cls}`}
+    >
+      {meta.label}
+    </span>
+  );
+}
+
+const EVIDENCE_TIER_META: Record<EvidenceTier, { label: string; cls: string }> = {
+  verified_revenue: {
+    label: "🟢 真实收入披露",
+    cls: "bg-emerald-500/15 text-emerald-300 border-emerald-500/35",
+  },
+  traffic_or_traction: {
+    label: "🟡 流量热度佐证",
+    cls: "bg-amber-500/15 text-amber-300 border-amber-500/35",
+  },
+  inferred_hypothesis: {
+    label: "🟠 纯推测假设",
+    cls: "bg-orange-500/15 text-orange-300 border-orange-500/35",
+  },
+};
+
+export function EvidenceTierBadge({
+  tier,
+}: {
+  tier: EvidenceTier | null | undefined;
+}) {
+  if (!tier) return null;
+  const meta = EVIDENCE_TIER_META[tier];
+  if (!meta) return null;
+  return (
+    <span
+      className={`inline-flex items-center px-2 py-0.5 rounded-md text-xs font-medium border ${meta.cls}`}
+      title="商业证据可信度等级"
+    >
+      {meta.label}
+    </span>
+  );
+}
+
+const FREE_CEILING_META: Record<FreeCeilingVerdict, { label: string; cls: string }> = {
+  no_good_free: {
+    label: "✅ 无像样免费竞品",
+    cls: "bg-emerald-500/15 text-emerald-300 border-emerald-500/35",
+  },
+  free_has_clear_gap: {
+    label: "⚠️ 免费版有硬伤",
+    cls: "bg-amber-500/15 text-amber-300 border-amber-500/35",
+  },
+  free_good_enough_kill: {
+    label: "🛑 免费竞品已够用",
+    cls: "bg-rose-500/15 text-rose-300 border-rose-500/40",
+  },
+};
+
+export function FreeCeilingBadge({
+  verdict,
+}: {
+  verdict: FreeCeilingVerdict | null | undefined;
+}) {
+  if (!verdict) return null;
+  const meta = FREE_CEILING_META[verdict];
+  if (!meta) return null;
+  return (
+    <span
+      className={`inline-flex items-center px-2 py-0.5 rounded-md text-xs font-medium border ${meta.cls}`}
+      title="免费且够用竞品天花板核查结果"
     >
       {meta.label}
     </span>

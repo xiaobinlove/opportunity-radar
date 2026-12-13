@@ -146,6 +146,55 @@ class WebResearcher:
             )
         return evidences
 
+    async def _search_with_serper_and_jina(
+        self, client: httpx.AsyncClient, query: str, limit: int = 3
+    ) -> list[WebEvidence]:
+        api_key = (self.settings.serper_api_key or "").strip()
+        if not api_key:
+            return []
+        resp = await client.post(
+            "https://google.serper.dev/search",
+            headers={
+                "X-API-KEY": api_key,
+                "Content-Type": "application/json",
+            },
+            json={"q": query, "num": max(5, limit)},
+            timeout=15.0,
+        )
+        resp.raise_for_status()
+        organic = resp.json().get("organic") or []
+        candidates: list[tuple[str, str, str]] = []
+        for item in organic:
+            if not isinstance(item, dict):
+                continue
+            url = str(item.get("link") or "").strip()
+            if not url.startswith(("http://", "https://")):
+                continue
+            title = str(item.get("title") or url).strip()
+            snippet = str(item.get("snippet") or "").strip()
+            candidates.append((title, url, snippet))
+            if len(candidates) >= limit:
+                break
+
+        evidences: list[WebEvidence] = []
+        for idx, (title, url, snippet) in enumerate(candidates):
+            content = snippet
+            if idx < 2:
+                jina_md = await self._fetch_jina_content(client, url)
+                if jina_md:
+                    content = jina_md
+            evidences.append(
+                WebEvidence(
+                    title=title,
+                    url=url,
+                    query=query,
+                    snippet=truncate_text(snippet, 400),
+                    content=truncate_text(content, 1800),
+                    provider="serper_jina",
+                )
+            )
+        return evidences
+
     async def research_queries(
         self,
         queries: list[str],
@@ -167,7 +216,15 @@ class WebResearcher:
                     await asyncio.sleep(0.3)
 
                 batch: list[WebEvidence] = []
-                if self.settings.firecrawl_api_key:
+                if (self.settings.serper_api_key or "").strip():
+                    try:
+                        batch = await self._search_with_serper_and_jina(
+                            client, query, limit=per_query_limit
+                        )
+                    except Exception as exc:
+                        logger.warning("Serper+Jina 检索失败 (%s)，继续尝试备选检索: %s", query, exc)
+
+                if not batch and self.settings.firecrawl_api_key:
                     try:
                         batch = await self._search_with_firecrawl(
                             client, query, limit=per_query_limit

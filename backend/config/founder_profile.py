@@ -6,40 +6,39 @@ from pydantic import BaseModel, Field
 
 FOUNDER_PROFILE_PRESETS: dict[str, list[str]] = {
     "skills": [
+        "AI Coding Agent 全栈开发",
         "TypeScript / Next.js",
-        "Python / FastAPI",
-        "Chrome 浏览器扩展",
-        "Shopify App / Remix",
-        "AI / LLM 工作流",
-        "WordPress 插件 / PHP",
-        "自动化脚本 (n8n/Make)",
-        "数据分析与爬虫",
+        "Python / AI 工作流编排",
+        "极简 Chrome 钩子扩展",
+        "公开数据提取与多模态 API",
+        "英文长尾 SEO 工具站架构",
+        "Creem / LemonSqueezy 海外收款",
     ],
     "channels_assets": [
-        "海外独立开发社区 (X/Reddit/PH)",
-        "SEO / 英文内容博客",
-        "Chrome / Shopify 商店流量",
-        "中文技术/AI 公众号或小红书",
-        "私域社群 / Newsletter",
-        "B2B 冷启动外联能力",
+        "英文精准长尾/细分任务词 SEO 截流",
+        "免费 AI/工具导航站铺量",
+        "Chrome 商店免费插件钩子导流",
+        "Reddit / Show HN / X 效果对比帖",
+        "GitHub 开源脚本引流",
+        "无露脸录屏/AI 口播短视频",
         "零受众从零冷启动",
     ],
     "preferred_models": [
-        "微工具 / 单点效率插件",
-        "垂直行业小 SaaS (月订阅)",
-        "竞品差评平替",
-        "开源项目托管封装",
-        "API / 自动化集成工具",
-        "一次性买断小工具",
+        "免费体验 + $5-$19 点数包/买断 Web 工具",
+        "高算力预充值 AI 点数（Credits）工具站",
+        "英文细分场景刚需新工具站",
+        "臃肿高价软件单点剥离",
+        "爆款开源项目免部署网页版",
+        "公开内容提取 + AI 二创工作流",
     ],
     "hard_exclusions": [
-        "重资产 / 线下履约",
-        "强牌照监管 (金融/医疗/法律执业)",
-        "纯体力低价外包",
-        "重运营双边市场 / 社交平台",
-        "需自研训练底层大模型",
-        "纯 C 端免费娱乐工具",
-        "高频人工客服重交付",
+        "已有免费无水印且够用竞品覆盖核心功能",
+        "企业核心交易/财务/订单重 SLA 脏活",
+        "Shopify/电商平台重售后寄生插件",
+        "ChatGPT 对话框可直接白嫖的纯文本套壳",
+        "外行无法10秒肉眼验收的深奥行业（律所/医疗/税法）",
+        "必须烧钱买量/人工冷邮件推销/真人露脸实拍",
+        "违法盗号/恶意垃圾群发黑灰产",
     ],
 }
 
@@ -117,10 +116,11 @@ def format_founder_profile_for_scorer(profile: dict[str, Any] | None) -> str:
     """生成注入阶段 2 Scorer 的创始人画像片段；未配置时返回默认独立开发者基线。"""
     if not is_founder_profile_configured(profile):
         return (
-            "\n# 创始人画像（当前未自定义，按默认 1 人独立全栈开发者基线评估个人适配度）\n"
-            "- 默认技能栈：全栈 Web / 浏览器扩展 / 轻量 SaaS / AI 工作流集成\n"
-            "- 默认时间预算：每周约 15 小时业余或兼职推进，追求 1–2 周上线 MVP\n"
-            "- 默认偏好：低运维成本的微工具与订阅产品，排斥重资产、强牌照与重人工交付\n"
+            "\n# 创始人画像（当前未自定义，按 v2.0 海外 Web / AI 工具站独立开发者基线评估个人适配度）\n"
+            "- 核心优势：有 AI 编程辅助，全栈 Web / 多步 AI 工作流 / 公开数据提取与极简 Chrome 钩子开发工作量与技术复杂度不是瓶颈\n"
+            "- 首站冷启动：首站只聚焦英文精准长尾/细分任务词 SEO 截流、免费导航站铺量、Chrome 英文插件钩子导流及社区演示帖/开源引流；多语种仅作为英文首站跑通首单后的第二站放大手段，不作为首站冷启动底盘\n"
+            "- 目标模式：海外免备案单点 Web 工具（Creem/LemonSqueezy 收美金），免费体验 + $5-$19 点数包/买断；高算力方向优先预充值 AI 点数（Credits）计费\n"
+            "- 硬排斥：已有免费无水印且够用的工具覆盖核心功能、企业核心账务/订单重 SLA 脏活、Shopify 重售后寄生插件、ChatGPT 对话框薄套壳、外行无法 10 秒肉眼验收的深奥行业（法律/医疗/税法）\n"
         )
 
     norm = normalize_founder_profile(profile)

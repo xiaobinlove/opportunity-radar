@@ -14,7 +14,7 @@ def test_sources_yaml_g2_upwork_xiaohongshu_config() -> None:
     by_name = {s.name: s for s in cfg.sources}
 
     g2 = by_name["g2_b2b_dislikes"]
-    assert g2.enabled is True
+    assert g2.enabled is False
     assert g2.params["apify_actor"] == "themineworks/g2-reviews-scraper"
     assert g2.params["max_star_rating"] == 3
     assert g2.params["rotation_batch_size"] == 1
@@ -27,7 +27,7 @@ def test_sources_yaml_g2_upwork_xiaohongshu_config() -> None:
     assert len(g2_input["productUrls"]) == 1
 
     upwork = by_name["upwork_productizable_jobs"]
-    assert upwork.enabled is True
+    assert upwork.enabled is False
     assert upwork.params["apify_actor"] == "first-penguin/upwork-jobs-scraper"
     assert upwork.params["actor_input"]["keywords"] == ["Shopify QA", "n8n automation"]
     assert upwork.params["actor_input"]["maxResults"] == 10
@@ -35,7 +35,7 @@ def test_sources_yaml_g2_upwork_xiaohongshu_config() -> None:
     assert upwork.params["actor_input"]["enrichDetails"] is False
 
     xhs = by_name["xiaohongshu_info_gap"]
-    assert xhs.enabled is True
+    assert xhs.enabled is False
     assert xhs.params["apify_actor"] == "unitbytes/rednote-xiaohongshu-search-scraper"
     assert xhs.params["actor_input"]["keywords"] == ["跨境电商对账", "独立站客服工具"]
     assert xhs.params["actor_input"]["maxItems"] == 10

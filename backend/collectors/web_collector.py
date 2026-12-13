@@ -14,7 +14,38 @@ from db.repository import compute_url_hash
 
 logger = logging.getLogger(__name__)
 
-MARKDOWN_LINK_RE = re.compile(r"\[([^\]]{12,180})\]\((https?://[^\s\)]+)\)")
+NESTED_IMG_LINK_RE = re.compile(
+    r"\[!\[([^\]]*)\]\([^)]+\)\]\((https?://[^\s\)]+)\)"
+)
+MARKDOWN_LINK_RE = re.compile(
+    r"(?<!!)\[([^\]]{0,220})\]\((https?://[^\s\)]+)\)"
+)
+INLINE_IMG_RE = re.compile(r"!\[[^\]]*\]\([^)]+\)")
+STATIC_ASSET_PATTERNS = (
+    "/_next/image",
+    "/_ipx/",
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".webp",
+    ".svg",
+    ".ico",
+    ".gif",
+    "pbs.twimg.com",
+    "googleusercontent.com",
+    "api.producthunt.com/widgets",
+)
+GENERIC_ANCHOR_TEXTS = {
+    "",
+    "visit website",
+    "visit",
+    "website",
+    "learn more",
+    "view",
+    "read more",
+    "open",
+    "link",
+}
 DEFAULT_SKIP_URL_PATTERNS = (
     "/login",
     "/signup",
@@ -30,12 +61,6 @@ DEFAULT_SKIP_URL_PATTERNS = (
 class WebCollector(BaseCollector):
     """Tier B：网页正文提取采集器（支持去重后二级详情下钻；优先 Firecrawl，未配 Key 自动降级 Jina Reader）。"""
 
-    @retry(
-        stop=stop_after_attempt(3),
-        wait=wait_exponential(multiplier=2, min=2, max=8),
-        retry=retry_if_exception_type((httpx.HTTPError, httpx.TimeoutException)),
-        reraise=True,
-    )
     async def _scrape_with_firecrawl(self, client: httpx.AsyncClient, url: str) -> str:
         resp = await client.post(
             "https://api.firecrawl.dev/v1/scrape",
@@ -65,36 +90,116 @@ class WebCollector(BaseCollector):
         resp.raise_for_status()
         return resp.text
 
-    async def _scrape_markdown(self, client: httpx.AsyncClient, url: str) -> tuple[str, str]:
-        if self.settings.firecrawl_api_key:
-            return await self._scrape_with_firecrawl(client, url), "firecrawl"
+    async def _scrape_markdown(
+        self,
+        client: httpx.AsyncClient,
+        url: str,
+        *,
+        disable_firecrawl: list[bool] | None = None,
+    ) -> tuple[str, str]:
+        firecrawl_disabled = bool(disable_firecrawl and disable_firecrawl[0])
+        if (
+            self.settings.firecrawl_api_key
+            and not bool(self.params.get("prefer_jina", False))
+            and not firecrawl_disabled
+        ):
+            try:
+                md = await self._scrape_with_firecrawl(client, url)
+                if md and md.strip():
+                    return md, "firecrawl"
+            except Exception as exc:
+                if disable_firecrawl is not None:
+                    disable_firecrawl[0] = True
+                logger.warning("Firecrawl 抓取 %s 失败，本次采集后续自动降级 Jina Reader: %s", url, exc)
         return await self._scrape_with_jina(client, url), "jina_reader"
+
+    @staticmethod
+    def _clean_link_title(raw_title: str, link: str, context_lines: list[str]) -> str:
+        cleaned = INLINE_IMG_RE.sub(" ", raw_title or "")
+        cleaned = re.sub(r"\b(?:Image\s+\d+:|Logo\s+of|FOR\s+SALE)\s*", "", cleaned, flags=re.IGNORECASE)
+        cleaned = re.sub(r"\s+", " ", cleaned).strip(" -|·:")
+        if cleaned.lower() not in GENERIC_ANCHOR_TEXTS and len(cleaned) >= 2:
+            return cleaned[:160]
+
+        from urllib.parse import urlsplit
+
+        parts = urlsplit(link)
+        path_segments = [seg for seg in parts.path.split("/") if seg]
+        if path_segments:
+            slug_label = path_segments[-1].replace("-", " ").replace("_", " ").strip()
+        else:
+            slug_label = parts.netloc.strip()
+        for ctx in context_lines:
+            ctx_clean = INLINE_IMG_RE.sub(" ", ctx)
+            ctx_clean = re.sub(r"\[[^\]]*\]\([^)]+\)", " ", ctx_clean)
+            ctx_clean = re.sub(r"\s+", " ", ctx_clean).strip(" #-*|·:")
+            if ctx_clean and len(ctx_clean) >= 4 and ctx_clean.lower() not in GENERIC_ANCHOR_TEXTS:
+                return f"{slug_label} — {ctx_clean}"[:160]
+        return (slug_label or parts.netloc)[:160]
 
     def _extract_entries_from_markdown(
         self, page_url: str, markdown: str, max_entries: int
     ) -> list[dict[str, Any]]:
-        """从列表页 Markdown 中提取独立文章链接与上下文片段；若无法拆分则保留整页摘要。"""
+        """从列表页 Markdown 中提取独立产品/文章链接与上下文片段；若无法拆分则保留整页摘要。"""
+        from urllib.parse import urlsplit
+
         custom_skips = [str(p).lower() for p in (self.params.get("skip_url_patterns") or [])]
         skip_patterns = tuple(DEFAULT_SKIP_URL_PATTERNS) + tuple(custom_skips)
         detail_keywords = [str(k).lower() for k in (self.params.get("detail_url_keywords") or [])]
+        external_links_only = bool(self.params.get("external_links_only", False))
+        exclude_domains = [
+            str(d).strip().lower()
+            for d in (self.params.get("exclude_domains") or [])
+            if str(d).strip()
+        ]
+        page_host = urlsplit(page_url).netloc.lower().lstrip("www.")
 
         entries: list[dict[str, Any]] = []
         seen_links: set[str] = set()
         lines = markdown.splitlines()
 
         for idx, line in enumerate(lines):
-            for match in MARKDOWN_LINK_RE.finditer(line):
-                title = match.group(1).strip()
-                link = match.group(2).strip()
+            candidates: list[tuple[str, str]] = []
+            for m in NESTED_IMG_LINK_RE.finditer(line):
+                candidates.append((m.group(1), m.group(2)))
+            line_without_nested = NESTED_IMG_LINK_RE.sub(" ", line)
+            for m in MARKDOWN_LINK_RE.finditer(line_without_nested):
+                candidates.append((m.group(1), m.group(2)))
+
+            for raw_title, raw_link in candidates:
+                link = raw_link.strip()
                 link_lower = link.lower()
                 if link in seen_links or link.rstrip("/") == page_url.rstrip("/"):
                     continue
+                if any(pat in link_lower for pat in STATIC_ASSET_PATTERNS):
+                    continue
                 if any(skip in link_lower for skip in skip_patterns):
+                    continue
+
+                link_host = urlsplit(link).netloc.lower().lstrip("www.")
+                if external_links_only and link_host == page_host:
+                    continue
+                if exclude_domains and any(
+                    link_host == dom or link_host.endswith("." + dom)
+                    for dom in exclude_domains
+                ):
                     continue
                 if detail_keywords and not any(kw in link_lower for kw in detail_keywords):
                     continue
+                if (
+                    not detail_keywords
+                    and not external_links_only
+                    and len(raw_title.strip()) < 12
+                ):
+                    continue
+
+                ctx_slice = lines[max(0, idx - 1) : min(len(lines), idx + 5)]
+                title = self._clean_link_title(raw_title, link, ctx_slice)
+                if not title:
+                    continue
+
                 seen_links.add(link)
-                context_window = "\n".join(lines[max(0, idx - 1) : min(len(lines), idx + 5)]).strip()
+                context_window = "\n".join(ctx_slice).strip()
                 entries.append(
                     {
                         "title": title,
@@ -134,11 +239,14 @@ class WebCollector(BaseCollector):
 
         raw_entries: list[dict[str, Any]] = []
         seen_entry_urls: set[str] = set()
+        firecrawl_tripped = [False]
 
         async with httpx.AsyncClient(follow_redirects=True) as client:
             for page_url in valid_pages[:max_pages]:
                 try:
-                    markdown, provider = await self._scrape_markdown(client, page_url)
+                    markdown, provider = await self._scrape_markdown(
+                        client, page_url, disable_firecrawl=firecrawl_tripped
+                    )
                 except Exception as exc:
                     logger.warning("抓取网页 %s 失败: %s", page_url, exc)
                     continue
@@ -190,7 +298,9 @@ class WebCollector(BaseCollector):
                     if drilled_count > 0:
                         await asyncio.sleep(0.3)
                     try:
-                        detail_md, detail_provider = await self._scrape_markdown(client, entry["url"])
+                        detail_md, detail_provider = await self._scrape_markdown(
+                            client, entry["url"], disable_firecrawl=firecrawl_tripped
+                        )
                         if detail_md and detail_md.strip():
                             content = (
                                 f"Title: {entry['title']}\n"

@@ -19,6 +19,24 @@ def is_cross_platform_resonance(opp: dict[str, Any]) -> bool:
     return mention_count >= 3 and len(platforms) >= 2
 
 
+TRACK_LABELS: dict[str, str] = {
+    "early_bird": "🌱 早鸟新秀",
+    "rising_wave": "🌊 起势微赛道",
+    "oss_workflow": "⚡ 开源/工作流转网页",
+}
+
+EVIDENCE_TIER_LABELS: dict[str, str] = {
+    "verified_revenue": "🟢 真实收入披露",
+    "traffic_or_traction": "🟡 流量热度佐证",
+    "inferred_hypothesis": "🟠 纯推测假设",
+}
+
+FREE_CEILING_LABELS: dict[str, str] = {
+    "no_good_free": "✅ 无像样免费竞品",
+    "free_has_clear_gap": "⚠️ 免费版有明显硬伤",
+    "free_good_enough_kill": "🛑 已有免费够用竞品",
+}
+
 QUADRANT_LABELS: dict[str, str] = {
     "priority": "🎯 双高必做",
     "market_only": "📈 市场好·适配弱",
@@ -38,6 +56,13 @@ def _format_fit_summary(opp: dict[str, Any]) -> str:
 
 
 def _format_score_breakdown(scores: dict[str, Any]) -> str:
+    if "cold_start_clarity" in scores or "monetization_margin" in scores:
+        return (
+            f"冷启动 {scores.get('cold_start_clarity', 0)}/35 · "
+            f"付费毛利 {scores.get('monetization_margin', 0)}/30 · "
+            f"进场窗口 {scores.get('entry_window', 0)}/20 · "
+            f"轻运维可验收 {scores.get('lightweight_verifiability', 0)}/15"
+        )
     if "mvp_feasibility" in scores or "retention_compounding" in scores:
         return (
             f"付费 {scores.get('willingness_to_pay', 0)}/30 · "
@@ -81,6 +106,8 @@ def render_markdown_digest(opportunities: list[dict[str, Any]], run_stats: dict[
     for idx, opp in enumerate(opportunities, start=1):
         resonance_tag = " 🔥 跨平台共振" if is_cross_platform_resonance(opp) else ""
         explore_tag = " 🧭 探索位" if opp.get("is_exploration") else ""
+        track_label = TRACK_LABELS.get(str(opp.get("opportunity_track") or ""), "")
+        track_prefix = f"[{track_label}] " if track_label else ""
         platforms = ", ".join(opp.get("source_platforms") or [])
         scores = opp.get("scores") or {}
         tags = " ".join(f"`#{t}`" for t in (opp.get("tags") or []))
@@ -89,25 +116,67 @@ def render_markdown_digest(opportunities: list[dict[str, Any]], run_stats: dict[
         fit_summary = _format_fit_summary(opp)
         fit_reason = str(opp.get("personal_fit_reason") or "").strip()
         rerank_reason = str(opp.get("rerank_reason") or "").strip()
+        card_v2 = opp.get("card_v2_json") if isinstance(opp.get("card_v2_json"), dict) else None
 
-        lines.extend(
-            [
-                f"## {idx}. [{opp.get('total_score', 0)}分] {opp.get('title', '')}{resonance_tag}{explore_tag}",
-                f"- **类型**：{opp.get('category', '')} | **来源**：{platforms}（提及 {opp.get('mention_count', 1)} 次）",
-                f"- **评分拆解**：{_format_score_breakdown(scores)}",
-                f"- **个人适配**：{fit_summary}" + (f"（{fit_reason}）" if fit_reason else "") if fit_summary else None,
-                f"- **入选理由**：{rerank_reason}" if rerank_reason else None,
-                f"- **目标人群**：{opp.get('target_audience', '')}",
-                f"- **核心痛点**：{opp.get('pain_point_summary', '')}",
-                f"- **变现模式**：{opp.get('monetization_model', '')}",
-                f"- **7 天 MVP 验证**：{opp.get('mvp_action', '')}",
-                f"- **冷启动渠道**：{opp.get('acquisition_channel', '')}",
-                f"- **主要风险**：{opp.get('risks_and_traps', '')}",
-                f"- **标签**：{tags}" if tags else "",
-                f"- **溯源链接**：{first_url}" if first_url else "",
-                "",
-            ]
-        )
+        if card_v2:
+            ev_tier = EVIDENCE_TIER_LABELS.get(
+                str(card_v2.get("evidence_tier") or ""), "🟠 纯推测假设"
+            )
+            ev_note = str(card_v2.get("evidence_tier_note") or "").strip()
+            free_verdict = FREE_CEILING_LABELS.get(
+                str(card_v2.get("free_ceiling_verdict") or ""), ""
+            )
+            cheapest_free = str(card_v2.get("cheapest_free_alternative") or "").strip()
+            ws = card_v2.get("workflow_steps") or {}
+            csp = card_v2.get("cold_start_pack") or {}
+            kws = ", ".join(str(k) for k in (csp.get("search_keywords") or [])[:5])
+            bms = "；".join(
+                f"{b.get('name', '')} ({b.get('pricing_or_traction', '待验证')})"
+                for b in (card_v2.get("benchmarks") or [])[:3]
+                if isinstance(b, dict)
+            )
+            billing_tag = (
+                "🪙 AI点数包按次扣费"
+                if card_v2.get("cost_billing_tier") == "medium_high_ai_credits"
+                else "⚡ 免费体验 + $5-$19点数包/买断"
+            )
+            lines.extend(
+                [
+                    f"## {idx}. {track_prefix}[{opp.get('total_score', 0)}分] {opp.get('title', '')}{resonance_tag}{explore_tag}",
+                    f"- **类型**：{opp.get('category', '')} | **证据等级**：{ev_tier}" + (f"（{ev_note}）" if ev_note else "") + f" | **来源**：{platforms}",
+                    f"- **评分拆解**：{_format_score_breakdown(scores)}",
+                    f"- **个人适配**：{fit_summary}" + (f"（{fit_reason}）" if fit_reason else "") if fit_summary else None,
+                    f"- **入选理由**：{rerank_reason}" if rerank_reason else None,
+                    f"- **一句话人话定位**：{card_v2.get('positioning_contrast', '')}",
+                    f"- **网页 3 步画面**：输入={ws.get('input', '')} → 甜头={ws.get('free_hook', '')} → 收钱={ws.get('paid_trigger', '')}（{billing_tag}）",
+                    f"- **免费竞品天花板**：{free_verdict} · {cheapest_free}" if cheapest_free else None,
+                    f"- **对标与切口**：{bms or '待验证'} ｜ {card_v2.get('entry_angle_detail', '')}",
+                    f"- **首站英文搜索词**：{kws or '待补充'}" + (f" | Chrome钩子：{csp.get('chrome_hook')}" if csp.get("chrome_hook") else ""),
+                    f"- **诚实泼冷水**：算力 {card_v2.get('unit_cost_estimate', '未估算')} · {card_v2.get('honest_red_flag', '')}",
+                    f"- **标签**：{tags}" if tags else "",
+                    f"- **溯源链接**：{first_url}" if first_url else "",
+                    "",
+                ]
+            )
+        else:
+            lines.extend(
+                [
+                    f"## {idx}. [{opp.get('total_score', 0)}分] {opp.get('title', '')}{resonance_tag}{explore_tag}",
+                    f"- **类型**：{opp.get('category', '')} | **来源**：{platforms}（提及 {opp.get('mention_count', 1)} 次）",
+                    f"- **评分拆解**：{_format_score_breakdown(scores)}",
+                    f"- **个人适配**：{fit_summary}" + (f"（{fit_reason}）" if fit_reason else "") if fit_summary else None,
+                    f"- **入选理由**：{rerank_reason}" if rerank_reason else None,
+                    f"- **目标人群**：{opp.get('target_audience', '')}",
+                    f"- **核心痛点**：{opp.get('pain_point_summary', '')}",
+                    f"- **变现模式**：{opp.get('monetization_model', '')}",
+                    f"- **7 天 MVP 验证**：{opp.get('mvp_action', '')}",
+                    f"- **冷启动渠道**：{opp.get('acquisition_channel', '')}",
+                    f"- **主要风险**：{opp.get('risks_and_traps', '')}",
+                    f"- **标签**：{tags}" if tags else "",
+                    f"- **溯源链接**：{first_url}" if first_url else "",
+                    "",
+                ]
+            )
     return "\n".join(line for line in lines if line is not None)
 
 
@@ -143,19 +212,40 @@ def build_feishu_card(opportunities: list[dict[str, Any]], run_stats: dict[str, 
         fit_summary = _format_fit_summary(opp)
         fit_reason = str(opp.get("personal_fit_reason") or "").strip()
         fit_line = f"**适配**：{fit_summary}" + (f"（{fit_reason}）\n" if fit_reason else "\n") if fit_summary else ""
+        track_label = TRACK_LABELS.get(str(opp.get("opportunity_track") or ""), "")
+        track_prefix = f"{track_label} · " if track_label else ""
+        card_v2 = opp.get("card_v2_json") if isinstance(opp.get("card_v2_json"), dict) else None
 
-        md = (
-            f"**{idx}. [{opp.get('total_score', 0)}分] {opp.get('title', '')}{resonance_badge}**\n"
-            f"类别：`{opp.get('category', '')}` · 来源：{platforms}（提及 {opp.get('mention_count', 1)} 次）\n"
-            f"评分：{_format_score_breakdown(scores)}\n"
-            f"{fit_line}"
-            f"**人群**：{opp.get('target_audience', '')}\n"
-            f"**痛点**：{opp.get('pain_point_summary', '')}\n"
-            f"**变现**：{opp.get('monetization_model', '')}\n"
-            f"**7天验证**：{opp.get('mvp_action', '')}\n"
-            f"**获客**：{opp.get('acquisition_channel', '')}\n"
-            f"**风险**：{opp.get('risks_and_traps', '')}"
-        )
+        if card_v2:
+            ev_tier = EVIDENCE_TIER_LABELS.get(str(card_v2.get("evidence_tier") or ""), "🟠 纯推测假设")
+            free_verdict = FREE_CEILING_LABELS.get(str(card_v2.get("free_ceiling_verdict") or ""), "")
+            ws = card_v2.get("workflow_steps") or {}
+            csp = card_v2.get("cold_start_pack") or {}
+            kws = ", ".join(str(k) for k in (csp.get("search_keywords") or [])[:4])
+            md = (
+                f"**{idx}. [{opp.get('total_score', 0)}分] {track_prefix}{opp.get('title', '')}{resonance_badge}**\n"
+                f"类别：`{opp.get('category', '')}` · {ev_tier} · {free_verdict}\n"
+                f"评分：{_format_score_breakdown(scores)}\n"
+                f"{fit_line}"
+                f"**定位**：{card_v2.get('positioning_contrast', '')}\n"
+                f"**3步画面**：{ws.get('input', '')} → {ws.get('free_hook', '')} → {ws.get('paid_trigger', '')}\n"
+                f"**免费天花板**：{card_v2.get('cheapest_free_alternative', '待核查')}\n"
+                f"**英文搜索词**：{kws or '待补充'} ｜ **切口**：{card_v2.get('entry_angle_detail', '')}\n"
+                f"**泼冷水**：算力 {card_v2.get('unit_cost_estimate', '未估算')} · {card_v2.get('honest_red_flag', '')}"
+            )
+        else:
+            md = (
+                f"**{idx}. [{opp.get('total_score', 0)}分] {opp.get('title', '')}{resonance_badge}**\n"
+                f"类别：`{opp.get('category', '')}` · 来源：{platforms}（提及 {opp.get('mention_count', 1)} 次）\n"
+                f"评分：{_format_score_breakdown(scores)}\n"
+                f"{fit_line}"
+                f"**人群**：{opp.get('target_audience', '')}\n"
+                f"**痛点**：{opp.get('pain_point_summary', '')}\n"
+                f"**变现**：{opp.get('monetization_model', '')}\n"
+                f"**7天验证**：{opp.get('mvp_action', '')}\n"
+                f"**获客**：{opp.get('acquisition_channel', '')}\n"
+                f"**风险**：{opp.get('risks_and_traps', '')}"
+            )
         if links_md:
             md += f"\n**溯源**：{links_md}"
 
@@ -243,6 +333,15 @@ def build_telegram_opportunity_card(opp: dict[str, Any], index: int | None = Non
         f"• 分类：{e(str(opp.get('category', '')))} | 来源：{platforms} (×{opp.get('mention_count', 1)})",
         f"• 拆解：{e(_format_score_breakdown(scores))}",
     ]
+    track_label = TRACK_LABELS.get(str(opp.get("opportunity_track") or ""), "")
+    card_v2 = opp.get("card_v2_json") if isinstance(opp.get("card_v2_json"), dict) else None
+    if track_label:
+        ev_label = (
+            EVIDENCE_TIER_LABELS.get(str(card_v2.get("evidence_tier") or ""), "")
+            if card_v2
+            else ""
+        )
+        lines.insert(1, f"• 轨道：{e(track_label)}" + (f" | {e(ev_label)}" if ev_label else ""))
     fit_summary = _format_fit_summary(opp)
     if fit_summary:
         fit_reason = str(opp.get("personal_fit_reason") or "").strip()
@@ -251,16 +350,34 @@ def build_telegram_opportunity_card(opp: dict[str, Any], index: int | None = Non
     rerank_reason = str(opp.get("rerank_reason") or "").strip()
     if rerank_reason:
         lines.append(f"• 入选：{e(rerank_reason)}")
-    lines.extend(
-        [
-            f"• 人群：{e(str(opp.get('target_audience', '')))}",
-            f"• 痛点：{e(str(opp.get('pain_point_summary', '')))}",
-            f"• 变现：{e(str(opp.get('monetization_model', '')))}",
-            f"• MVP行动：{e(str(opp.get('mvp_action', '')))}",
-            f"• 获客：{e(str(opp.get('acquisition_channel', '')))}",
-            f"• 风险：{e(str(opp.get('risks_and_traps', '')))}",
-        ]
-    )
+
+    if card_v2:
+        ws = card_v2.get("workflow_steps") or {}
+        csp = card_v2.get("cold_start_pack") or {}
+        kws = ", ".join(str(k) for k in (csp.get("search_keywords") or [])[:4])
+        free_verdict = FREE_CEILING_LABELS.get(str(card_v2.get("free_ceiling_verdict") or ""), "")
+        cheapest_free = str(card_v2.get("cheapest_free_alternative") or "").strip()
+        lines.extend(
+            [
+                f"• <b>定位</b>：{e(str(card_v2.get('positioning_contrast', '')))}",
+                f"• <b>3步画面</b>：{e(str(ws.get('input', '')))} → {e(str(ws.get('free_hook', '')))} → {e(str(ws.get('paid_trigger', '')))}",
+                f"• <b>免费天花板</b>：{e(free_verdict)} {e(cheapest_free)}".strip(),
+                f"• <b>切口</b>：{e(str(card_v2.get('entry_angle_detail', '')))}",
+                f"• <b>英文首词</b>：{e(kws or '待补充')}",
+                f"• <b>泼冷水</b>：{e(str(card_v2.get('unit_cost_estimate', '')))} | {e(str(card_v2.get('honest_red_flag', '')))}",
+            ]
+        )
+    else:
+        lines.extend(
+            [
+                f"• 人群：{e(str(opp.get('target_audience', '')))}",
+                f"• 痛点：{e(str(opp.get('pain_point_summary', '')))}",
+                f"• 变现：{e(str(opp.get('monetization_model', '')))}",
+                f"• MVP行动：{e(str(opp.get('mvp_action', '')))}",
+                f"• 获客：{e(str(opp.get('acquisition_channel', '')))}",
+                f"• 风险：{e(str(opp.get('risks_and_traps', '')))}",
+            ]
+        )
     if links:
         lines.append(f"• 溯源：{links}")
 
@@ -271,12 +388,12 @@ def build_telegram_opportunity_card(opp: dict[str, Any], index: int | None = Non
 
 
 TELEGRAM_QUICK_REASON_MAP: dict[str, tuple[str, str]] = {
-    "s0": ("starred", "付费痛点极强"),
-    "s1": ("starred", "竞品又贵又烂"),
-    "s2": ("starred", "1周可出MVP"),
-    "d0": ("dismissed", "红海/大厂已做"),
-    "d1": ("dismissed", "伪需求/难收钱"),
-    "d2": ("dismissed", "开发太重/强牌照"),
+    "s0": ("starred", "搜索词清晰好拿量"),
+    "s1": ("starred", "点数收钱冲动强"),
+    "s2": ("starred", "切口秒懂想开干"),
+    "d0": ("dismissed", "已有免费够用竞品"),
+    "d1": ("dismissed", "数据偏虚/纯推测"),
+    "d2": ("dismissed", "重售后脏活/难冷启动"),
 }
 
 
@@ -314,17 +431,17 @@ def build_telegram_inline_keyboard(
     if show_reason_row == "star":
         rows.append(
             [
-                {"text": "💰 付费痛点极强", "callback_data": f"rs:s0:{opp_id}"},
-                {"text": "⚔️ 竞品又贵又烂", "callback_data": f"rs:s1:{opp_id}"},
-                {"text": "⚡ 1周可出MVP", "callback_data": f"rs:s2:{opp_id}"},
+                {"text": "🔎 搜索词清晰", "callback_data": f"rs:s0:{opp_id}"},
+                {"text": "🪙 点数收钱强", "callback_data": f"rs:s1:{opp_id}"},
+                {"text": "⚡ 切口秒懂", "callback_data": f"rs:s2:{opp_id}"},
             ]
         )
     elif show_reason_row == "drop":
         rows.append(
             [
-                {"text": "🌊 红海/大厂已做", "callback_data": f"rs:d0:{opp_id}"},
-                {"text": "💸 伪需求/难收钱", "callback_data": f"rs:d1:{opp_id}"},
-                {"text": "🧱 开发太重/牌照", "callback_data": f"rs:d2:{opp_id}"},
+                {"text": "🛑 免费竞品够用", "callback_data": f"rs:d0:{opp_id}"},
+                {"text": "🟠 数据虚/纯推测", "callback_data": f"rs:d1:{opp_id}"},
+                {"text": "🧱 脏活/难冷启动", "callback_data": f"rs:d2:{opp_id}"},
             ]
         )
 

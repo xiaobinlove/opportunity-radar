@@ -187,26 +187,22 @@ def test_load_sources_config() -> None:
     cfg = load_sources_config()
     enabled = {s.name for s in cfg.sources if s.enabled}
     assert enabled == {
-        "reddit_pain_points",
-        "reddit_vertical_buyers",
-        "stackexchange_software_recs",
-        "wordpress_plugin_pain_points",
-        "discourse_feature_requests",
-        "github_trending_ai_tools",
-        "hackernews_pain_points",
+        "trustmrr_verified_tools",
+        "crux_monthly_breakouts",
+        "uneed_daily_tools",
+        "microlaunch_indie_tools",
         "producthunt_daily_launches",
-        "shopify_app_low_ratings",
+        "hackernews_pain_points",
         "chrome_web_store_low_ratings",
-        "g2_b2b_dislikes",
-        "upwork_productizable_jobs",
-        "xiaohongshu_info_gap",
+        "github_breakout_tools",
+        "github_trending_ai_tools",
+        "reddit_pain_points",
+        "stackexchange_software_recs",
     }
     roles = {s.name: s.role for s in cfg.sources}
-    assert roles["producthunt_daily_launches"] == "supply"
-    assert roles["reddit_vertical_buyers"] == "demand"
+    assert roles["producthunt_daily_launches"] == "demand"
+    assert roles["trustmrr_verified_tools"] == "demand"
     assert roles["stackexchange_software_recs"] == "demand"
-    assert roles["wordpress_plugin_pain_points"] == "demand"
-    assert roles["discourse_feature_requests"] == "demand"
 
 
 def test_reddit_arctic_shift_post_parsing() -> None:

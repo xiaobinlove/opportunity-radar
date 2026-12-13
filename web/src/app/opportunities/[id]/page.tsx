@@ -19,12 +19,15 @@ import { useToast } from "@/components/AppShell";
 import { DeepDiveReportPanel } from "@/components/DeepDiveReportPanel";
 import { FeedbackReasonModal } from "@/components/FeedbackReasonModal";
 import {
+  EvidenceTierBadge,
   FeedbackBadge,
+  FreeCeilingBadge,
   isResonance,
   PersonalFitBadge,
   QuadrantBadge,
   ResonanceBadge,
   ScoreBadge,
+  TrackBadge,
   WORKFLOW_STAGE_LABELS,
 } from "@/components/ScoreBadge";
 import { ScoreRadarChart } from "@/components/ScoreRadarChart";
@@ -226,6 +229,13 @@ export default function OpportunityDetailPage() {
             <div className="flex flex-wrap items-center gap-2.5">
               <ScoreBadge score={opp.total_score} size="lg" />
               <PersonalFitBadge score={opp.personal_fit_score} size="lg" />
+              <TrackBadge track={opp.opportunity_track} />
+              {opp.card_v2_json?.evidence_tier && (
+                <EvidenceTierBadge tier={opp.card_v2_json.evidence_tier} />
+              )}
+              {opp.card_v2_json?.free_ceiling_verdict && (
+                <FreeCeilingBadge verdict={opp.card_v2_json.free_ceiling_verdict} />
+              )}
               <QuadrantBadge quadrant={opp.quadrant} />
               {opp.is_exploration && (
                 <span className="px-2.5 py-1 rounded-lg text-xs font-medium bg-cyan-500/15 text-cyan-200 border border-cyan-500/35">
@@ -406,27 +416,190 @@ export default function OpportunityDetailPage() {
             </div>
           )}
 
-          <div className="rounded-2xl bg-[#0F1623] border border-slate-800/80 p-5 space-y-5">
-            <DetailSection label="目标用户画像" content={opp.target_audience} />
-            <DetailSection label="核心痛点与缝隙" content={opp.pain_point_summary} />
-            <DetailSection label="变现模式与定价区间" content={opp.monetization_model} accent="emerald" />
-            <DetailSection label="1–2 周 MVP 验证行动" content={opp.mvp_action} />
-            <DetailSection label="冷启动获客渠道" content={opp.acquisition_channel} />
-            <DetailSection label="主要风险与暗坑" content={opp.risks_and_traps} accent="rose" />
-
-            {opp.tags && opp.tags.length > 0 && (
-              <div className="pt-2 border-t border-slate-800/80 flex flex-wrap gap-2">
-                {opp.tags.map((tag) => (
-                  <span
-                    key={tag}
-                    className="px-2.5 py-1 rounded-md bg-slate-800/90 text-xs text-slate-300"
-                  >
-                    #{tag}
-                  </span>
-                ))}
+          {opp.card_v2_json ? (
+            <div className="rounded-2xl bg-[#0F1623] border border-emerald-500/25 p-5 space-y-5">
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-800/80">
+                <h2 className="text-sm font-semibold text-white">
+                  v2.0 实战选品决策卡（30 秒看懂可干否）
+                </h2>
+                <span className="px-2.5 py-0.5 rounded-md text-[11px] font-medium bg-slate-800 text-emerald-300 border border-slate-700">
+                  {opp.card_v2_json.cost_billing_tier === "medium_high_ai_credits"
+                    ? "🪙 预充值 AI 点数包按次扣费"
+                    : "⚡ 免费体验 + $5-$19 点数包/买断"}
+                </span>
               </div>
-            )}
-          </div>
+
+              <div className="space-y-1.5">
+                <div className="text-xs font-medium text-emerald-400">
+                  1. 一句话人话定位（不是 A，而是 B）
+                </div>
+                <p className="text-sm text-white leading-relaxed bg-emerald-500/5 border border-emerald-500/20 rounded-xl p-3">
+                  {opp.card_v2_json.positioning_contrast}
+                </p>
+              </div>
+
+              <div className="space-y-2">
+                <div className="text-xs font-medium text-slate-400">
+                  2. 网页 3 步画面与收钱卡点
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+                  <div className="p-3 rounded-xl bg-[#090D16] border border-slate-800 space-y-1">
+                    <div className="text-slate-400 font-medium">输入 Input</div>
+                    <div className="text-slate-200 leading-relaxed">
+                      {opp.card_v2_json.workflow_steps.input}
+                    </div>
+                  </div>
+                  <div className="p-3 rounded-xl bg-[#090D16] border border-cyan-500/25 space-y-1">
+                    <div className="text-cyan-300 font-medium">免费甜头 Hook</div>
+                    <div className="text-slate-200 leading-relaxed">
+                      {opp.card_v2_json.workflow_steps.free_hook}
+                    </div>
+                  </div>
+                  <div className="p-3 rounded-xl bg-[#090D16] border border-emerald-500/25 space-y-1">
+                    <div className="text-emerald-300 font-medium">收钱卡点 Trigger</div>
+                    <div className="text-slate-200 leading-relaxed">
+                      {opp.card_v2_json.workflow_steps.paid_trigger}
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div className="space-y-2.5">
+                <div className="text-xs font-medium text-slate-400">
+                  3. 商业证据等级、免费竞品天花板 &amp; 抢肉切口
+                </div>
+                <div className="p-3.5 rounded-xl bg-[#090D16] border border-slate-800 space-y-2 text-xs">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <EvidenceTierBadge tier={opp.card_v2_json.evidence_tier} />
+                    <span className="text-slate-300">
+                      {opp.card_v2_json.evidence_tier_note || "待补充证据说明"}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-start gap-2 pt-1 border-t border-slate-800/80">
+                    <FreeCeilingBadge verdict={opp.card_v2_json.free_ceiling_verdict} />
+                    <span className="text-slate-200 leading-relaxed">
+                      {opp.card_v2_json.cheapest_free_alternative || "待核查最便宜免费竞品"}
+                    </span>
+                  </div>
+                  <div className="pt-1 border-t border-slate-800/80 text-slate-300">
+                    <span className="text-slate-400">切口：</span>
+                    {opp.card_v2_json.entry_angle_detail}
+                  </div>
+                  {opp.card_v2_json.benchmarks && opp.card_v2_json.benchmarks.length > 0 && (
+                    <div className="pt-1 border-t border-slate-800/80 space-y-1">
+                      <div className="text-slate-400">对标活样本：</div>
+                      {opp.card_v2_json.benchmarks.map((bm, i) => (
+                        <div key={`${bm.name}-${i}`} className="flex flex-wrap items-center justify-between gap-2 text-slate-200">
+                          {bm.url && bm.url.startsWith("http") ? (
+                            <a
+                              href={bm.url}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="text-cyan-300 hover:underline inline-flex items-center gap-1"
+                            >
+                              {bm.name} <ExternalLink className="w-3 h-3" />
+                            </a>
+                          ) : (
+                            <span>{bm.name}</span>
+                          )}
+                          <span className="text-slate-400">{bm.pricing_or_traction}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <div className="text-xs font-medium text-slate-400">
+                  4. 首站英文冷启动直接开干包
+                </div>
+                <div className="p-3.5 rounded-xl bg-[#090D16] border border-slate-800 space-y-2.5 text-xs">
+                  {opp.card_v2_json.cold_start_pack.search_keywords?.length > 0 && (
+                    <div className="space-y-1">
+                      <div className="text-slate-400">英文长尾截流词：</div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {opp.card_v2_json.cold_start_pack.search_keywords.map((kw) => (
+                          <span
+                            key={kw}
+                            className="px-2 py-0.5 rounded bg-cyan-500/10 border border-cyan-500/25 font-mono text-cyan-200"
+                          >
+                            {kw}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                  {opp.card_v2_json.cold_start_pack.chrome_hook && (
+                    <div className="text-slate-300">
+                      <span className="text-slate-400">Chrome 钩子：</span>
+                      {opp.card_v2_json.cold_start_pack.chrome_hook}
+                    </div>
+                  )}
+                  <div className="text-slate-200 leading-relaxed">
+                    <span className="text-slate-400">首周测款动作：</span>
+                    {opp.card_v2_json.cold_start_pack.launch_play}
+                  </div>
+                  {opp.card_v2_json.second_stage_multilingual_note && (
+                    <div className="text-[11px] text-slate-400 pt-1 border-t border-slate-800/80">
+                      二阶段多语种放大备选（跑通英文首单后再做）：
+                      {opp.card_v2_json.second_stage_multilingual_note}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="text-xs font-medium text-rose-400">
+                  5. 单次算力账本与诚实泼冷水
+                </div>
+                <div className="p-3 rounded-xl bg-rose-500/5 border border-rose-500/25 text-xs text-rose-200 leading-relaxed space-y-1">
+                  {opp.card_v2_json.unit_cost_estimate && (
+                    <div>
+                      <span className="text-rose-300 font-medium">算力成本：</span>
+                      {opp.card_v2_json.unit_cost_estimate}
+                    </div>
+                  )}
+                  <div>{opp.card_v2_json.honest_red_flag}</div>
+                </div>
+              </div>
+
+              {opp.tags && opp.tags.length > 0 && (
+                <div className="pt-2 border-t border-slate-800/80 flex flex-wrap gap-2">
+                  {opp.tags.map((tag) => (
+                    <span
+                      key={tag}
+                      className="px-2.5 py-1 rounded-md bg-slate-800/90 text-xs text-slate-300"
+                    >
+                      #{tag}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="rounded-2xl bg-[#0F1623] border border-slate-800/80 p-5 space-y-5">
+              <DetailSection label="目标用户画像" content={opp.target_audience} />
+              <DetailSection label="核心痛点与缝隙" content={opp.pain_point_summary} />
+              <DetailSection label="变现模式与定价区间" content={opp.monetization_model} accent="emerald" />
+              <DetailSection label="1–2 周 MVP 验证行动" content={opp.mvp_action} />
+              <DetailSection label="冷启动获客渠道" content={opp.acquisition_channel} />
+              <DetailSection label="主要风险与暗坑" content={opp.risks_and_traps} accent="rose" />
+
+              {opp.tags && opp.tags.length > 0 && (
+                <div className="pt-2 border-t border-slate-800/80 flex flex-wrap gap-2">
+                  {opp.tags.map((tag) => (
+                    <span
+                      key={tag}
+                      className="px-2.5 py-1 rounded-md bg-slate-800/90 text-xs text-slate-300"
+                    >
+                      #{tag}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Pre-score External Enrichment Facts (v1.7) */}
           {opp.enrichment_json && opp.enrichment_json.verified && (
@@ -441,6 +614,28 @@ export default function OpportunityDetailPage() {
                   </span>
                 )}
               </div>
+              {opp.enrichment_json.crux_traffic && (
+                <div className="rounded-xl bg-[#090D16] border border-emerald-500/25 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="flex items-center gap-2">
+                    <span className="text-slate-400">Google CrUX 流量核验</span>
+                    <span className="font-mono text-cyan-300">
+                      {opp.enrichment_json.crux_traffic.domain}
+                    </span>
+                  </div>
+                  <span
+                    className={
+                      opp.enrichment_json.crux_traffic.in_crux
+                        ? "px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 font-medium"
+                        : "px-2 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-300"
+                    }
+                  >
+                    {opp.enrichment_json.crux_traffic.in_crux &&
+                    opp.enrichment_json.crux_traffic.rank
+                      ? `第 ${opp.enrichment_json.crux_traffic.rank.toLocaleString()} 桶位 · ${opp.enrichment_json.crux_traffic.bucket_label}`
+                      : opp.enrichment_json.crux_traffic.bucket_label}
+                  </span>
+                </div>
+              )}
               {opp.enrichment_json.autocomplete_suggestions &&
                 opp.enrichment_json.autocomplete_suggestions.length > 0 && (
                   <div className="space-y-1">
@@ -489,6 +684,27 @@ export default function OpportunityDetailPage() {
                           target="_blank"
                           rel="noreferrer"
                           className="block text-xs text-emerald-300 hover:underline truncate"
+                        >
+                          {c.title}
+                        </a>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              {opp.enrichment_json.free_alternatives &&
+                opp.enrichment_json.free_alternatives.length > 0 && (
+                  <div className="space-y-1">
+                    <div className="text-xs text-amber-300">
+                      最便宜 / 免费无水印竞品线索（价格天花板参考）
+                    </div>
+                    <div className="space-y-1">
+                      {opp.enrichment_json.free_alternatives.map((c) => (
+                        <a
+                          key={c.url}
+                          href={c.url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="block text-xs text-amber-200 hover:underline truncate"
                         >
                           {c.title}
                         </a>
@@ -563,7 +779,9 @@ export default function OpportunityDetailPage() {
         {/* Right: Radar Chart & Notes */}
         <div className="lg:col-span-5 space-y-5">
           <div className="rounded-2xl bg-[#0F1623] border border-slate-800/80 p-5">
-            <h2 className="text-sm font-semibold text-white mb-3">五维评分雷达图</h2>
+            <h2 className="text-sm font-semibold text-white mb-3">
+              {opp.scores.cold_start_clarity !== undefined ? "四维实战评分雷达图" : "五维评分雷达图"}
+            </h2>
             <ScoreRadarChart scores={opp.scores} />
           </div>
 
