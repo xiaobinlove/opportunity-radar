@@ -51,16 +51,16 @@ export function DeepDiveReportPanel({
 
   if (!current) {
     return (
-      <div className="rounded-2xl bg-gradient-to-br from-[#0F1623] to-[#111B2E] border border-slate-800/90 p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      <div className="rounded-2xl bg-white border border-slate-200 p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
         <div className="space-y-1.5">
-          <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-cyan-300">
+          <div className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-blue-700">
             <Sparkles className="w-4 h-4" />
             Deep Dive 联网深挖 Agent
           </div>
-          <h3 className="text-base font-semibold text-white">
+          <h3 className="text-base font-semibold text-slate-900">
             尚未生成深度竞品研报与 7 天 MVP 落地包
           </h3>
-          <p className="text-xs text-slate-400 max-w-2xl leading-relaxed">
+          <p className="text-[13px] text-slate-600 max-w-2xl leading-relaxed">
             点击右侧按钮，Agent 将自动联网扫描真实竞品定价与差评、提炼差异化定位、输出 7 天开发蓝图及中英双语冷启动文案（预计耗时 60–90 秒）。
           </p>
         </div>
@@ -68,7 +68,7 @@ export function DeepDiveReportPanel({
         <button
           onClick={onTrigger}
           disabled={isRunning}
-          className="shrink-0 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 disabled:opacity-60 text-slate-950 font-semibold text-xs transition-colors shadow-lg shadow-cyan-500/15"
+          className="shrink-0 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-blue-700 hover:bg-blue-800 disabled:opacity-60 text-white font-semibold text-[13px] transition-colors shadow-sm"
         >
           {isRunning ? (
             <>
@@ -88,32 +88,32 @@ export function DeepDiveReportPanel({
 
   const verdictCls =
     current.verdict === "强烈建议验证"
-      ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/40"
+      ? "bg-emerald-50 text-emerald-800 border-emerald-200"
       : current.verdict === "建议放弃"
-      ? "bg-rose-500/15 text-rose-300 border-rose-500/40"
-      : "bg-amber-500/15 text-amber-300 border-amber-500/40";
+      ? "bg-rose-50 text-rose-800 border-rose-200"
+      : "bg-amber-50 text-amber-800 border-amber-200";
 
   const gtm = current.gtm_assets_json || {};
   const seoKeywords = gtm.seo_keywords || [];
 
   return (
-    <section className="rounded-2xl bg-[#0F1623] border border-cyan-500/25 overflow-hidden">
+    <section className="rounded-2xl bg-white border border-blue-200 overflow-hidden shadow-[0_1px_3px_rgba(15,23,42,0.05)]">
       {/* Header */}
-      <div className="p-5 border-b border-slate-800/80 bg-[#121A2B] space-y-4">
+      <div className="p-5 border-b border-slate-200 bg-[#FAFBFC] space-y-4">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2.5">
-            <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-white">
-              <FileText className="w-4 h-4 text-cyan-400" />
+            <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-slate-900">
+              <FileText className="w-4 h-4 text-blue-700" />
               Deep Dive 深度研报
             </span>
-            <span className={`px-2.5 py-0.5 rounded-md text-xs font-semibold border ${verdictCls}`}>
+            <span className={`px-2.5 py-0.5 rounded-md text-[13px] font-semibold border ${verdictCls}`}>
               {current.verdict}
             </span>
             {reports.length > 1 ? (
               <select
                 value={selectedIdx}
                 onChange={(e) => setSelectedIdx(Number(e.target.value))}
-                className="px-2 py-0.5 rounded bg-[#090D16] border border-slate-700 text-xs text-slate-200 font-mono"
+                className="px-2 py-0.5 rounded bg-white border border-slate-300 text-[13px] text-slate-800 font-mono"
               >
                 {reports.map((r, i) => (
                   <option key={r.id} value={i}>
@@ -122,23 +122,23 @@ export function DeepDiveReportPanel({
                 ))}
               </select>
             ) : (
-              <span className="text-xs font-mono text-slate-400">
+              <span className="text-[13px] font-mono text-slate-500">
                 v{current.version} · {formatRelativeTime(current.created_at)}
               </span>
             )}
           </div>
 
-          <div className="flex items-center gap-3 text-xs text-slate-400">
+          <div className="flex items-center gap-3 text-[13px] text-slate-500">
             <span>
-              联网引用 <strong className="text-slate-200">{current.citations_json.length}</strong> 条
+              联网引用 <strong className="text-slate-900">{current.citations_json.length}</strong> 条
             </span>
-            <span className="font-mono">
+            <span className="tabular-nums">
               费用 ${Number(current.estimated_cost_usd || 0).toFixed(2)}
             </span>
             <button
               onClick={onTrigger}
               disabled={isRunning}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-cyan-300 font-medium disabled:opacity-50 transition-colors"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-50 hover:bg-blue-100 border border-blue-200 text-blue-800 font-medium disabled:opacity-50 transition-colors"
             >
               {isRunning ? (
                 <>
@@ -153,7 +153,7 @@ export function DeepDiveReportPanel({
           </div>
         </div>
 
-        <p className="text-sm text-slate-200 leading-relaxed bg-[#090D16]/70 border border-slate-800 rounded-xl p-3.5">
+        <p className="text-sm text-slate-800 leading-relaxed bg-white border border-slate-200 rounded-xl p-3.5">
           {current.executive_summary}
         </p>
 
@@ -191,19 +191,19 @@ export function DeepDiveReportPanel({
         {activeTab === "competitors" && (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {current.competitors_json.length === 0 ? (
-              <div className="text-sm text-slate-400">本次未提取到结构化竞品列表。</div>
+              <div className="text-sm text-slate-500">本次未提取到结构化竞品列表。</div>
             ) : (
               current.competitors_json.map((comp, idx) => {
                 const isVerifiedUrl = comp.url && comp.url.startsWith("http");
                 return (
                   <div
                     key={`${comp.name}-${idx}`}
-                    className="rounded-xl bg-[#090D16] border border-slate-800 p-4 space-y-2.5"
+                    className="rounded-xl bg-[#F8FAFC] border border-slate-200 p-4 space-y-2.5"
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div>
-                        <div className="text-sm font-semibold text-white">{comp.name}</div>
-                        <div className="text-xs text-emerald-300 font-mono mt-0.5">
+                        <div className="text-sm font-semibold text-slate-900">{comp.name}</div>
+                        <div className="text-[13px] text-emerald-700 font-medium tabular-nums mt-0.5">
                           定价：{comp.pricing || "待验证"}
                         </div>
                       </div>
@@ -212,25 +212,25 @@ export function DeepDiveReportPanel({
                           href={comp.url}
                           target="_blank"
                           rel="noreferrer"
-                          className="inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-[11px] text-cyan-300 shrink-0"
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded bg-white hover:bg-slate-100 border border-slate-200 text-[13px] text-blue-700 shrink-0"
                         >
                           官网 <ExternalLink className="w-3 h-3" />
                         </a>
                       ) : (
-                        <span className="px-2 py-0.5 rounded bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-300 shrink-0">
+                        <span className="px-2 py-0.5 rounded bg-amber-50 border border-amber-200 text-[13px] text-amber-800 shrink-0">
                           URL 待验证
                         </span>
                       )}
                     </div>
-                    <div className="text-xs text-slate-300">
+                    <div className="text-[13px] text-slate-700">
                       <span className="text-slate-500">核心功能：</span>
                       {comp.core_features || "—"}
                     </div>
-                    <div className="text-xs text-rose-300/90">
+                    <div className="text-[13px] text-rose-700">
                       <span className="text-slate-500">短板/差评：</span>
                       {comp.key_weaknesses || "—"}
                     </div>
-                    <div className="text-xs text-cyan-300 pt-1.5 border-t border-slate-800/80">
+                    <div className="text-[13px] text-blue-800 pt-1.5 border-t border-slate-200">
                       <span className="text-slate-500">我方切入点：</span>
                       {comp.differentiation_angle || "—"}
                     </div>
@@ -243,19 +243,19 @@ export function DeepDiveReportPanel({
 
         {activeTab === "blueprint" && (
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-            <div className="rounded-xl bg-[#090D16] border border-slate-800 p-4 space-y-2">
-              <div className="text-xs font-semibold text-emerald-400">
+            <div className="rounded-xl bg-[#F8FAFC] border border-slate-200 p-4 space-y-2">
+              <div className="text-[13px] font-semibold text-emerald-700">
                 差异化定位与商业测算
               </div>
-              <div className="text-xs text-slate-200 whitespace-pre-wrap leading-relaxed">
+              <div className="text-[13px] text-slate-800 whitespace-pre-wrap leading-relaxed">
                 {current.positioning_md}
               </div>
             </div>
-            <div className="rounded-xl bg-[#090D16] border border-slate-800 p-4 space-y-2">
-              <div className="text-xs font-semibold text-cyan-400">
+            <div className="rounded-xl bg-[#F8FAFC] border border-slate-200 p-4 space-y-2">
+              <div className="text-[13px] font-semibold text-blue-700">
                 7 天 MVP 技术选型与里程碑
               </div>
-              <div className="text-xs text-slate-200 whitespace-pre-wrap leading-relaxed">
+              <div className="text-[13px] text-slate-800 whitespace-pre-wrap leading-relaxed">
                 {current.mvp_blueprint_md}
               </div>
             </div>
@@ -289,7 +289,7 @@ export function DeepDiveReportPanel({
             {/* Community Posts */}
             {gtm.community_posts && gtm.community_posts.length > 0 && (
               <div className="space-y-3">
-                <div className="text-xs font-semibold text-slate-300">
+                <div className="text-[13px] font-semibold text-slate-700">
                   社区冷启动 / 需求调研贴草稿
                 </div>
                 <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
@@ -299,11 +299,11 @@ export function DeepDiveReportPanel({
                     return (
                       <div
                         key={key}
-                        className="rounded-xl bg-[#090D16] border border-slate-800 p-4 flex flex-col justify-between gap-3"
+                        className="rounded-xl bg-[#F8FAFC] border border-slate-200 p-4 flex flex-col justify-between gap-3"
                       >
                         <div className="space-y-2">
                           <div className="flex items-center justify-between gap-2">
-                            <span className="px-2 py-0.5 rounded bg-slate-800 text-[11px] text-cyan-300 font-medium">
+                            <span className="px-2 py-0.5 rounded bg-blue-50 border border-blue-200 text-[13px] text-blue-800 font-medium">
                               {post.channel}
                             </span>
                             <CopyButton
@@ -311,10 +311,10 @@ export function DeepDiveReportPanel({
                               onClick={() => copyText(key, fullPost)}
                             />
                           </div>
-                          <div className="text-xs font-semibold text-white">
+                          <div className="text-[13px] font-semibold text-slate-900">
                             {post.title}
                           </div>
-                          <p className="text-xs text-slate-300 whitespace-pre-wrap leading-relaxed">
+                          <p className="text-[13px] text-slate-700 whitespace-pre-wrap leading-relaxed">
                             {post.body}
                           </p>
                         </div>
@@ -327,9 +327,9 @@ export function DeepDiveReportPanel({
 
             {/* SEO Keywords */}
             {seoKeywords.length > 0 && (
-              <div className="rounded-xl bg-[#090D16] border border-slate-800 p-4 space-y-2.5">
+              <div className="rounded-xl bg-[#F8FAFC] border border-slate-200 p-4 space-y-2.5">
                 <div className="flex items-center justify-between">
-                  <span className="text-xs font-semibold text-slate-300">
+                  <span className="text-[13px] font-semibold text-slate-700">
                     高意图商店 / SEO 长尾词（{seoKeywords.length} 个）
                   </span>
                   <CopyButton
@@ -341,7 +341,7 @@ export function DeepDiveReportPanel({
                   {seoKeywords.map((kw) => (
                     <span
                       key={kw}
-                      className="px-2.5 py-1 rounded-md bg-slate-800/90 text-xs text-slate-200 font-mono"
+                      className="px-2.5 py-1 rounded-md bg-white border border-slate-200 text-[13px] text-slate-800 font-mono"
                     >
                       {kw}
                     </span>
@@ -355,7 +355,7 @@ export function DeepDiveReportPanel({
         {activeTab === "citations" && (
           <div className="space-y-2.5">
             {current.citations_json.length === 0 ? (
-              <div className="text-xs text-slate-400">本次深挖未返回外部网页引用。</div>
+              <div className="text-[13px] text-slate-500">本次深挖未返回外部网页引用。</div>
             ) : (
               current.citations_json.map((c, idx) => (
                 <a
@@ -363,17 +363,17 @@ export function DeepDiveReportPanel({
                   href={c.url}
                   target="_blank"
                   rel="noreferrer"
-                  className="flex items-center justify-between gap-3 p-3 rounded-xl bg-[#090D16] hover:bg-slate-900 border border-slate-800 transition-colors"
+                  className="flex items-center justify-between gap-3 p-3 rounded-xl bg-[#F8FAFC] hover:bg-slate-100 border border-slate-200 transition-colors"
                 >
                   <div className="min-w-0 space-y-1">
-                    <div className="text-xs font-medium text-slate-100 truncate">
+                    <div className="text-[13px] font-medium text-slate-900 truncate">
                       {c.title}
                     </div>
-                    <div className="text-[11px] text-slate-400 truncate">
+                    <div className="text-[13px] text-slate-500 truncate">
                       检索词：{c.query} · {c.url}
                     </div>
                   </div>
-                  <ExternalLink className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                  <ExternalLink className="w-3.5 h-3.5 text-blue-700 shrink-0" />
                 </a>
               ))
             )}
@@ -398,10 +398,10 @@ function TabButton({
   return (
     <button
       onClick={onClick}
-      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
+      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[13px] font-medium border transition-colors ${
         active
-          ? "bg-cyan-500/20 text-cyan-200 border-cyan-500/40"
-          : "bg-[#090D16] text-slate-400 border-slate-800 hover:text-slate-200"
+          ? "bg-blue-50 text-blue-800 border-blue-200"
+          : "bg-white text-slate-600 border-slate-200 hover:text-slate-900"
       }`}
     >
       {icon}
@@ -420,11 +420,11 @@ function CopyButton({
   return (
     <button
       onClick={onClick}
-      className="inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-[11px] text-slate-200 transition-colors"
+      className="inline-flex items-center gap-1 px-2 py-1 rounded bg-white hover:bg-slate-100 border border-slate-200 text-[13px] text-slate-700 transition-colors"
     >
       {copied ? (
         <>
-          <Check className="w-3 h-3 text-emerald-400" /> 已复制
+          <Check className="w-3 h-3 text-emerald-700" /> 已复制
         </>
       ) : (
         <>
@@ -456,22 +456,22 @@ function LandingCopyCard({
   ].join("\n");
 
   return (
-    <div className="rounded-xl bg-[#090D16] border border-slate-800 p-4 space-y-2.5">
+    <div className="rounded-xl bg-[#F8FAFC] border border-slate-200 p-4 space-y-2.5">
       <div className="flex items-center justify-between">
-        <span className="text-xs font-semibold text-emerald-400">{title}</span>
+        <span className="text-[13px] font-semibold text-emerald-700">{title}</span>
         <CopyButton copied={copiedKey === copyKey} onClick={() => onCopy(copyKey, formatted)} />
       </div>
-      <div className="text-sm font-bold text-white">{copy.headline}</div>
-      <div className="text-xs text-slate-300">{copy.subheadline}</div>
+      <div className="text-sm font-bold text-slate-900">{copy.headline}</div>
+      <div className="text-[13px] text-slate-700">{copy.subheadline}</div>
       {copy.bullet_points && copy.bullet_points.length > 0 && (
-        <ul className="space-y-1 text-xs text-slate-300 list-disc list-inside pt-1">
+        <ul className="space-y-1 text-[13px] text-slate-700 list-disc list-inside pt-1">
           {copy.bullet_points.map((b, i) => (
             <li key={i}>{b}</li>
           ))}
         </ul>
       )}
       <div className="pt-1">
-        <span className="inline-flex px-3 py-1 rounded-lg bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 text-xs font-semibold">
+        <span className="inline-flex px-3 py-1 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200 text-[13px] font-semibold">
           {copy.cta}
         </span>
       </div>

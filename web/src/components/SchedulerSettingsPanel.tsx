@@ -196,8 +196,8 @@ export function SchedulerSettingsPanel({
 
   if (loading) {
     return (
-      <div className="rounded-2xl bg-[#0F1623] border border-slate-800/80 p-5 flex items-center gap-2 text-xs text-slate-400">
-        <Loader2 className="w-4 h-4 animate-spin text-cyan-400" />
+      <div className="rounded-2xl bg-white border border-slate-200 p-5 flex items-center gap-2 text-[13px] text-slate-600">
+        <Loader2 className="w-4 h-4 animate-spin text-blue-700" />
         <span>正在读取自动调度配置...</span>
       </div>
     );
@@ -208,30 +208,30 @@ export function SchedulerSettingsPanel({
       className={
         compact
           ? "space-y-4"
-          : "rounded-2xl bg-[#0F1623] border border-slate-800/80 p-5 space-y-5"
+          : "rounded-2xl bg-white border border-slate-200 p-5 space-y-5 shadow-[0_1px_2px_rgba(15,23,42,0.04)]"
       }
     >
       {/* Header & Main Switch */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-800/80">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-200">
         <div className="space-y-1">
           <div className="flex items-center gap-2">
-            <CalendarClock className="w-4 h-4 text-cyan-400" />
-            <h2 className="text-base font-semibold text-white">
+            <CalendarClock className="w-4 h-4 text-blue-700" />
+            <h2 className="text-base font-semibold text-slate-900">
               定时自动触发设置
             </h2>
             {enabled ? (
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[13px] font-medium bg-emerald-50 text-emerald-800 border border-emerald-200">
                 <PlayCircle className="w-3 h-3" />
                 自动触发已开启
               </span>
             ) : (
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-slate-800 text-slate-400 border border-slate-700">
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[13px] font-medium bg-slate-100 text-slate-600 border border-slate-200">
                 <PauseCircle className="w-3 h-3" />
                 已关闭（仅手动运行）
               </span>
             )}
           </div>
-          <p className="text-xs text-slate-400">
+          <p className="text-[13px] text-slate-600">
             {enabled
               ? `当前规则：${formatCronHuman(effectiveCron)}（${timezone}）${
                   statusData?.next_run_time
@@ -243,7 +243,7 @@ export function SchedulerSettingsPanel({
         </div>
 
         <label className="inline-flex items-center gap-2.5 cursor-pointer select-none shrink-0">
-          <span className="text-xs font-medium text-slate-300">
+          <span className="text-[13px] font-medium text-slate-700">
             {enabled ? "开启自动触发" : "关闭自动触发"}
           </span>
           <button
@@ -253,8 +253,8 @@ export function SchedulerSettingsPanel({
             onClick={() => setEnabled((v) => !v)}
             className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors border ${
               enabled
-                ? "bg-emerald-500/80 border-emerald-400/50"
-                : "bg-slate-800 border-slate-700"
+                ? "bg-emerald-600 border-emerald-700"
+                : "bg-slate-200 border-slate-300"
             }`}
           >
             <span
@@ -273,7 +273,7 @@ export function SchedulerSettingsPanel({
         }`}
       >
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="inline-flex rounded-xl bg-slate-950/70 p-1 border border-slate-800">
+          <div className="inline-flex rounded-xl bg-[#F1F4F8] p-1 border border-slate-200">
             {(
               [
                 { id: "interval", label: "按小时间隔" },
@@ -291,10 +291,10 @@ export function SchedulerSettingsPanel({
                     setRawCron(effectiveCron);
                   }
                 }}
-                className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors ${
+                className={`px-3 py-1.5 rounded-lg text-[13px] font-medium transition-colors ${
                   mode === tab.id
-                    ? "bg-cyan-500/20 text-cyan-200 border border-cyan-500/30"
-                    : "text-slate-400 hover:text-slate-200 border border-transparent"
+                    ? "bg-white text-blue-800 border border-slate-200 shadow-sm"
+                    : "text-slate-600 hover:text-slate-900 border border-transparent"
                 }`}
               >
                 {tab.label}
@@ -303,11 +303,11 @@ export function SchedulerSettingsPanel({
           </div>
 
           <div className="flex items-center gap-2">
-            <span className="text-xs text-slate-400">时区</span>
+            <span className="text-[13px] text-slate-600">时区</span>
             <select
               value={timezone}
               onChange={(e) => setTimezone(e.target.value)}
-              className="px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-800 text-xs text-slate-200 focus:outline-none focus:border-cyan-500/60"
+              className="px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 text-[13px] text-slate-800 focus:outline-none focus:border-blue-600"
             >
               {TIMEZONE_OPTIONS.map((tz) => (
                 <option key={tz.value} value={tz.value}>
@@ -331,14 +331,14 @@ export function SchedulerSettingsPanel({
                   key={opt.hours}
                   type="button"
                   onClick={() => setIntervalHours(opt.hours)}
-                  className={`p-3 rounded-xl border text-left transition-all ${
+                  className={`p-3 rounded-xl border text-left transition-colors ${
                     active
-                      ? "bg-cyan-500/15 border-cyan-500/50 text-cyan-100"
-                      : "bg-slate-950/60 border-slate-800/80 text-slate-300 hover:border-slate-700"
+                      ? "bg-blue-50 border-blue-300 text-blue-950"
+                      : "bg-[#F8FAFC] border-slate-200 text-slate-800 hover:border-slate-300"
                   }`}
                 >
-                  <div className="text-xs font-semibold">{opt.label}</div>
-                  <div className="text-[11px] text-slate-400 mt-0.5">
+                  <div className="text-[13px] font-semibold">{opt.label}</div>
+                  <div className="text-[13px] text-slate-500 mt-0.5">
                     {opt.desc}
                   </div>
                 </button>
@@ -348,16 +348,16 @@ export function SchedulerSettingsPanel({
         )}
 
         {mode === "daily" && (
-          <div className="flex flex-wrap items-center gap-4 p-3.5 rounded-xl bg-slate-950/60 border border-slate-800/80">
-            <div className="flex items-center gap-2 text-xs text-slate-300">
-              <Clock className="w-4 h-4 text-cyan-400" />
+          <div className="flex flex-wrap items-center gap-4 p-3.5 rounded-xl bg-[#F8FAFC] border border-slate-200">
+            <div className="flex items-center gap-2 text-[13px] text-slate-700">
+              <Clock className="w-4 h-4 text-blue-700" />
               <span>每天触发时间：</span>
             </div>
             <input
               type="time"
               value={timeHHMM}
               onChange={(e) => setTimeHHMM(e.target.value || "07:30")}
-              className="px-3 py-1.5 rounded-lg bg-[#0F1623] border border-slate-700 text-sm font-mono text-white focus:outline-none focus:border-cyan-500/60"
+              className="px-3 py-1.5 rounded-lg bg-white border border-slate-200 text-sm font-mono text-slate-900 focus:outline-none focus:border-blue-600"
             />
             <div className="flex flex-wrap gap-1.5">
               {["07:30", "09:00", "13:00", "20:00"].map((preset) => (
@@ -365,10 +365,10 @@ export function SchedulerSettingsPanel({
                   key={preset}
                   type="button"
                   onClick={() => setTimeHHMM(preset)}
-                  className={`px-2 py-1 rounded text-[11px] font-mono border ${
+                  className={`px-2 py-1 rounded text-[13px] font-mono border ${
                     timeHHMM === preset
-                      ? "bg-cyan-500/20 border-cyan-500/40 text-cyan-200"
-                      : "bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200"
+                      ? "bg-blue-50 border-blue-300 text-blue-800"
+                      : "bg-white border-slate-200 text-slate-600 hover:text-slate-900"
                   }`}
                 >
                   {preset}
@@ -379,9 +379,9 @@ export function SchedulerSettingsPanel({
         )}
 
         {mode === "weekly" && (
-          <div className="space-y-3 p-3.5 rounded-xl bg-slate-950/60 border border-slate-800/80">
+          <div className="space-y-3 p-3.5 rounded-xl bg-[#F8FAFC] border border-slate-200">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="text-xs text-slate-400 mr-1">执行日（多选）：</span>
+              <span className="text-[13px] text-slate-600 mr-1">执行日（多选）：</span>
               {WEEKDAY_OPTIONS.map((d) => {
                 const selected = weekdays.includes(d.value);
                 return (
@@ -389,10 +389,10 @@ export function SchedulerSettingsPanel({
                     key={d.value}
                     type="button"
                     onClick={() => toggleWeekday(d.value)}
-                    className={`px-2.5 py-1 rounded-lg text-xs font-medium border transition-colors ${
+                    className={`px-2.5 py-1 rounded-lg text-[13px] font-medium border transition-colors ${
                       selected
-                        ? "bg-cyan-500/20 border-cyan-500/50 text-cyan-200"
-                        : "bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200"
+                        ? "bg-blue-50 border-blue-300 text-blue-800"
+                        : "bg-white border-slate-200 text-slate-600 hover:text-slate-900"
                     }`}
                   >
                     {d.label}
@@ -401,20 +401,20 @@ export function SchedulerSettingsPanel({
               })}
             </div>
             <div className="flex items-center gap-3">
-              <span className="text-xs text-slate-400">触发时间：</span>
+              <span className="text-[13px] text-slate-600">触发时间：</span>
               <input
                 type="time"
                 value={timeHHMM}
                 onChange={(e) => setTimeHHMM(e.target.value || "08:00")}
-                className="px-3 py-1.5 rounded-lg bg-[#0F1623] border border-slate-700 text-sm font-mono text-white focus:outline-none focus:border-cyan-500/60"
+                className="px-3 py-1.5 rounded-lg bg-white border border-slate-200 text-sm font-mono text-slate-900 focus:outline-none focus:border-blue-600"
               />
             </div>
           </div>
         )}
 
         {mode === "custom" && (
-          <div className="space-y-2 p-3.5 rounded-xl bg-slate-950/60 border border-slate-800/80">
-            <label className="block text-xs text-slate-400">
+          <div className="space-y-2 p-3.5 rounded-xl bg-[#F8FAFC] border border-slate-200">
+            <label className="block text-[13px] text-slate-600">
               标准 5 段 Crontab 表达式（分 时 日 月 周）
             </label>
             <input
@@ -422,33 +422,33 @@ export function SchedulerSettingsPanel({
               value={rawCron}
               onChange={(e) => setRawCron(e.target.value)}
               placeholder="例如: 30 7 * * * 或 0 */6 * * *"
-              className="w-full px-3 py-2 rounded-lg bg-[#0F1623] border border-slate-700 text-sm font-mono text-cyan-200 focus:outline-none focus:border-cyan-500/60"
+              className="w-full px-3 py-2 rounded-lg bg-white border border-slate-200 text-sm font-mono text-blue-800 focus:outline-none focus:border-blue-600"
             />
           </div>
         )}
 
         {/* Preview bar */}
-        <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg bg-slate-950/40 border border-slate-800/60 text-xs">
-          <span className="text-slate-400">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg bg-[#F1F4F8] border border-slate-200 text-[13px]">
+          <span className="text-slate-600">
             预览计划：
-            <span className="text-slate-100 font-medium ml-1">
+            <span className="text-slate-900 font-medium ml-1">
               {formatCronHuman(effectiveCron)}
             </span>
           </span>
-          <span className="font-mono text-[11px] text-cyan-300/90">
+          <span className="font-mono text-[13px] text-blue-700">
             cron: {effectiveCron}
           </span>
         </div>
       </div>
 
       {/* Weekly Digest Sub-Setting */}
-      <div className="pt-3 border-t border-slate-800/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      <div className="pt-3 border-t border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="space-y-1">
-          <div className="flex items-center gap-2 text-xs font-medium text-slate-200">
-            <Sparkles className="w-3.5 h-3.5 text-amber-400" />
+          <div className="flex items-center gap-2 text-[13px] font-medium text-slate-800">
+            <Sparkles className="w-3.5 h-3.5 text-amber-600" />
             <span>每周周报草稿自动生成</span>
             {statusData?.next_weekly_digest_time && weeklyEnabled && (
-              <span className="text-[11px] text-slate-400 font-normal">
+              <span className="text-[13px] text-slate-500 font-normal">
                 · 下次：{formatRelativeTime(statusData.next_weekly_digest_time)}
               </span>
             )}
@@ -458,7 +458,7 @@ export function SchedulerSettingsPanel({
               <select
                 value={weeklyWeekday}
                 onChange={(e) => setWeeklyWeekday(Number(e.target.value))}
-                className="px-2 py-1 rounded bg-slate-950 border border-slate-800 text-xs text-slate-200"
+                className="px-2 py-1 rounded bg-white border border-slate-200 text-[13px] text-slate-800"
               >
                 {WEEKDAY_OPTIONS.map((d) => (
                   <option key={d.value} value={d.value}>
@@ -470,9 +470,9 @@ export function SchedulerSettingsPanel({
                 type="time"
                 value={weeklyTime}
                 onChange={(e) => setWeeklyTime(e.target.value || "20:00")}
-                className="px-2 py-1 rounded bg-slate-950 border border-slate-800 text-xs font-mono text-slate-200"
+                className="px-2 py-1 rounded bg-white border border-slate-200 text-[13px] font-mono text-slate-800"
               />
-              <span className="text-[11px] font-mono text-slate-500">
+              <span className="text-[13px] font-mono text-slate-500">
                 ({effectiveWeeklyCron})
               </span>
             </div>
@@ -483,14 +483,14 @@ export function SchedulerSettingsPanel({
                 type="text"
                 value={weeklyRawCron}
                 onChange={(e) => setWeeklyRawCron(e.target.value)}
-                className="px-2 py-1 rounded bg-slate-950 border border-slate-800 text-xs font-mono text-slate-200"
+                className="px-2 py-1 rounded bg-white border border-slate-200 text-[13px] font-mono text-slate-800"
               />
             </div>
           )}
         </div>
 
         <label className="inline-flex items-center gap-2 cursor-pointer select-none shrink-0">
-          <span className="text-xs text-slate-400">
+          <span className="text-[13px] text-slate-600">
             {weeklyEnabled ? "开启" : "关闭"}
           </span>
           <button
@@ -500,8 +500,8 @@ export function SchedulerSettingsPanel({
             onClick={() => setWeeklyEnabled((v) => !v)}
             className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors border ${
               weeklyEnabled
-                ? "bg-amber-500/80 border-amber-400/50"
-                : "bg-slate-800 border-slate-700"
+                ? "bg-amber-600 border-amber-700"
+                : "bg-slate-200 border-slate-300"
             }`}
           >
             <span
@@ -515,15 +515,15 @@ export function SchedulerSettingsPanel({
 
       {/* Save footer */}
       <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
-        <div className="text-[11px] text-slate-500 flex items-center gap-1.5">
-          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500/80" />
+        <div className="text-[13px] text-slate-500 flex items-center gap-1.5">
+          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700" />
           <span>保存后立即热更新调度器并写入数据库（重启不丢失）</span>
         </div>
         <button
           type="button"
           onClick={handleSave}
           disabled={saving}
-          className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 text-xs font-semibold transition-colors shadow-lg shadow-emerald-500/15"
+          className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-blue-700 hover:bg-blue-800 disabled:opacity-50 text-white text-[13px] font-semibold transition-colors shadow-sm"
         >
           {saving ? (
             <Loader2 className="w-3.5 h-3.5 animate-spin" />

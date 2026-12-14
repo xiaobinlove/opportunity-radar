@@ -360,7 +360,7 @@ export default function SourcesAndCalibrationPage() {
             type="button"
             onClick={loadAll}
             disabled={loading}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#0E1523] hover:bg-slate-800 border border-slate-800 text-[13px] text-slate-300 transition-colors"
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-white hover:bg-slate-50 border border-slate-200 text-[13px] text-slate-700 transition-colors"
             title="刷新"
           >
             <RefreshCw className={`w-4 h-4 ${loading ? "animate-spin" : ""}`} />
@@ -370,7 +370,7 @@ export default function SourcesAndCalibrationPage() {
       />
 
       {error && (
-        <div className="p-4 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-200 text-sm">
+        <div className="p-4 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-sm">
           {error}
         </div>
       )}
@@ -388,26 +388,26 @@ export default function SourcesAndCalibrationPage() {
       />
 
       {/* 1. Sources Health Matrix */}
-      <section className="rounded-2xl bg-[#0F1623] border border-slate-800/80 p-5 space-y-4">
+      <section className="rounded-2xl bg-white border border-slate-200 p-5 space-y-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
         <div className="flex items-center justify-between">
-          <h2 className="text-base font-semibold text-white">数据源健康矩阵</h2>
-          <span className="text-xs text-slate-400">基于近 14 次运行台账聚合</span>
+          <h2 className="text-base font-semibold text-slate-900">数据源健康矩阵</h2>
+          <span className="text-[13px] text-slate-500">基于近 14 次运行台账聚合</span>
         </div>
 
         <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs">
+          <table className="w-full text-left text-[13px]">
             <thead>
-              <tr className="border-b border-slate-800 text-slate-400">
-                <th className="pb-3 font-medium">数据源名称</th>
-                <th className="pb-3 font-medium">平台 / Tier</th>
-                <th className="pb-3 font-medium">7日抓取 / 新增</th>
-                <th className="pb-3 font-medium">初筛通过率</th>
-                <th className="pb-3 font-medium">收藏率 / 误报率</th>
-                <th className="pb-3 font-medium">最近运行</th>
-                <th className="pb-3 font-medium text-right">操作与开关</th>
+              <tr className="border-b border-slate-200 bg-[#FAFBFC] text-slate-600">
+                <th className="py-3 px-2 font-medium">数据源名称</th>
+                <th className="py-3 px-2 font-medium">平台 / Tier</th>
+                <th className="py-3 px-2 font-medium">7日抓取 / 新增</th>
+                <th className="py-3 px-2 font-medium">初筛通过率</th>
+                <th className="py-3 px-2 font-medium">收藏率 / 误报率</th>
+                <th className="py-3 px-2 font-medium">最近运行</th>
+                <th className="py-3 px-2 font-medium text-right">操作与开关</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-800/60">
+            <tbody className="divide-y divide-slate-200/80">
               {sources.map((src) => {
                 const m = src.metrics;
                 const lowQuality = m.triage_total_7d >= 10 && m.avg_pass_rate < 3.0;
@@ -429,19 +429,19 @@ export default function SourcesAndCalibrationPage() {
                 const emptyRuns = adaptive?.consecutive_empty_runs || 0;
                 return (
                   <React.Fragment key={src.source_name}>
-                    <tr className="hover:bg-slate-800/25">
-                      <td className="py-3.5 pr-4">
+                    <tr className="hover:bg-slate-50">
+                      <td className="py-3.5 pr-4 pl-2">
                         <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="font-mono font-semibold text-slate-100">
+                          <span className="font-mono font-semibold text-slate-900">
                             {src.source_name}
                           </span>
                           <span
-                            className={`text-[10px] px-1.5 py-0.5 rounded border ${
+                            className={`text-[12px] px-1.5 py-0.5 rounded border ${
                               src.source_role === "supply"
-                                ? "bg-amber-500/10 text-amber-300 border-amber-500/30"
+                                ? "bg-amber-50 text-amber-800 border-amber-200"
                                 : src.source_role === "validation"
-                                ? "bg-indigo-500/10 text-indigo-300 border-indigo-500/30"
-                                : "bg-emerald-500/10 text-emerald-300 border-emerald-500/30"
+                                ? "bg-indigo-50 text-indigo-800 border-indigo-200"
+                                : "bg-emerald-50 text-emerald-800 border-emerald-200"
                             }`}
                           >
                             {src.source_role === "supply"
@@ -452,12 +452,12 @@ export default function SourcesAndCalibrationPage() {
                           </span>
                           {src.health && (
                             <span
-                              className={`text-[10px] px-1.5 py-0.5 rounded border ${
+                              className={`text-[12px] px-1.5 py-0.5 rounded border ${
                                 src.health.health_status === "broken"
-                                  ? "bg-rose-500/15 text-rose-300 border-rose-500/40"
+                                  ? "bg-rose-50 text-rose-800 border-rose-200"
                                   : src.health.health_status === "warning"
-                                  ? "bg-amber-500/15 text-amber-300 border-amber-500/40"
-                                  : "bg-slate-800/80 text-slate-400 border-slate-700"
+                                  ? "bg-amber-50 text-amber-800 border-amber-200"
+                                  : "bg-slate-100 text-slate-600 border-slate-200"
                               }`}
                               title={src.health.health_note}
                             >
@@ -470,27 +470,27 @@ export default function SourcesAndCalibrationPage() {
                           )}
                         </div>
                         {src.last_error && (
-                          <div className="text-[11px] text-rose-400 mt-0.5 max-w-xs truncate">
+                          <div className="text-[12px] text-rose-700 mt-0.5 max-w-xs truncate">
                             {src.last_error}
                           </div>
                         )}
                       </td>
-                      <td className="py-3.5 pr-4 text-slate-300">
+                      <td className="py-3.5 pr-4 text-slate-700">
                         <div>{src.source_platform}</div>
-                        <div className="text-[11px] text-slate-500">{src.collector_type}</div>
+                        <div className="text-[12px] text-slate-500">{src.collector_type}</div>
                       </td>
-                      <td className="py-3.5 pr-4 font-mono tabular-nums text-slate-200">
+                      <td className="py-3.5 pr-4 font-mono tabular-nums text-slate-800">
                         {m.collected_7d} /{" "}
-                        <span className="text-cyan-300">{m.inserted_7d}</span>
+                        <span className="text-blue-700 font-semibold">{m.inserted_7d}</span>
                       </td>
                       <td className="py-3.5 pr-4 min-w-[160px]">
                         <div className="flex items-center gap-2">
-                          <div className="flex-1 h-1.5 rounded-full bg-slate-800 overflow-hidden">
+                          <div className="flex-1 h-1.5 rounded-full bg-slate-200 overflow-hidden">
                             <div
                               className={`h-full rounded-full ${
                                 lowQuality
-                                  ? "bg-rose-500"
-                                  : "bg-gradient-to-r from-cyan-500 to-emerald-400"
+                                  ? "bg-rose-600"
+                                  : "bg-gradient-to-r from-blue-600 to-emerald-600"
                               }`}
                               style={{
                                 width: `${Math.min(100, Math.max(4, m.avg_pass_rate))}%`,
@@ -499,54 +499,54 @@ export default function SourcesAndCalibrationPage() {
                           </div>
                           <span
                             className={`font-mono tabular-nums ${
-                              lowQuality ? "text-rose-400 font-semibold" : "text-slate-300"
+                              lowQuality ? "text-rose-700 font-semibold" : "text-slate-700"
                             }`}
                           >
                             {m.avg_pass_rate}%
                           </span>
                         </div>
-                        <div className="text-[11px] text-slate-500 mt-0.5">
+                        <div className="text-[12px] text-slate-500 mt-0.5">
                           {m.triage_passed_7d} / {m.triage_total_7d} 条通过
                           {lowQuality && (
-                            <span className="ml-1.5 text-rose-400 inline-flex items-center gap-0.5">
+                            <span className="ml-1.5 text-rose-700 inline-flex items-center gap-0.5">
                               <AlertTriangle className="w-3 h-3" /> 低信噪比预警
                             </span>
                           )}
                         </div>
                       </td>
-                      <td className="py-3.5 pr-4 text-slate-400">
+                      <td className="py-3.5 pr-4 text-slate-600">
                         {src.quality && src.quality.total_opps > 0 ? (
                           <div className="space-y-0.5">
-                            <div className="font-mono text-xs text-slate-200">
-                              <span className="text-emerald-400">
+                            <div className="font-mono text-[13px] text-slate-800">
+                              <span className="text-emerald-700 font-medium">
                                 {src.quality.star_rate}%
                               </span>
                               {" / "}
                               <span
                                 className={
                                   src.quality.false_positive_rate >= 50
-                                    ? "text-rose-400"
-                                    : "text-slate-400"
+                                    ? "text-rose-700 font-medium"
+                                    : "text-slate-500"
                                 }
                               >
                                 {src.quality.false_positive_rate}%
                               </span>
                             </div>
-                            <div className="text-[10px] text-slate-500">
+                            <div className="text-[12px] text-slate-500">
                               ⭐{src.quality.starred_count} / 👎{src.quality.dismissed_count}（共 {src.quality.total_opps}）
                             </div>
                             {src.roi && (
-                              <div className="text-[10px] flex flex-wrap items-center gap-1 pt-0.5">
-                                <span className="font-mono text-cyan-300">
+                              <div className="text-[12px] flex flex-wrap items-center gap-1 pt-0.5">
+                                <span className="font-mono text-blue-700">
                                   ROI {src.roi.stars_per_dollar}★/$
                                 </span>
                                 <span
                                   className={`px-1 rounded ${
                                     src.roi.budget_recommendation === "boost"
-                                      ? "bg-emerald-500/15 text-emerald-300"
+                                      ? "bg-emerald-50 text-emerald-800"
                                       : src.roi.budget_recommendation === "trim"
-                                      ? "bg-rose-500/15 text-rose-300"
-                                      : "bg-slate-800 text-slate-400"
+                                      ? "bg-rose-50 text-rose-800"
+                                      : "bg-slate-100 text-slate-600"
                                   }`}
                                 >
                                   {src.roi.budget_recommendation === "boost"
@@ -559,19 +559,19 @@ export default function SourcesAndCalibrationPage() {
                             )}
                           </div>
                         ) : (
-                          <span className="text-slate-600 text-[11px]">暂无评价</span>
+                          <span className="text-slate-400 text-[12px]">暂无评价</span>
                         )}
                       </td>
-                      <td className="py-3.5 pr-4 text-slate-400 whitespace-nowrap">
+                      <td className="py-3.5 pr-4 text-slate-600 whitespace-nowrap">
                         <div>{formatRelativeTime(src.last_run_at)}</div>
                         {(activeInterval !== null || adaptive?.total_targets) && (
-                          <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[10px]">
+                          <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[12px]">
                             {activeInterval !== null && (
                               <span
                                 className={`px-1.5 py-0.5 rounded border ${
                                   emptyRuns > 0
-                                    ? "bg-amber-500/10 border-amber-500/30 text-amber-300"
-                                    : "bg-slate-800/80 border-slate-700 text-slate-300"
+                                    ? "bg-amber-50 border-amber-200 text-amber-800"
+                                    : "bg-slate-100 border-slate-200 text-slate-700"
                                 }`}
                                 title={
                                   adaptive?.next_eligible_at
@@ -587,22 +587,22 @@ export default function SourcesAndCalibrationPage() {
                             {typeof adaptive?.rotation_cursor === "number" &&
                               typeof adaptive?.total_targets === "number" &&
                               adaptive.total_targets > 0 && (
-                                <span className="px-1.5 py-0.5 rounded bg-cyan-500/10 border border-cyan-500/30 text-cyan-300 font-mono">
+                                <span className="px-1.5 py-0.5 rounded bg-blue-50 border border-blue-200 text-blue-800 font-mono">
                                   游标 {adaptive.rotation_cursor}/{adaptive.total_targets}
                                 </span>
                               )}
                           </div>
                         )}
                       </td>
-                      <td className="py-3.5 text-right whitespace-nowrap">
+                      <td className="py-3.5 pr-2 text-right whitespace-nowrap">
                         <div className="inline-flex items-center gap-2">
                           <button
                             type="button"
                             onClick={() => openConfigEditor(src)}
-                            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs border transition-colors ${
+                            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[13px] border transition-colors ${
                               isEditing
-                                ? "bg-cyan-500/20 text-cyan-200 border-cyan-500/40"
-                                : "bg-slate-900 text-slate-300 border-slate-700 hover:border-slate-500"
+                                ? "bg-blue-50 text-blue-800 border-blue-300"
+                                : "bg-white text-slate-700 border-slate-200 hover:border-slate-300"
                             }`}
                           >
                             <Settings2 className="w-3 h-3" />
@@ -610,10 +610,10 @@ export default function SourcesAndCalibrationPage() {
                           </button>
                           <button
                             onClick={() => handleToggleSource(src)}
-                            className={`px-3 py-1 rounded-full text-xs font-medium border transition-colors ${
+                            className={`px-3 py-1 rounded-full text-[13px] font-medium border transition-colors ${
                               src.enabled
-                                ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/40 hover:bg-emerald-500/25"
-                                : "bg-slate-800 text-slate-400 border-slate-700 hover:text-slate-200"
+                                ? "bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100"
+                                : "bg-slate-100 text-slate-600 border-slate-200 hover:text-slate-900"
                             }`}
                           >
                             {src.enabled ? "已启用" : "已停用"}
@@ -622,18 +622,18 @@ export default function SourcesAndCalibrationPage() {
                       </td>
                     </tr>
                     {isEditing && (
-                      <tr className="bg-[#090D16]/80">
+                      <tr className="bg-[#F8FAFC]">
                         <td colSpan={7} className="p-4">
                           <div className="space-y-2.5">
-                            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
+                            <div className="flex flex-wrap items-center justify-between gap-2 text-[13px] text-slate-600">
                               <span>
-                                编辑 <code className="text-emerald-300">{src.source_name}</code> 运行参数（常用字段：<code>min_interval_hours</code> 冷却小时数、<code>rotation_batch_size</code> 每批轮换数量、<code>subreddits</code> / <code>appSlugs</code>）
+                                编辑 <code className="text-blue-700 font-semibold">{src.source_name}</code> 运行参数（常用字段：<code>min_interval_hours</code> 冷却小时数、<code>rotation_batch_size</code> 每批轮换数量、<code>subreddits</code> / <code>appSlugs</code>）
                               </span>
                               <div className="flex items-center gap-2">
                                 <button
                                   type="button"
                                   onClick={() => setEditingSource(null)}
-                                  className="px-2.5 py-1 rounded-lg bg-slate-800 text-slate-300 hover:bg-slate-700"
+                                  className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-slate-700 hover:bg-slate-100"
                                 >
                                   取消
                                 </button>
@@ -641,7 +641,7 @@ export default function SourcesAndCalibrationPage() {
                                   type="button"
                                   disabled={savingConfig}
                                   onClick={() => handleSaveSourceConfig(src.source_name)}
-                                  className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold"
+                                  className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-blue-700 hover:bg-blue-800 text-white font-semibold"
                                 >
                                   <Save className="w-3 h-3" />
                                   <span>{savingConfig ? "保存中..." : "保存参数"}</span>
@@ -652,7 +652,7 @@ export default function SourcesAndCalibrationPage() {
                               rows={8}
                               value={configDraftText}
                               onChange={(e) => setConfigDraftText(e.target.value)}
-                              className="w-full p-3 rounded-xl bg-[#070B12] border border-slate-700/80 font-mono text-xs text-slate-200 focus:outline-none focus:border-emerald-500"
+                              className="w-full p-3 rounded-xl bg-white border border-slate-200 font-mono text-[13px] text-slate-900 focus:outline-none focus:border-blue-600"
                             />
                           </div>
                         </td>
@@ -673,19 +673,19 @@ export default function SourcesAndCalibrationPage() {
       />
 
       {/* 1.5 AI Preference Profile (Taste Memory) */}
-      <section className="rounded-2xl bg-[#0F1623] border border-emerald-500/25 p-5 space-y-4">
+      <section className="rounded-2xl bg-white border border-emerald-200 p-5 space-y-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="space-y-1">
             <div className="flex items-center gap-2">
-              <BrainCircuit className="w-4 h-4 text-emerald-400" />
-              <h2 className="text-base font-semibold text-white">
+              <BrainCircuit className="w-4 h-4 text-emerald-700" />
+              <h2 className="text-base font-semibold text-slate-900">
                 AI 选品偏好画像（自进化记忆）
               </h2>
-              <span className="text-[11px] px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+              <span className="text-[13px] px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200">
                 自动注入阶段 1 初筛 + 阶段 2 打分
               </span>
             </div>
-            <p className="text-xs text-slate-400">
+            <p className="text-[13px] text-slate-600">
               系统会结合你标注过理由的 ⭐ 收藏与 👎 毙掉样本自动提炼偏好规则（支持随时手动微调），并在每次打分前通过向量检索匹配最相似的历史正反例。
             </p>
           </div>
@@ -694,7 +694,7 @@ export default function SourcesAndCalibrationPage() {
               type="button"
               disabled={distillingPref}
               onClick={handleDistillPreference}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-cyan-500 hover:bg-cyan-400 disabled:opacity-60 text-slate-950 font-semibold text-xs"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-blue-50 hover:bg-blue-100 border border-blue-200 disabled:opacity-60 text-blue-800 font-semibold text-[13px]"
             >
               {distillingPref ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -707,7 +707,7 @@ export default function SourcesAndCalibrationPage() {
               type="button"
               disabled={savingPref}
               onClick={handleSavePreference}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-slate-950 font-semibold text-xs"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-blue-700 hover:bg-blue-800 disabled:opacity-60 text-white font-semibold text-[13px]"
             >
               <Save className="w-3.5 h-3.5" />
               <span>{savingPref ? "保存中..." : "保存画像"}</span>
@@ -720,15 +720,15 @@ export default function SourcesAndCalibrationPage() {
           value={prefSummaryDraft}
           onChange={(e) => setPrefSummaryDraft(e.target.value)}
           placeholder="点击右上角「一键从反馈提炼」，或直接在此输入你的个人选品原则（例如：偏好 Shopify/Chrome 轻插件、直接省钱防损痛点；排斥重资产企业部署与纯人工外包）"
-          className="w-full p-3 rounded-xl bg-[#090D16] border border-slate-800 text-xs text-slate-200 leading-relaxed focus:outline-none focus:border-emerald-500"
+          className="w-full p-3 rounded-xl bg-[#F8FAFC] border border-slate-200 text-[13px] text-slate-900 leading-relaxed focus:outline-none focus:border-blue-600"
         />
 
         {prefProfile && (
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
-            <div className="p-3 rounded-xl bg-[#090D16] border border-slate-800 space-y-1.5">
-              <div className="font-semibold text-emerald-300">✅ 偏好特征模式</div>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-[13px]">
+            <div className="p-3 rounded-xl bg-[#F8FAFC] border border-slate-200 space-y-1.5">
+              <div className="font-semibold text-emerald-700">✅ 偏好特征模式</div>
               {prefProfile.preferred_patterns?.length ? (
-                <ul className="space-y-1 text-slate-300">
+                <ul className="space-y-1 text-slate-700">
                   {prefProfile.preferred_patterns.map((p, i) => (
                     <li key={i}>• {p}</li>
                   ))}
@@ -737,10 +737,10 @@ export default function SourcesAndCalibrationPage() {
                 <div className="text-slate-500">暂无记录</div>
               )}
             </div>
-            <div className="p-3 rounded-xl bg-[#090D16] border border-slate-800 space-y-1.5">
-              <div className="font-semibold text-rose-300">⛔ 排斥特征模式</div>
+            <div className="p-3 rounded-xl bg-[#F8FAFC] border border-slate-200 space-y-1.5">
+              <div className="font-semibold text-rose-700">⛔ 排斥特征模式</div>
               {prefProfile.rejected_patterns?.length ? (
-                <ul className="space-y-1 text-slate-300">
+                <ul className="space-y-1 text-slate-700">
                   {prefProfile.rejected_patterns.map((p, i) => (
                     <li key={i}>• {p}</li>
                   ))}
@@ -749,8 +749,8 @@ export default function SourcesAndCalibrationPage() {
                 <div className="text-slate-500">暂无记录</div>
               )}
             </div>
-            <div className="p-3 rounded-xl bg-[#090D16] border border-slate-800 space-y-2">
-              <div className="font-semibold text-amber-300">🚫 建议补充屏蔽词</div>
+            <div className="p-3 rounded-xl bg-[#F8FAFC] border border-slate-200 space-y-2">
+              <div className="font-semibold text-amber-800">🚫 建议补充屏蔽词</div>
               {prefProfile.suggested_blacklist?.length ? (
                 <div className="flex flex-wrap gap-1.5">
                   {prefProfile.suggested_blacklist.map((kw) => (
@@ -758,7 +758,7 @@ export default function SourcesAndCalibrationPage() {
                       key={kw}
                       type="button"
                       onClick={() => handleQuickAddBlacklist(kw)}
-                      className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/30 text-[11px] text-amber-200"
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 border border-amber-200 text-[13px] text-amber-900"
                       title="点击一键加入动态黑名单"
                     >
                       <Plus className="w-3 h-3" />
@@ -775,24 +775,24 @@ export default function SourcesAndCalibrationPage() {
       </section>
 
       {/* 1.8 Supply Side Reference Stream */}
-      <section className="rounded-2xl bg-[#0F1623] border border-amber-500/20 p-5 space-y-3">
+      <section className="rounded-2xl bg-white border border-amber-200 p-5 space-y-3 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <Layers className="w-4 h-4 text-amber-400" />
-            <h2 className="text-base font-semibold text-white">
+            <Layers className="w-4 h-4 text-amber-700" />
+            <h2 className="text-base font-semibold text-slate-900">
               供给侧新品参考流（Supply Signals）
             </h2>
-            <span className="text-[11px] px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30">
+            <span className="text-[13px] px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200">
               隔离 AI 漏斗 · 零评分成本
             </span>
           </div>
-          <span className="text-xs text-slate-400">
+          <span className="text-[13px] text-slate-500">
             来自 Product Hunt 等供给侧渠道，仅作竞品/风向参考
           </span>
         </div>
         {supplySignals.length === 0 ? (
-          <div className="py-8 text-center text-xs text-slate-500 border border-dashed border-slate-800 rounded-xl">
-            暂无供给侧参考记录（下次运行采集含 <code className="text-slate-300">role: supply</code> 的源后将自动沉淀于此）
+          <div className="py-8 text-center text-[13px] text-slate-500 border border-dashed border-slate-200 rounded-xl">
+            暂无供给侧参考记录（下次运行采集含 <code className="text-slate-700">role: supply</code> 的源后将自动沉淀于此）
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5 max-h-80 overflow-y-auto pr-1">
@@ -802,21 +802,21 @@ export default function SourcesAndCalibrationPage() {
                 href={sig.url}
                 target="_blank"
                 rel="noreferrer"
-                className="p-3 rounded-xl bg-[#090D16] hover:bg-slate-900 border border-slate-800 hover:border-amber-500/40 transition-colors space-y-1.5"
+                className="p-3 rounded-xl bg-[#F8FAFC] hover:bg-slate-100 border border-slate-200 hover:border-amber-300 transition-colors space-y-1.5"
               >
-                <div className="flex items-center justify-between gap-2 text-[11px] text-slate-400">
-                  <span className="px-1.5 py-0.5 rounded bg-slate-800 text-amber-300 font-mono">
+                <div className="flex items-center justify-between gap-2 text-[13px] text-slate-500">
+                  <span className="px-1.5 py-0.5 rounded bg-white border border-slate-200 text-amber-800 font-mono">
                     {sig.source_platform}
                   </span>
-                  <span className="inline-flex items-center gap-1">
+                  <span className="inline-flex items-center gap-1 tabular-nums">
                     {formatRelativeTime(sig.fetched_at)}
                     <ExternalLink className="w-3 h-3" />
                   </span>
                 </div>
-                <div className="text-xs font-semibold text-slate-100 line-clamp-1">
+                <div className="text-[13px] font-semibold text-slate-900 line-clamp-1">
                   {sig.title}
                 </div>
-                <div className="text-[11px] text-slate-400 line-clamp-2">
+                <div className="text-[13px] text-slate-600 line-clamp-2">
                   {sig.raw_content}
                 </div>
               </a>
@@ -828,10 +828,10 @@ export default function SourcesAndCalibrationPage() {
       {/* 2. Blacklist & Negative Samples */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         {/* Blacklist Management */}
-        <section className="lg:col-span-6 rounded-2xl bg-[#0F1623] border border-slate-800/80 p-5 space-y-4">
+        <section className="lg:col-span-6 rounded-2xl bg-white border border-slate-200 p-5 space-y-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
           <div className="flex items-center gap-2">
-            <Ban className="w-4 h-4 text-rose-400" />
-            <h2 className="text-base font-semibold text-white">
+            <Ban className="w-4 h-4 text-rose-700" />
+            <h2 className="text-base font-semibold text-slate-900">
               动态黑名单（{blacklist.length} 条生效）
             </h2>
           </div>
@@ -842,19 +842,19 @@ export default function SourcesAndCalibrationPage() {
               value={newKeyword}
               onChange={(e) => setNewKeyword(e.target.value)}
               placeholder="新增屏蔽主题（如：纯人工代做）"
-              className="flex-1 px-3 py-2 rounded-lg bg-[#090D16] border border-slate-800 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-emerald-500/50"
+              className="flex-1 px-3 py-2 rounded-lg bg-[#F8FAFC] border border-slate-200 text-[13px] text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-blue-600"
             />
             <input
               type="text"
               value={newReason}
               onChange={(e) => setNewReason(e.target.value)}
               placeholder="原因备注（可选）"
-              className="sm:w-40 px-3 py-2 rounded-lg bg-[#090D16] border border-slate-800 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-emerald-500/50"
+              className="sm:w-40 px-3 py-2 rounded-lg bg-[#F8FAFC] border border-slate-200 text-[13px] text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-blue-600"
             />
             <button
               type="submit"
               disabled={submitting || !newKeyword.trim()}
-              className="inline-flex items-center justify-center gap-1 px-3.5 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 font-semibold text-xs"
+              className="inline-flex items-center justify-center gap-1 px-3.5 py-2 rounded-lg bg-blue-700 hover:bg-blue-800 disabled:opacity-50 text-white font-semibold text-[13px]"
             >
               <Plus className="w-3.5 h-3.5" /> 添加
             </button>
@@ -864,21 +864,21 @@ export default function SourcesAndCalibrationPage() {
             {blacklist.map((rule) => (
               <div
                 key={rule.keyword}
-                className="flex items-center justify-between gap-3 p-3 rounded-xl bg-[#090D16] border border-slate-800"
+                className="flex items-center justify-between gap-3 p-3 rounded-xl bg-[#F8FAFC] border border-slate-200"
               >
                 <div className="min-w-0">
-                  <div className="text-xs font-semibold text-slate-100 truncate">
+                  <div className="text-[13px] font-semibold text-slate-900 truncate">
                     {rule.keyword}
                   </div>
                   {rule.reason && (
-                    <div className="text-[11px] text-slate-400 mt-0.5 truncate">
+                    <div className="text-[13px] text-slate-500 mt-0.5 truncate">
                       {rule.reason}
                     </div>
                   )}
                 </div>
                 <button
                   onClick={() => handleDeleteBlacklist(rule.keyword)}
-                  className="p-1.5 rounded-lg text-slate-500 hover:text-rose-400 hover:bg-rose-500/10 transition-colors shrink-0"
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-rose-700 hover:bg-rose-50 transition-colors shrink-0"
                   title="停用该屏蔽词"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
@@ -889,22 +889,22 @@ export default function SourcesAndCalibrationPage() {
         </section>
 
         {/* Feedback Samples Calibration Pool */}
-        <section className="lg:col-span-6 rounded-2xl bg-[#0F1623] border border-slate-800/80 p-5 space-y-4">
+        <section className="lg:col-span-6 rounded-2xl bg-white border border-slate-200 p-5 space-y-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
-              <ShieldAlert className="w-4 h-4 text-amber-400" />
-              <h2 className="text-base font-semibold text-white">
+              <ShieldAlert className="w-4 h-4 text-amber-700" />
+              <h2 className="text-base font-semibold text-slate-900">
                 正反样本校准池
               </h2>
             </div>
-            <div className="flex items-center gap-1 bg-[#090D16] p-1 rounded-lg border border-slate-800 text-xs">
+            <div className="flex items-center gap-1 bg-[#F1F4F8] p-1 rounded-lg border border-slate-200 text-[13px]">
               <button
                 type="button"
                 onClick={() => setSampleTab("dismissed")}
                 className={`px-2.5 py-1 rounded-md transition-colors ${
                   sampleTab === "dismissed"
-                    ? "bg-rose-500/20 text-rose-200"
-                    : "text-slate-400 hover:text-slate-200"
+                    ? "bg-rose-50 text-rose-800 border border-rose-200 font-medium"
+                    : "text-slate-600 hover:text-slate-900"
                 }`}
               >
                 👎 毙掉反例 ({dismissedSamples.length || negSamples.length})
@@ -914,8 +914,8 @@ export default function SourcesAndCalibrationPage() {
                 onClick={() => setSampleTab("starred")}
                 className={`px-2.5 py-1 rounded-md inline-flex items-center gap-1 transition-colors ${
                   sampleTab === "starred"
-                    ? "bg-emerald-500/20 text-emerald-200"
-                    : "text-slate-400 hover:text-slate-200"
+                    ? "bg-emerald-50 text-emerald-800 border border-emerald-200 font-medium"
+                    : "text-slate-600 hover:text-slate-900"
                 }`}
               >
                 <Star className="w-3 h-3" /> 收藏正例 ({starredSamples.length})
@@ -923,7 +923,7 @@ export default function SourcesAndCalibrationPage() {
             </div>
           </div>
 
-          <p className="text-xs text-slate-400 leading-relaxed">
+          <p className="text-[13px] text-slate-600 leading-relaxed">
             系统会优先通过向量相似度检索出与新机会最接近的 Top 2 正例与 Top 2 反例（连同理由标签与备注）动态注入阶段 2 打分。
           </p>
 
@@ -936,7 +936,7 @@ export default function SourcesAndCalibrationPage() {
                 : negSamples;
             if (activeList.length === 0) {
               return (
-                <div className="py-10 text-center text-xs text-slate-500 border border-dashed border-slate-800 rounded-xl">
+                <div className="py-10 text-center text-[13px] text-slate-500 border border-dashed border-slate-200 rounded-xl">
                   {sampleTab === "starred"
                     ? "暂无收藏正例（点击 ⭐ 收藏并选填理由后会自动出现在这里）"
                     : "当前暂无毙掉反例（当你毙掉卡片并选填理由后会自动出现在这里）"}
@@ -949,23 +949,23 @@ export default function SourcesAndCalibrationPage() {
                   <Link
                     key={ns.id}
                     href={`/opportunities/${ns.id}`}
-                    className="block p-3 rounded-xl bg-[#090D16] hover:bg-slate-900 border border-slate-800 transition-colors space-y-1.5"
+                    className="block p-3 rounded-xl bg-[#F8FAFC] hover:bg-slate-100 border border-slate-200 transition-colors space-y-1.5"
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-semibold text-slate-100 truncate">
+                      <span className="text-[13px] font-semibold text-slate-900 truncate">
                         {ns.title}
                       </span>
                       <span
-                        className={`text-[11px] font-mono px-2 py-0.5 rounded border shrink-0 ${
+                        className={`text-[13px] font-mono px-2 py-0.5 rounded border shrink-0 tabular-nums ${
                           sampleTab === "starred"
-                            ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/30"
-                            : "bg-rose-500/15 text-rose-300 border-rose-500/30"
+                            ? "bg-emerald-50 text-emerald-800 border-emerald-200"
+                            : "bg-rose-50 text-rose-800 border-rose-200"
                         }`}
                       >
                         {ns.total_score}分 · {sampleTab === "starred" ? "已收藏" : "已毙掉"}
                       </span>
                     </div>
-                    <div className="text-[11px] text-slate-400 line-clamp-2">
+                    <div className="text-[13px] text-slate-600 line-clamp-2">
                       {ns.pain_point_summary}
                     </div>
                     {ns.feedback_tags && ns.feedback_tags.length > 0 && (
@@ -973,7 +973,7 @@ export default function SourcesAndCalibrationPage() {
                         {ns.feedback_tags.map((tag) => (
                           <span
                             key={tag}
-                            className="px-1.5 py-0.5 rounded bg-amber-500/10 border border-amber-500/30 text-[10px] text-amber-200"
+                            className="px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200 text-[12px] text-amber-800"
                           >
                             {tag}
                           </span>
@@ -981,7 +981,7 @@ export default function SourcesAndCalibrationPage() {
                       </div>
                     )}
                     {ns.user_notes && (
-                      <div className="text-[11px] text-amber-300">
+                      <div className="text-[13px] text-amber-800">
                         备注：{ns.user_notes}
                       </div>
                     )}
@@ -996,11 +996,11 @@ export default function SourcesAndCalibrationPage() {
       {/* 3. Source Expander Proposals & Rejected Signal Blind Audit (v1.8) */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         {/* Source Expander Agent Proposals */}
-        <section className="lg:col-span-6 rounded-2xl bg-[#0F1623] border border-cyan-500/25 p-5 space-y-4">
+        <section className="lg:col-span-6 rounded-2xl bg-white border border-blue-200 p-5 space-y-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
-              <Wand2 className="w-4 h-4 text-cyan-400" />
-              <h2 className="text-base font-semibold text-white">
+              <Wand2 className="w-4 h-4 text-blue-700" />
+              <h2 className="text-base font-semibold text-slate-900">
                 扩源 Agent 提案箱（{proposals.length} 条待审）
               </h2>
             </div>
@@ -1008,7 +1008,7 @@ export default function SourcesAndCalibrationPage() {
               type="button"
               disabled={generatingProposals}
               onClick={handleGenerateProposals}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 disabled:opacity-60 text-slate-950 font-semibold text-xs"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-700 hover:bg-blue-800 disabled:opacity-60 text-white font-semibold text-[13px]"
             >
               {generatingProposals ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -1018,11 +1018,11 @@ export default function SourcesAndCalibrationPage() {
               <span>{generatingProposals ? "分析生成中..." : "生成扩源提案"}</span>
             </button>
           </div>
-          <p className="text-xs text-slate-400">
+          <p className="text-[13px] text-slate-600">
             结合你近期 ⭐ 收藏与加速主题，外加 WordPress 官方低分高装机插件动态扫描，自动推荐新板块、新关键词与目标插件；点击「采纳」自动写入数据源配置。
           </p>
           {proposals.length === 0 ? (
-            <div className="py-8 text-center text-xs text-slate-500 border border-dashed border-slate-800 rounded-xl">
+            <div className="py-8 text-center text-[13px] text-slate-500 border border-dashed border-slate-200 rounded-xl">
               当前没有待审批的扩源提案，点击右上角「生成扩源提案」即可触发一次扫描。
             </div>
           ) : (
@@ -1030,21 +1030,21 @@ export default function SourcesAndCalibrationPage() {
               {proposals.map((prop) => (
                 <div
                   key={prop.id}
-                  className="p-3 rounded-xl bg-[#090D16] border border-slate-800 flex items-start justify-between gap-3"
+                  className="p-3 rounded-xl bg-[#F8FAFC] border border-slate-200 flex items-start justify-between gap-3"
                 >
                   <div className="space-y-1 min-w-0">
-                    <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                      <span className="px-1.5 py-0.5 rounded bg-slate-800 text-cyan-300 font-mono">
+                    <div className="flex flex-wrap items-center gap-1.5 text-[13px]">
+                      <span className="px-1.5 py-0.5 rounded bg-white border border-slate-200 text-blue-700 font-mono">
                         {prop.target_source_name}
                       </span>
-                      <span className="px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-300 border border-indigo-500/30">
+                      <span className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-800 border border-indigo-200">
                         {prop.proposal_type}
                       </span>
-                      <span className="font-semibold text-emerald-300 font-mono">
+                      <span className="font-semibold text-emerald-700 font-mono">
                         {prop.proposed_value}
                       </span>
                     </div>
-                    <div className="text-[11px] text-slate-400">
+                    <div className="text-[13px] text-slate-600">
                       {prop.rationale}
                     </div>
                   </div>
@@ -1052,7 +1052,7 @@ export default function SourcesAndCalibrationPage() {
                     <button
                       type="button"
                       onClick={() => handleResolveProposal(prop.id, "approve")}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/40 text-xs"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-[13px]"
                       title="采纳并合并写入数据源配置"
                     >
                       <Check className="w-3.5 h-3.5" /> 采纳
@@ -1060,7 +1060,7 @@ export default function SourcesAndCalibrationPage() {
                     <button
                       type="button"
                       onClick={() => handleResolveProposal(prop.id, "reject")}
-                      className="p-1.5 rounded-lg bg-slate-800 hover:bg-rose-500/20 text-slate-400 hover:text-rose-300"
+                      className="p-1.5 rounded-lg bg-white border border-slate-200 hover:bg-rose-50 text-slate-500 hover:text-rose-700"
                       title="忽略"
                     >
                       <X className="w-3.5 h-3.5" />
@@ -1075,26 +1075,26 @@ export default function SourcesAndCalibrationPage() {
         {/* Rejected Signals Blind Audit */}
         <section
           id="audit"
-          className="lg:col-span-6 rounded-2xl bg-[#0F1623] border border-amber-500/25 p-5 space-y-4"
+          className="lg:col-span-6 rounded-2xl bg-white border border-amber-200 p-5 space-y-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)]"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
-              <SearchCheck className="w-4 h-4 text-amber-400" />
-              <h2 className="text-base font-semibold text-white">
+              <SearchCheck className="w-4 h-4 text-amber-700" />
+              <h2 className="text-base font-semibold text-slate-900">
                 淘汰信号盲审抽检（召回评估）
               </h2>
             </div>
             {auditStats && (
-              <span className="text-xs px-2.5 py-1 rounded-lg bg-amber-500/15 text-amber-300 border border-amber-500/35 tabular-nums">
+              <span className="text-[13px] px-2.5 py-1 rounded-lg bg-amber-50 text-amber-800 border border-amber-200 tabular-nums">
                 漏报率 {auditStats.false_negative_rate}%（已审 {auditStats.audited_total} 条 · 误杀 {auditStats.false_negative_count}）
               </span>
             )}
           </div>
-          <p className="text-xs text-slate-400">
+          <p className="text-[13px] text-slate-600">
             随机抽检近期被阶段 1 初筛淘汰的信号。若发现有价值商机被误杀，点「误杀捞回」会自动送回重评并刷新系统漏报率指标。
           </p>
           {auditItems.length === 0 ? (
-            <div className="py-8 text-center text-xs text-slate-500 border border-dashed border-slate-800 rounded-xl">
+            <div className="py-8 text-center text-[13px] text-slate-500 border border-dashed border-slate-200 rounded-xl">
               近期暂无待盲审的淘汰信号。
             </div>
           ) : (
@@ -1102,15 +1102,15 @@ export default function SourcesAndCalibrationPage() {
               {auditItems.map((item) => (
                 <div
                   key={item.id}
-                  className="p-3 rounded-xl bg-[#090D16] border border-slate-800 space-y-2"
+                  className="p-3 rounded-xl bg-[#F8FAFC] border border-slate-200 space-y-2"
                 >
-                  <div className="flex items-center justify-between gap-2 text-[11px]">
+                  <div className="flex items-center justify-between gap-2 text-[13px]">
                     <div className="flex items-center gap-1.5">
-                      <span className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 font-mono">
+                      <span className="px-1.5 py-0.5 rounded bg-white border border-slate-200 text-slate-700 font-mono">
                         {item.source_platform}
                       </span>
                       {item.triage_reject_reason && (
-                        <span className="text-rose-300">
+                        <span className="text-rose-700">
                           拒因：{item.triage_reject_reason}
                         </span>
                       )}
@@ -1119,25 +1119,25 @@ export default function SourcesAndCalibrationPage() {
                       href={item.url}
                       target="_blank"
                       rel="noreferrer"
-                      className="text-cyan-400 hover:underline inline-flex items-center gap-0.5"
+                      className="text-blue-700 hover:underline inline-flex items-center gap-0.5"
                     >
                       原文 <ExternalLink className="w-3 h-3" />
                     </a>
                   </div>
-                  <div className="text-xs font-semibold text-slate-100 line-clamp-1">
+                  <div className="text-[13px] font-semibold text-slate-900 line-clamp-1">
                     {item.title}
                   </div>
-                  <div className="text-[11px] text-slate-400 line-clamp-2">
+                  <div className="text-[13px] text-slate-600 line-clamp-2">
                     {item.content_preview}
                   </div>
                   <div className="flex items-center justify-end gap-2 pt-1">
                     <button
                       type="button"
                       onClick={() => handleAuditSignal(item.id, "true_negative")}
-                      className={`px-2.5 py-1 rounded-lg text-[11px] border ${
+                      className={`px-2.5 py-1 rounded-lg text-[13px] border ${
                         item.audit_verdict === "true_negative"
-                          ? "bg-slate-700 text-white border-slate-500"
-                          : "bg-slate-900 text-slate-300 border-slate-700 hover:bg-slate-800"
+                          ? "bg-slate-800 text-white border-slate-800"
+                          : "bg-white text-slate-700 border-slate-200 hover:bg-slate-100"
                       }`}
                     >
                       确认淘汰
@@ -1145,10 +1145,10 @@ export default function SourcesAndCalibrationPage() {
                     <button
                       type="button"
                       onClick={() => handleAuditSignal(item.id, "false_negative")}
-                      className={`px-2.5 py-1 rounded-lg text-[11px] border ${
+                      className={`px-2.5 py-1 rounded-lg text-[13px] border ${
                         item.audit_verdict === "false_negative"
-                          ? "bg-amber-500/25 text-amber-200 border-amber-400"
-                          : "bg-amber-500/10 text-amber-300 border-amber-500/35 hover:bg-amber-500/20"
+                          ? "bg-amber-600 text-white border-amber-700"
+                          : "bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100"
                       }`}
                     >
                       误杀捞回

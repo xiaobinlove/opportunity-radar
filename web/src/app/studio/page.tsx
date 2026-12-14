@@ -260,13 +260,13 @@ export default function ContentStudioPage() {
     <div className="space-y-6">
       <StickyPageHeader
         title="情报出版工坊 (Content Studio)"
-        titleIcon={<Newspaper className="w-6 h-6 text-emerald-400 shrink-0" />}
+        titleIcon={<Newspaper className="w-6 h-6 text-blue-700 shrink-0" />}
         subtitle="基于向量语义聚类提炼本周 Top 3 商业趋势，一键生成 4 渠道草稿并在人工审核后发布。"
         actions={
           <Link
             href="/digest"
             target="_blank"
-            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-[#0E1523] border border-slate-700/80 text-[13px] font-medium text-slate-200 hover:border-emerald-500/40 hover:text-emerald-300 transition-colors"
+            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-white border border-slate-200 text-[13px] font-medium text-slate-700 hover:border-blue-300 hover:text-blue-700 transition-colors"
           >
             <ExternalLink className="w-3.5 h-3.5" />
             <span>预览公开展示墙 (/digest)</span>
@@ -275,16 +275,16 @@ export default function ContentStudioPage() {
       />
 
       {/* Generator Card */}
-      <section className="rounded-2xl bg-[#0D1424] border border-slate-800/90 p-5 space-y-4">
+      <section className="rounded-2xl bg-white border border-slate-200 p-5 space-y-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
         <div className="flex flex-col lg:flex-row lg:items-end gap-4">
           <div className="w-full lg:w-44">
-            <label className="block text-xs font-medium text-slate-400 mb-1.5">
+            <label className="block text-[13px] font-medium text-slate-600 mb-1.5">
               样本回溯窗口
             </label>
             <select
               value={days}
               onChange={(e) => setDays(Number(e.target.value))}
-              className="w-full px-3 py-2 rounded-xl bg-[#090D16] border border-slate-700/80 text-sm text-slate-100 focus:outline-none focus:border-emerald-500"
+              className="w-full px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-sm text-slate-900 focus:outline-none focus:border-blue-600"
             >
               <option value={7}>最近 7 天（周刊）</option>
               <option value={14}>最近 14 天（双周）</option>
@@ -293,7 +293,7 @@ export default function ContentStudioPage() {
           </div>
 
           <div className="flex-1">
-            <label className="block text-xs font-medium text-slate-400 mb-1.5">
+            <label className="block text-[13px] font-medium text-slate-600 mb-1.5">
               选题焦点（可选）
             </label>
             <input
@@ -301,7 +301,7 @@ export default function ContentStudioPage() {
               value={topic}
               onChange={(e) => setTopic(e.target.value)}
               placeholder="例如：Shopify 合规自动化 / Chrome AI 办公插件 / 独立开发者小微工具"
-              className="w-full px-3.5 py-2 rounded-xl bg-[#090D16] border border-slate-700/80 text-sm text-slate-100 placeholder:text-slate-600 focus:outline-none focus:border-emerald-500"
+              className="w-full px-3.5 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-blue-600"
             />
           </div>
 
@@ -309,7 +309,7 @@ export default function ContentStudioPage() {
             <button
               type="button"
               onClick={selectStarredOpps}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs font-medium text-amber-300 hover:bg-amber-500/20 transition-colors"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-50 border border-amber-200 text-[13px] font-medium text-amber-800 hover:bg-amber-100 transition-colors"
             >
               <Star className="w-3.5 h-3.5" />
               <span>选中星标</span>
@@ -319,7 +319,7 @@ export default function ContentStudioPage() {
               type="button"
               onClick={handleGenerate}
               disabled={generating}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-slate-950 font-semibold text-sm transition-colors"
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-blue-700 hover:bg-blue-800 disabled:opacity-60 text-white font-semibold text-sm transition-colors"
             >
               {generating ? (
                 <Loader2 className="w-4 h-4 animate-spin" />
@@ -333,8 +333,8 @@ export default function ContentStudioPage() {
 
         {/* Optional Candidate Picker */}
         {candidates.length > 0 && (
-          <div className="pt-2 border-t border-slate-800/70">
-            <div className="flex items-center justify-between text-xs text-slate-400 mb-2">
+          <div className="pt-2 border-t border-slate-200">
+            <div className="flex items-center justify-between text-[13px] text-slate-500 mb-2">
               <span>
                 自选入刊商机（已选 {pickedOppIds.length} 条；留空则自动精选近 {days} 天高分与星标样本）
               </span>
@@ -342,7 +342,7 @@ export default function ContentStudioPage() {
                 <button
                   type="button"
                   onClick={() => setPickedOppIds([])}
-                  className="text-slate-400 hover:text-slate-200 underline"
+                  className="text-slate-600 hover:text-slate-900 underline"
                 >
                   清空自选
                 </button>
@@ -356,18 +356,18 @@ export default function ContentStudioPage() {
                     key={opp.id}
                     type="button"
                     onClick={() => toggleOppSelection(opp.id)}
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs border transition-colors ${
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[13px] border transition-colors ${
                       picked
-                        ? "bg-emerald-500/20 border-emerald-500/50 text-emerald-200"
-                        : "bg-[#090D16] border-slate-800 text-slate-400 hover:border-slate-600 hover:text-slate-200"
+                        ? "bg-blue-50 border-blue-300 text-blue-900 font-medium"
+                        : "bg-[#F8FAFC] border-slate-200 text-slate-600 hover:border-slate-300 hover:text-slate-900"
                     }`}
                   >
-                    <span className="font-mono text-[11px] text-emerald-400">
+                    <span className="font-mono text-[13px] text-emerald-700 font-semibold">
                       {opp.total_score}
                     </span>
                     <span className="max-w-[200px] truncate">{opp.title}</span>
                     {opp.user_feedback === "starred" && (
-                      <Star className="w-3 h-3 text-amber-400 fill-amber-400" />
+                      <Star className="w-3 h-3 text-amber-600 fill-amber-500" />
                     )}
                   </button>
                 );
@@ -378,14 +378,14 @@ export default function ContentStudioPage() {
       </section>
 
       {loading ? (
-        <div className="rounded-2xl bg-[#0D1424] border border-slate-800/80 p-12 flex items-center justify-center text-slate-400 gap-2">
-          <Loader2 className="w-5 h-5 animate-spin text-emerald-400" />
+        <div className="rounded-2xl bg-white border border-slate-200 p-12 flex items-center justify-center text-slate-500 gap-2">
+          <Loader2 className="w-5 h-5 animate-spin text-blue-700" />
           <span>加载周报出版物...</span>
         </div>
       ) : editions.length === 0 ? (
-        <div className="rounded-2xl bg-[#0D1424] border border-slate-800/80 p-12 text-center space-y-2">
-          <p className="text-slate-300 font-medium">尚未生成任何周报期数</p>
-          <p className="text-xs text-slate-500">
+        <div className="rounded-2xl bg-white border border-slate-200 p-12 text-center space-y-2">
+          <p className="text-slate-800 font-medium">尚未生成任何周报期数</p>
+          <p className="text-[13px] text-slate-500">
             点击上方「生成本周情报周刊」，系统将自动对近 7 天商机做向量聚类并生成 4 渠道草稿。
           </p>
         </div>
@@ -393,7 +393,7 @@ export default function ContentStudioPage() {
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
           {/* History List */}
           <aside className="lg:col-span-3 space-y-2.5">
-            <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-400 px-1">
+            <h2 className="text-[13px] font-semibold text-slate-600 px-1">
               历史期数 ({editions.length})
             </h2>
             <div className="space-y-2 max-h-[680px] overflow-y-auto pr-1">
@@ -404,37 +404,37 @@ export default function ContentStudioPage() {
                     key={ed.id}
                     type="button"
                     onClick={() => setSelectedId(ed.id)}
-                    className={`w-full text-left p-3.5 rounded-xl border transition-all ${
+                    className={`w-full text-left p-3.5 rounded-xl border transition-colors ${
                       isSelected
-                        ? "bg-emerald-500/10 border-emerald-500/40"
-                        : "bg-[#0D1424] border-slate-800/80 hover:border-slate-700"
+                        ? "bg-blue-50 border-blue-300"
+                        : "bg-white border-slate-200 hover:border-slate-300"
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <span className="font-mono text-xs font-semibold text-emerald-400">
+                      <span className="font-mono text-[13px] font-semibold text-blue-700">
                         {ed.edition_key}
                       </span>
                       <div className="flex items-center gap-1.5">
                         {ed.is_public ? (
-                          <span className="px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300 text-[10px] border border-cyan-500/30">
+                          <span className="px-1.5 py-0.5 rounded bg-blue-100 text-blue-800 text-[12px] border border-blue-200">
                             公开中
                           </span>
                         ) : (
-                          <span className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 text-[10px]">
+                          <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[12px]">
                             草稿
                           </span>
                         )}
                         {ed.published_telegram_at && (
-                          <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 text-[10px]">
+                          <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 text-[12px]">
                             TG已发
                           </span>
                         )}
                       </div>
                     </div>
-                    <div className="text-sm font-medium text-slate-100 mt-1.5 line-clamp-2">
+                    <div className="text-sm font-medium text-slate-900 mt-1.5 line-clamp-2">
                       {ed.title}
                     </div>
-                    <div className="text-[11px] text-slate-500 mt-1.5">
+                    <div className="text-[13px] text-slate-500 mt-1.5 tabular-nums">
                       {formatRelativeTime(ed.created_at)} ·{" "}
                       {ed.opportunity_ids?.length || 0} 条商机
                     </div>
@@ -448,10 +448,10 @@ export default function ContentStudioPage() {
           {activeEdition && (
             <div className="lg:col-span-9 space-y-5">
               {/* Top Meta & Visibility Control */}
-              <div className="rounded-2xl bg-[#0D1424] border border-slate-800/80 p-5 space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-800/80">
-                  <div className="flex items-center gap-2.5 text-xs text-slate-400">
-                    <span className="px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-300 font-mono font-medium">
+              <div className="rounded-2xl bg-white border border-slate-200 p-5 space-y-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
+                <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-200">
+                  <div className="flex items-center gap-2.5 text-[13px] text-slate-500">
+                    <span className="px-2 py-0.5 rounded-md bg-blue-50 text-blue-800 border border-blue-200 font-mono font-medium">
                       {activeEdition.edition_key}
                     </span>
                     <span>回溯 {activeEdition.period_days} 天</span>
@@ -460,7 +460,7 @@ export default function ContentStudioPage() {
                     {activeEdition.published_telegram_at && (
                       <>
                         <span>·</span>
-                        <span className="text-emerald-300">
+                        <span className="text-emerald-700 font-medium">
                           TG 频道已发布 ({formatRelativeTime(activeEdition.published_telegram_at)})
                         </span>
                       </>
@@ -471,10 +471,10 @@ export default function ContentStudioPage() {
                     <button
                       type="button"
                       onClick={handleTogglePublic}
-                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium border transition-colors ${
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-[13px] font-medium border transition-colors ${
                         activeEdition.is_public
-                          ? "bg-cyan-500/15 border-cyan-500/40 text-cyan-200 hover:bg-cyan-500/25"
-                          : "bg-slate-900 border-slate-700 text-slate-300 hover:border-slate-500"
+                          ? "bg-blue-50 border-blue-200 text-blue-800 hover:bg-blue-100"
+                          : "bg-white border-slate-200 text-slate-700 hover:border-slate-300"
                       }`}
                     >
                       {activeEdition.is_public ? (
@@ -494,7 +494,7 @@ export default function ContentStudioPage() {
                       type="button"
                       onClick={handleSave}
                       disabled={saving}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-slate-950 text-xs font-semibold transition-colors"
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-blue-700 hover:bg-blue-800 disabled:opacity-60 text-white text-[13px] font-semibold transition-colors"
                     >
                       {saving ? (
                         <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -508,25 +508,25 @@ export default function ContentStudioPage() {
 
                 <div className="grid grid-cols-1 gap-3">
                   <div>
-                    <label className="block text-xs text-slate-400 mb-1">
+                    <label className="block text-[13px] text-slate-600 mb-1">
                       周报主标题
                     </label>
                     <input
                       type="text"
                       value={editTitle}
                       onChange={(e) => setEditTitle(e.target.value)}
-                      className="w-full px-3.5 py-2 rounded-xl bg-[#090D16] border border-slate-800 text-sm font-medium text-white focus:outline-none focus:border-emerald-500"
+                      className="w-full px-3.5 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-sm font-medium text-slate-900 focus:outline-none focus:border-blue-600"
                     />
                   </div>
                   <div>
-                    <label className="block text-xs text-slate-400 mb-1">
+                    <label className="block text-[13px] text-slate-600 mb-1">
                       导语 / 副标题
                     </label>
                     <input
                       type="text"
                       value={editSubtitle}
                       onChange={(e) => setEditSubtitle(e.target.value)}
-                      className="w-full px-3.5 py-2 rounded-xl bg-[#090D16] border border-slate-800 text-sm text-slate-200 focus:outline-none focus:border-emerald-500"
+                      className="w-full px-3.5 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-sm text-slate-800 focus:outline-none focus:border-blue-600"
                     />
                   </div>
                 </div>
@@ -534,28 +534,28 @@ export default function ContentStudioPage() {
 
               {/* Top 3 Trend Clusters */}
               <div className="space-y-2.5">
-                <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-400 px-1">
-                  <TrendingUp className="w-4 h-4 text-emerald-400" />
+                <div className="flex items-center gap-2 text-[13px] font-semibold text-slate-600 px-1">
+                  <TrendingUp className="w-4 h-4 text-blue-700" />
                   <span>Top {activeEdition.clusters_json?.length || 0} 向量语义趋势聚类</span>
                 </div>
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
                   {(activeEdition.clusters_json || []).map((cl) => (
                     <div
                       key={cl.cluster_index}
-                      className="rounded-xl bg-[#0D1424] border border-slate-800/80 p-4 space-y-2"
+                      className="rounded-xl bg-white border border-slate-200 p-4 space-y-2 shadow-[0_1px_2px_rgba(15,23,42,0.04)]"
                     >
-                      <div className="flex items-center justify-between text-xs">
-                        <span className="px-2 py-0.5 rounded bg-slate-800 text-slate-300">
+                      <div className="flex items-center justify-between text-[13px]">
+                        <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-medium">
                           #{cl.cluster_index} {cl.category}
                         </span>
-                        <span className="font-mono text-emerald-400 font-semibold">
+                        <span className="font-mono text-emerald-700 font-semibold tabular-nums">
                           均分 {cl.avg_score}
                         </span>
                       </div>
-                      <h3 className="text-sm font-semibold text-white">
+                      <h3 className="text-sm font-semibold text-slate-900">
                         {cl.theme}
                       </h3>
-                      <p className="text-xs text-slate-400 leading-relaxed">
+                      <p className="text-[13px] text-slate-600 leading-relaxed">
                         {cl.summary}
                       </p>
                       {cl.opportunity_titles?.length > 0 && (
@@ -563,7 +563,7 @@ export default function ContentStudioPage() {
                           {cl.opportunity_titles.slice(0, 3).map((t, i) => (
                             <span
                               key={i}
-                              className="px-1.5 py-0.5 rounded bg-[#090D16] border border-slate-800 text-[10px] text-slate-400 truncate max-w-full"
+                              className="px-1.5 py-0.5 rounded bg-[#F1F4F8] border border-slate-200 text-[12px] text-slate-600 truncate max-w-full"
                             >
                               {t}
                             </span>
@@ -576,8 +576,8 @@ export default function ContentStudioPage() {
               </div>
 
               {/* 4-Channel Draft Tabs */}
-              <div className="rounded-2xl bg-[#0D1424] border border-slate-800/80 overflow-hidden">
-                <div className="flex flex-wrap border-b border-slate-800/80 bg-[#0A101D] px-3 pt-2.5 gap-1">
+              <div className="rounded-2xl bg-white border border-slate-200 overflow-hidden shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
+                <div className="flex flex-wrap border-b border-slate-200 bg-[#FAFBFC] px-3 pt-2.5 gap-1">
                   {CHANNEL_TABS.map((tab) => {
                     const active = activeTab === tab.key;
                     return (
@@ -585,10 +585,10 @@ export default function ContentStudioPage() {
                         key={tab.key}
                         type="button"
                         onClick={() => setActiveTab(tab.key)}
-                        className={`px-3.5 py-2 text-xs font-medium rounded-t-xl border-b-2 transition-colors ${
+                        className={`px-3.5 py-2 text-[13px] font-medium rounded-t-xl border-b-2 transition-colors ${
                           active
-                            ? "border-emerald-400 text-emerald-300 bg-[#0D1424]"
-                            : "border-transparent text-slate-400 hover:text-slate-200"
+                            ? "border-blue-700 text-blue-800 bg-white font-semibold"
+                            : "border-transparent text-slate-600 hover:text-slate-900"
                         }`}
                       >
                         {tab.label}
@@ -598,19 +598,19 @@ export default function ContentStudioPage() {
                 </div>
 
                 <div className="p-4 space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[13px] text-slate-500">
                     <span>{activeTabMeta.hint}</span>
                     <div className="flex items-center gap-2">
-                      <span className="font-mono text-[11px] text-slate-500">
+                      <span className="font-mono text-[13px] text-slate-500 tabular-nums">
                         {(editDrafts[activeTab] || "").length} 字符
                       </span>
                       <button
                         type="button"
                         onClick={handleCopyChannel}
-                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 transition-colors"
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 transition-colors"
                       >
                         {copiedKey === activeTab ? (
-                          <Check className="w-3.5 h-3.5 text-emerald-400" />
+                          <Check className="w-3.5 h-3.5 text-emerald-700" />
                         ) : (
                           <Copy className="w-3.5 h-3.5" />
                         )}
@@ -628,19 +628,19 @@ export default function ContentStudioPage() {
                         [activeTab]: e.target.value,
                       }))
                     }
-                    className="w-full p-3.5 rounded-xl bg-[#090D16] border border-slate-800 text-sm text-slate-200 font-mono leading-relaxed focus:outline-none focus:border-emerald-500"
+                    className="w-full p-3.5 rounded-xl bg-[#F8FAFC] border border-slate-200 text-sm text-slate-800 font-mono leading-relaxed focus:outline-none focus:border-blue-600"
                   />
 
                   {activeTab === "telegram_html" && (
-                    <div className="pt-2 border-t border-slate-800/80 space-y-3">
+                    <div className="pt-2 border-t border-slate-200 space-y-3">
                       <div className="flex flex-wrap items-center justify-between gap-3">
-                        <div className="text-xs text-slate-400">
+                        <div className="text-[13px] text-slate-500">
                           {hasTelegramChannel ? (
-                            <span className="text-emerald-400">
+                            <span className="text-emerald-700 font-medium">
                               已配置对外频道环境变量 TELEGRAM_CHANNEL_ID（需人工确认后才会发送）
                             </span>
                           ) : (
-                            <span className="text-amber-300">
+                            <span className="text-amber-700">
                               尚未配置 TELEGRAM_CHANNEL_ID，请先在 .env 中设置频道 ID 后再发布
                             </span>
                           )}
@@ -650,7 +650,7 @@ export default function ContentStudioPage() {
                           type="button"
                           disabled={!hasTelegramChannel || publishingTg}
                           onClick={() => setConfirmTgOpen((v) => !v)}
-                          className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-sky-500 hover:bg-sky-400 disabled:opacity-40 text-slate-950 font-semibold text-xs transition-colors"
+                          className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-blue-700 hover:bg-blue-800 disabled:opacity-40 text-white font-semibold text-[13px] transition-colors"
                         >
                           <Send className="w-3.5 h-3.5" />
                           <span>推送到 Telegram 频道</span>
@@ -658,12 +658,12 @@ export default function ContentStudioPage() {
                       </div>
 
                       {confirmTgOpen && (
-                        <div className="rounded-xl bg-sky-950/30 border border-sky-500/40 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                          <div className="text-xs text-sky-100 space-y-0.5">
+                        <div className="rounded-xl bg-blue-50 border border-blue-200 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                          <div className="text-[13px] text-blue-950 space-y-0.5">
                             <p className="font-semibold">
                               确认要将当前草稿发送至公开 / 付费 Telegram 频道吗？
                             </p>
-                            <p className="text-sky-300/80">
+                            <p className="text-blue-800">
                               发送后频道内订阅用户将立即收到通知，消息无法从用户通知栏撤回。
                             </p>
                           </div>
@@ -671,7 +671,7 @@ export default function ContentStudioPage() {
                             <button
                               type="button"
                               onClick={() => setConfirmTgOpen(false)}
-                              className="px-3 py-1.5 rounded-lg bg-slate-800 text-xs text-slate-300 hover:bg-slate-700"
+                              className="px-3 py-1.5 rounded-lg bg-white border border-slate-200 text-[13px] text-slate-700 hover:bg-slate-50"
                             >
                               取消
                             </button>
@@ -679,7 +679,7 @@ export default function ContentStudioPage() {
                               type="button"
                               disabled={publishingTg}
                               onClick={handlePublishTelegram}
-                              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-xs"
+                              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-blue-700 hover:bg-blue-800 text-white font-semibold text-[13px]"
                             >
                               {publishingTg && (
                                 <Loader2 className="w-3.5 h-3.5 animate-spin" />

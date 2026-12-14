@@ -20,16 +20,16 @@ export function ScoreBadge({
 }) {
   const colorCls =
     score >= 85
-      ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/40 shadow-[0_0_16px_rgba(16,185,129,0.18)]"
+      ? "bg-emerald-50 text-emerald-800 border-emerald-200"
       : score >= 75
-      ? "bg-cyan-500/15 text-cyan-300 border-cyan-500/40"
-      : "bg-slate-700/40 text-slate-300 border-slate-600/50";
+      ? "bg-blue-50 text-blue-800 border-blue-200"
+      : "bg-slate-100 text-slate-700 border-slate-200";
 
   const sizeCls =
     size === "lg"
       ? "px-3.5 py-1.5 text-lg font-bold rounded-xl"
       : size === "sm"
-      ? "px-2 py-0.5 text-xs font-semibold rounded-md"
+      ? "px-2 py-0.5 text-[13px] font-semibold rounded-md"
       : "px-2.5 py-1 text-sm font-bold rounded-lg";
 
   return (
@@ -49,17 +49,17 @@ export function PersonalFitBadge({
   if (score === null || score === undefined) return null;
   const colorCls =
     score >= 80
-      ? "bg-indigo-500/20 text-indigo-200 border-indigo-400/50"
+      ? "bg-indigo-50 text-indigo-800 border-indigo-200"
       : score >= 70
-      ? "bg-violet-500/15 text-violet-300 border-violet-500/40"
-      : "bg-slate-800/80 text-slate-400 border-slate-700";
+      ? "bg-violet-50 text-violet-800 border-violet-200"
+      : "bg-slate-100 text-slate-600 border-slate-200";
 
   const sizeCls =
     size === "lg"
       ? "px-3 py-1.5 text-sm font-bold rounded-xl"
       : size === "sm"
-      ? "px-2 py-0.5 text-xs font-semibold rounded-md"
-      : "px-2.5 py-1 text-xs font-semibold rounded-lg";
+      ? "px-2 py-0.5 text-[13px] font-semibold rounded-md"
+      : "px-2.5 py-1 text-[13px] font-semibold rounded-lg";
 
   return (
     <span
@@ -74,19 +74,19 @@ export function PersonalFitBadge({
 const QUADRANT_META: Record<OpportunityQuadrant, { label: string; cls: string }> = {
   priority: {
     label: "🎯 双高必做",
-    cls: "bg-emerald-500/15 text-emerald-300 border-emerald-500/40",
+    cls: "bg-emerald-50 text-emerald-800 border-emerald-200",
   },
   market_only: {
     label: "📈 市场好·适配弱",
-    cls: "bg-amber-500/15 text-amber-300 border-amber-500/35",
+    cls: "bg-amber-50 text-amber-800 border-amber-200",
   },
   niche_fit: {
     label: "🧩 贴合我·偏小众",
-    cls: "bg-indigo-500/15 text-indigo-300 border-indigo-500/35",
+    cls: "bg-indigo-50 text-indigo-800 border-indigo-200",
   },
   skip: {
     label: "⏸️ 双低观望",
-    cls: "bg-slate-800 text-slate-400 border-slate-700",
+    cls: "bg-slate-100 text-slate-600 border-slate-200",
   },
 };
 
@@ -100,7 +100,7 @@ export function QuadrantBadge({
   if (!meta) return null;
   return (
     <span
-      className={`inline-flex items-center px-2 py-0.5 rounded-md text-xs font-medium border ${meta.cls}`}
+      className={`inline-flex items-center px-2 py-0.5 rounded-md text-[13px] font-medium border ${meta.cls}`}
     >
       {meta.label}
     </span>
@@ -110,15 +110,15 @@ export function QuadrantBadge({
 const TRACK_META: Record<OpportunityTrack, { label: string; cls: string }> = {
   early_bird: {
     label: "🌱 早鸟新秀",
-    cls: "bg-emerald-500/15 text-emerald-300 border-emerald-500/35",
+    cls: "bg-emerald-50 text-emerald-800 border-emerald-200",
   },
   rising_wave: {
     label: "🌊 起势微赛道",
-    cls: "bg-cyan-500/15 text-cyan-300 border-cyan-500/35",
+    cls: "bg-blue-50 text-blue-800 border-blue-200",
   },
   oss_workflow: {
     label: "⚡ 开源/工作流转网页",
-    cls: "bg-violet-500/15 text-violet-300 border-violet-500/35",
+    cls: "bg-indigo-50 text-indigo-800 border-indigo-200",
   },
 };
 
@@ -132,7 +132,7 @@ export function TrackBadge({
   if (!meta) return null;
   return (
     <span
-      className={`inline-flex items-center px-2 py-0.5 rounded-md text-xs font-medium border ${meta.cls}`}
+      className={`inline-flex items-center px-2 py-0.5 rounded-md text-[13px] font-medium border ${meta.cls}`}
     >
       {meta.label}
     </span>
@@ -142,15 +142,15 @@ export function TrackBadge({
 const EVIDENCE_TIER_META: Record<EvidenceTier, { label: string; cls: string }> = {
   verified_revenue: {
     label: "🟢 真实收入披露",
-    cls: "bg-emerald-500/15 text-emerald-300 border-emerald-500/35",
+    cls: "bg-emerald-50 text-emerald-800 border-emerald-200",
   },
   traffic_or_traction: {
     label: "🟡 流量热度佐证",
-    cls: "bg-amber-500/15 text-amber-300 border-amber-500/35",
+    cls: "bg-amber-50 text-amber-800 border-amber-200",
   },
   inferred_hypothesis: {
     label: "🟠 纯推测假设",
-    cls: "bg-orange-500/15 text-orange-300 border-orange-500/35",
+    cls: "bg-orange-50 text-orange-800 border-orange-200",
   },
 };
 
@@ -164,7 +164,7 @@ export function EvidenceTierBadge({
   if (!meta) return null;
   return (
     <span
-      className={`inline-flex items-center px-2 py-0.5 rounded-md text-xs font-medium border ${meta.cls}`}
+      className={`inline-flex items-center px-2 py-0.5 rounded-md text-[13px] font-medium border ${meta.cls}`}
       title="商业证据可信度等级"
     >
       {meta.label}
@@ -175,15 +175,15 @@ export function EvidenceTierBadge({
 const FREE_CEILING_META: Record<FreeCeilingVerdict, { label: string; cls: string }> = {
   no_good_free: {
     label: "✅ 无像样免费竞品",
-    cls: "bg-emerald-500/15 text-emerald-300 border-emerald-500/35",
+    cls: "bg-emerald-50 text-emerald-800 border-emerald-200",
   },
   free_has_clear_gap: {
     label: "⚠️ 免费版有硬伤",
-    cls: "bg-amber-500/15 text-amber-300 border-amber-500/35",
+    cls: "bg-amber-50 text-amber-800 border-amber-200",
   },
   free_good_enough_kill: {
     label: "🛑 免费竞品已够用",
-    cls: "bg-rose-500/15 text-rose-300 border-rose-500/40",
+    cls: "bg-rose-50 text-rose-800 border-rose-200",
   },
 };
 
@@ -197,7 +197,7 @@ export function FreeCeilingBadge({
   if (!meta) return null;
   return (
     <span
-      className={`inline-flex items-center px-2 py-0.5 rounded-md text-xs font-medium border ${meta.cls}`}
+      className={`inline-flex items-center px-2 py-0.5 rounded-md text-[13px] font-medium border ${meta.cls}`}
       title="免费且够用竞品天花板核查结果"
     >
       {meta.label}
@@ -207,7 +207,7 @@ export function FreeCeilingBadge({
 
 export function ResonanceBadge() {
   return (
-    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-medium bg-amber-500/15 text-amber-300 border border-amber-500/35">
+    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[13px] font-medium bg-amber-50 text-amber-800 border border-amber-200">
       🔥 跨平台共振
     </span>
   );
@@ -216,26 +216,26 @@ export function ResonanceBadge() {
 const FEEDBACK_META: Record<UserFeedback, { label: string; cls: string }> = {
   unreviewed: {
     label: "待评估",
-    cls: "bg-slate-800 text-slate-300 border-slate-700",
+    cls: "bg-slate-100 text-slate-700 border-slate-200",
   },
   starred: {
     label: "⭐ 已收藏",
-    cls: "bg-emerald-500/15 text-emerald-300 border-emerald-500/35",
+    cls: "bg-emerald-50 text-emerald-800 border-emerald-200",
   },
   archived: {
     label: "已归档",
-    cls: "bg-indigo-500/15 text-indigo-300 border-indigo-500/35",
+    cls: "bg-indigo-50 text-indigo-800 border-indigo-200",
   },
   dismissed: {
     label: "👎 已毙掉",
-    cls: "bg-rose-500/15 text-rose-300 border-rose-500/35",
+    cls: "bg-rose-50 text-rose-800 border-rose-200",
   },
 };
 
 export function FeedbackBadge({ feedback }: { feedback: UserFeedback }) {
   const meta = FEEDBACK_META[feedback] || FEEDBACK_META.unreviewed;
   return (
-    <span className={`inline-flex items-center px-2 py-0.5 rounded-md text-xs font-medium border ${meta.cls}`}>
+    <span className={`inline-flex items-center px-2 py-0.5 rounded-md text-[13px] font-medium border ${meta.cls}`}>
       {meta.label}
     </span>
   );
@@ -252,15 +252,15 @@ export const WORKFLOW_STAGE_LABELS: Record<WorkflowStage, string> = {
 export function WorkflowStageBadge({ stage }: { stage: WorkflowStage }) {
   const cls =
     stage === "researching"
-      ? "bg-cyan-500/15 text-cyan-300 border-cyan-500/35"
+      ? "bg-blue-50 text-blue-800 border-blue-200"
       : stage === "validating"
-      ? "bg-amber-500/15 text-amber-300 border-amber-500/35"
+      ? "bg-amber-50 text-amber-800 border-amber-200"
       : stage === "launched"
-      ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/35"
-      : "bg-slate-800/90 text-slate-400 border-slate-700";
+      ? "bg-emerald-50 text-emerald-800 border-emerald-200"
+      : "bg-slate-100 text-slate-600 border-slate-200";
 
   return (
-    <span className={`inline-flex items-center px-2 py-0.5 rounded-md text-xs font-medium border ${cls}`}>
+    <span className={`inline-flex items-center px-2 py-0.5 rounded-md text-[13px] font-medium border ${cls}`}>
       {WORKFLOW_STAGE_LABELS[stage] || stage}
     </span>
   );

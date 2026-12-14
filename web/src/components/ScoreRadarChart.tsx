@@ -178,7 +178,7 @@ export function ScoreRadarChart({ scores }: { scores: OpportunityScores }) {
                 key={lv}
                 points={pts}
                 fill="none"
-                stroke="#1E293B"
+                stroke="#CBD5E1"
                 strokeWidth="1"
               />
             );
@@ -195,7 +195,7 @@ export function ScoreRadarChart({ scores }: { scores: OpportunityScores }) {
                   y1={cy}
                   x2={outer.x}
                   y2={outer.y}
-                  stroke="#1E293B"
+                  stroke="#CBD5E1"
                   strokeWidth="1"
                 />
                 <text
@@ -203,7 +203,7 @@ export function ScoreRadarChart({ scores }: { scores: OpportunityScores }) {
                   y={labelPt.y}
                   textAnchor="middle"
                   dominantBaseline="middle"
-                  className="fill-slate-400 text-[10px] font-medium"
+                  className="fill-slate-600 text-[11px] font-medium"
                 >
                   {axis.shortLabel}
                 </text>
@@ -214,8 +214,8 @@ export function ScoreRadarChart({ scores }: { scores: OpportunityScores }) {
           {/* Filled radar area */}
           <polygon
             points={dataPolygon}
-            fill="rgba(16, 185, 129, 0.22)"
-            stroke="#10B981"
+            fill="rgba(29, 78, 216, 0.14)"
+            stroke="#1D4ED8"
             strokeWidth="2"
             strokeLinejoin="round"
           />
@@ -227,8 +227,8 @@ export function ScoreRadarChart({ scores }: { scores: OpportunityScores }) {
               cx={p.x}
               cy={p.y}
               r="3.5"
-              fill="#34D399"
-              stroke="#090D16"
+              fill="#1D4ED8"
+              stroke="#FFFFFF"
               strokeWidth="1.5"
             />
           ))}
@@ -241,15 +241,15 @@ export function ScoreRadarChart({ scores }: { scores: OpportunityScores }) {
           const pct = Math.round((axis.value / axis.max) * 100);
           return (
             <div key={axis.key} className="space-y-1">
-              <div className="flex items-center justify-between text-xs">
-                <span className="text-slate-300">{axis.label}</span>
-                <span className="font-mono tabular-nums text-slate-200">
+              <div className="flex items-center justify-between text-[13px]">
+                <span className="text-slate-700">{axis.label}</span>
+                <span className="font-mono tabular-nums text-slate-900 font-medium">
                   {axis.value} / {axis.max}
                 </span>
               </div>
-              <div className="h-1.5 rounded-full bg-slate-800 overflow-hidden">
+              <div className="h-1.5 rounded-full bg-slate-200 overflow-hidden">
                 <div
-                  className="h-full rounded-full bg-gradient-to-r from-cyan-500 to-emerald-400 transition-all"
+                  className="h-full rounded-full bg-gradient-to-r from-blue-600 to-emerald-600 transition-[width] duration-200"
                   style={{ width: `${Math.min(100, Math.max(0, pct))}%` }}
                 />
               </div>

@@ -10,10 +10,10 @@ const config: Config = {
     extend: {
       colors: {
         radar: {
-          bg: "#080C14",
-          surface: "#0E1523",
-          elevated: "#141E31",
-          border: "#1E293B",
+          bg: "#F5F6F8",
+          surface: "#FFFFFF",
+          elevated: "#EEF1F6",
+          border: "#E2E6ED",
         },
       },
       fontFamily: {

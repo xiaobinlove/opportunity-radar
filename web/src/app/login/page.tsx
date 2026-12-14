@@ -50,17 +50,17 @@ export default function LoginPage() {
   };
 
   return (
-    <div className="min-h-screen bg-[#070B12] text-slate-100 flex items-center justify-center p-4">
+    <div className="min-h-screen bg-[#F5F6F8] text-slate-900 flex items-center justify-center p-4">
       <div className="w-full max-w-md space-y-6">
         <div className="text-center space-y-3">
-          <div className="w-14 h-14 mx-auto rounded-2xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400 shadow-lg shadow-emerald-950/30">
+          <div className="w-14 h-14 mx-auto rounded-2xl bg-blue-700 text-white flex items-center justify-center shadow-lg shadow-blue-700/15">
             <Radar className="w-7 h-7" />
           </div>
           <div>
-            <h1 className="text-2xl font-bold tracking-tight text-white">
+            <h1 className="text-2xl font-bold tracking-tight text-slate-900">
               Opportunity Radar
             </h1>
-            <p className="text-[13px] text-slate-400 mt-1">
+            <p className="text-[13px] text-slate-600 mt-1">
               微工具与垂直 SaaS 商业情报指挥中心 · {formatAppVersion()}
             </p>
           </div>
@@ -68,14 +68,14 @@ export default function LoginPage() {
 
         <form
           onSubmit={handleSubmit}
-          className="rounded-2xl bg-[#0D1424] border border-slate-800/90 p-6 sm:p-7 space-y-5 shadow-2xl"
+          className="rounded-2xl bg-white border border-slate-200 p-6 sm:p-7 space-y-5 shadow-xl shadow-slate-900/5"
         >
           <div className="space-y-1.5">
             <label
               htmlFor="admin-password"
-              className="flex items-center gap-1.5 text-xs font-medium text-slate-300"
+              className="flex items-center gap-1.5 text-[13px] font-medium text-slate-700"
             >
-              <Lock className="w-3.5 h-3.5 text-emerald-400" />
+              <Lock className="w-3.5 h-3.5 text-blue-700" />
               <span>管理台访问密码</span>
             </label>
             <input
@@ -85,12 +85,12 @@ export default function LoginPage() {
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               placeholder="请输入 .env 中配置的 ADMIN_PASSWORD"
-              className="w-full px-3.5 py-2.5 rounded-xl bg-[#070B12] border border-slate-700/80 text-sm text-white placeholder:text-slate-600 focus:outline-none focus:border-emerald-500"
+              className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-blue-600"
             />
           </div>
 
           {error && (
-            <div className="rounded-xl bg-rose-950/40 border border-rose-500/40 px-3.5 py-2.5 text-xs text-rose-200">
+            <div className="rounded-xl bg-rose-50 border border-rose-200 px-3.5 py-2.5 text-[13px] text-rose-800">
               {error}
             </div>
           )}
@@ -98,7 +98,7 @@ export default function LoginPage() {
           <button
             type="submit"
             disabled={loading}
-            className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-slate-950 font-semibold text-sm transition-colors"
+            className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-blue-700 hover:bg-blue-800 disabled:opacity-60 text-white font-semibold text-sm transition-colors"
           >
             {loading ? (
               <Loader2 className="w-4 h-4 animate-spin" />
@@ -112,7 +112,7 @@ export default function LoginPage() {
         <div className="text-center">
           <Link
             href="/digest"
-            className="inline-flex items-center gap-1.5 text-xs text-slate-400 hover:text-emerald-300 transition-colors"
+            className="inline-flex items-center gap-1.5 text-[13px] text-slate-600 hover:text-blue-700 transition-colors"
           >
             <Globe className="w-3.5 h-3.5" />
             <span>直接浏览公开商机情报展示墙 (/digest)</span>

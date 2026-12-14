@@ -3,14 +3,16 @@
 @tailwind utilities;
 
 :root {
-  color-scheme: dark;
-  --radar-bg: #080c14;
-  --radar-surface: #0e1523;
-  --radar-elevated: #141e31;
-  --radar-border: #1e293b;
-  --radar-text: #f1f5f9;
-  --radar-muted: #94a3b8;
-  --radar-accent: #10b981;
+  color-scheme: light;
+  --radar-bg: #f5f6f8;
+  --radar-surface: #ffffff;
+  --radar-elevated: #eef1f6;
+  --radar-sidebar: #fafbfc;
+  --radar-border: #e2e6ed;
+  --radar-text: #0f172a;
+  --radar-muted: #64748b;
+  --radar-accent: #1d4ed8;
+  --radar-emerald: #047857;
 }
 
 body {
@@ -30,10 +32,10 @@ body {
 
 @keyframes radar-anchor-flash {
   0% {
-    box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.75), 0 12px 32px rgba(16, 185, 129, 0.14);
+    box-shadow: 0 0 0 2px rgba(29, 78, 216, 0.55), 0 12px 28px rgba(29, 78, 216, 0.14);
   }
   100% {
-    box-shadow: 0 0 0 0 rgba(16, 185, 129, 0);
+    box-shadow: 0 0 0 0 rgba(29, 78, 216, 0);
   }
 }
 
@@ -52,7 +54,7 @@ body {
   }
 }
 
-/* Custom sleek dark scrollbar */
+/* Custom architectural scrollbar */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
@@ -63,10 +65,10 @@ body {
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #1e293b;
+  background: #cbd5e1;
   border-radius: 9999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #334155;
+  background: #94a3b8;
 }

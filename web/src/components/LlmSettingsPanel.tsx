@@ -217,8 +217,8 @@ export function LlmSettingsPanel({
 
   if (loading) {
     return (
-      <div className="rounded-2xl bg-[#0F1623] border border-slate-800/80 p-5 flex items-center gap-2 text-xs text-slate-400">
-        <Loader2 className="w-4 h-4 animate-spin text-emerald-400" />
+      <div className="rounded-2xl bg-white border border-slate-200 p-5 flex items-center gap-2 text-[13px] text-slate-600">
+        <Loader2 className="w-4 h-4 animate-spin text-blue-700" />
         <span>正在读取 AI 模型引擎配置...</span>
       </div>
     );
@@ -277,20 +277,20 @@ export function LlmSettingsPanel({
   };
 
   return (
-    <section className="rounded-2xl bg-[#0F1623] border border-slate-800/80 p-5 space-y-5">
+    <section className="rounded-2xl bg-white border border-slate-200 p-5 space-y-5 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
       {/* Header */}
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-4 border-b border-slate-800/80">
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-4 border-b border-slate-200">
         <div className="space-y-1">
           <div className="flex flex-wrap items-center gap-2">
-            <Cpu className="w-4 h-4 text-emerald-400" />
-            <h2 className="text-base font-semibold text-white">
+            <Cpu className="w-4 h-4 text-blue-700" />
+            <h2 className="text-base font-semibold text-slate-900">
               AI 模型引擎切换
             </h2>
-            <span className="px-2 py-0.5 rounded-full text-[11px] font-mono bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+            <span className="px-2.5 py-0.5 rounded-full text-[13px] font-mono bg-emerald-50 text-emerald-800 border border-emerald-200">
               当前生效：{configData?.llm_triage_model} / {configData?.llm_scorer_model}
             </span>
           </div>
-          <p className="text-xs text-slate-400">
+          <p className="text-[13px] text-slate-600">
             支持在 Gemini 4 与 ChatGPT 中转站（Responses API）间一键热切换，保存后即时生效并写入数据库。
           </p>
         </div>
@@ -299,15 +299,15 @@ export function LlmSettingsPanel({
           {providerBadges.map((b) => (
             <span
               key={b.key}
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] border ${
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[13px] border ${
                 b.ok
-                  ? "bg-slate-900/90 border-slate-700 text-slate-200"
-                  : "bg-slate-950/60 border-slate-800/80 text-slate-500"
+                  ? "bg-slate-50 border-slate-200 text-slate-800"
+                  : "bg-slate-50/50 border-slate-200 text-slate-400"
               }`}
             >
               <span
                 className={`w-1.5 h-1.5 rounded-full ${
-                  b.ok ? "bg-emerald-400" : "bg-slate-600"
+                  b.ok ? "bg-emerald-600" : "bg-slate-300"
                 }`}
               />
               {b.name}：{b.ok ? "已配置" : "未配置"}
@@ -319,8 +319,8 @@ export function LlmSettingsPanel({
       {/* Presets */}
       {configData?.presets && configData.presets.length > 0 && (
         <div className="space-y-2">
-          <div className="text-xs font-medium text-slate-300 flex items-center gap-1.5">
-            <Sparkles className="w-3.5 h-3.5 text-amber-400" />
+          <div className="text-[13px] font-medium text-slate-700 flex items-center gap-1.5">
+            <Sparkles className="w-3.5 h-3.5 text-amber-600" />
             <span>一键方案预设</span>
           </div>
           <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
@@ -343,16 +343,16 @@ export function LlmSettingsPanel({
                   type="button"
                   disabled={!isConfigured}
                   onClick={() => applyPreset(preset)}
-                  className={`p-3 rounded-xl border text-left transition-all ${
+                  className={`p-3 rounded-xl border text-left transition-colors ${
                     isSelected
-                      ? "bg-emerald-500/15 border-emerald-500/50 text-emerald-100"
+                      ? "bg-blue-50 border-blue-300 text-blue-950"
                       : isConfigured
-                      ? "bg-slate-950/60 border-slate-800 hover:border-slate-700 text-slate-200"
-                      : "bg-slate-950/30 border-slate-800/50 text-slate-500 opacity-60 cursor-not-allowed"
+                      ? "bg-[#F8FAFC] border-slate-200 hover:border-slate-300 text-slate-800"
+                      : "bg-slate-50 border-slate-200 text-slate-400 opacity-60 cursor-not-allowed"
                   }`}
                 >
-                  <div className="text-xs font-semibold">{preset.name}</div>
-                  <div className="text-[11px] text-slate-400 mt-1 line-clamp-2">
+                  <div className="text-[13px] font-semibold">{preset.name}</div>
+                  <div className="text-[13px] text-slate-500 mt-1 line-clamp-2">
                     {preset.description}
                   </div>
                 </button>
@@ -363,11 +363,11 @@ export function LlmSettingsPanel({
       )}
 
       {/* Detail Config */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 p-4 rounded-xl bg-slate-950/60 border border-slate-800/80">
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 p-4 rounded-xl bg-[#F8FAFC] border border-slate-200">
         {/* Provider & Wire API */}
         <div className="space-y-3">
           <div>
-            <label className="block text-xs text-slate-400 mb-1.5">
+            <label className="block text-[13px] text-slate-600 mb-1.5">
               模型提供方（Provider）
             </label>
             <select
@@ -375,7 +375,7 @@ export function LlmSettingsPanel({
               onChange={(e) =>
                 handleProviderChange(e.target.value as LlmProviderType)
               }
-              className="w-full px-3 py-2 rounded-lg bg-[#0F1623] border border-slate-700 text-xs text-white focus:outline-none focus:border-emerald-500/60"
+              className="w-full px-3 py-2 rounded-lg bg-white border border-slate-200 text-[13px] text-slate-900 focus:outline-none focus:border-blue-600"
             >
               <option value="gemini">Google Gemini 官方 (gemini)</option>
               <option value="openai_compatible">
@@ -387,7 +387,7 @@ export function LlmSettingsPanel({
 
           {provider === "openai_compatible" && (
             <div className="space-y-2">
-              <label className="block text-xs text-slate-400">
+              <label className="block text-[13px] text-slate-600">
                 中转站接口协议（Wire API）
               </label>
               <div className="grid grid-cols-2 gap-2">
@@ -401,10 +401,10 @@ export function LlmSettingsPanel({
                     key={w.id}
                     type="button"
                     onClick={() => setWireApi(w.id)}
-                    className={`px-2.5 py-1.5 rounded-lg text-[11px] font-medium border ${
+                    className={`px-2.5 py-1.5 rounded-lg text-[13px] font-medium border transition-colors ${
                       wireApi === w.id
-                        ? "bg-cyan-500/20 border-cyan-500/50 text-cyan-200"
-                        : "bg-[#0F1623] border-slate-800 text-slate-400 hover:text-slate-200"
+                        ? "bg-blue-50 border-blue-300 text-blue-800"
+                        : "bg-white border-slate-200 text-slate-600 hover:text-slate-900"
                     }`}
                   >
                     {w.label}
@@ -415,10 +415,10 @@ export function LlmSettingsPanel({
                 type="button"
                 onClick={handleLoadProxyModels}
                 disabled={loadingModels}
-                className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[11px] text-cyan-300"
+                className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-white hover:bg-slate-100 border border-slate-200 text-[13px] text-blue-700 font-medium transition-colors"
               >
                 <RefreshCw
-                  className={`w-3 h-3 ${loadingModels ? "animate-spin" : ""}`}
+                  className={`w-3.5 h-3.5 ${loadingModels ? "animate-spin" : ""}`}
                 />
                 <span>拉取中转站 /v1/models 实时列表</span>
               </button>
@@ -430,19 +430,19 @@ export function LlmSettingsPanel({
         <div className="space-y-3">
           <div>
             <div className="flex items-center justify-between mb-1.5">
-              <label className="text-xs text-slate-400">
+              <label className="text-[13px] text-slate-600">
                 阶段 1 初筛模型（Triage）
               </label>
               <button
                 type="button"
                 onClick={() => handleTest("triage")}
                 disabled={testingTarget !== null}
-                className="inline-flex items-center gap-1 text-[11px] text-cyan-300 hover:text-cyan-200 disabled:opacity-50"
+                className="inline-flex items-center gap-1 text-[13px] text-blue-700 hover:text-blue-900 font-medium disabled:opacity-50"
               >
                 {testingTarget === "triage" ? (
-                  <Loader2 className="w-3 h-3 animate-spin" />
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
                 ) : (
-                  <FlaskConical className="w-3 h-3" />
+                  <FlaskConical className="w-3.5 h-3.5" />
                 )}
                 <span>测试连通</span>
               </button>
@@ -450,7 +450,7 @@ export function LlmSettingsPanel({
             <select
               value={triageModel}
               onChange={(e) => setTriageModel(e.target.value)}
-              className="w-full px-3 py-2 rounded-lg bg-[#0F1623] border border-slate-700 text-xs font-mono text-white focus:outline-none focus:border-emerald-500/60"
+              className="w-full px-3 py-2 rounded-lg bg-white border border-slate-200 text-[13px] font-mono text-slate-900 focus:outline-none focus:border-blue-600"
             >
               {triageOptions.map((m) => (
                 <option key={`t-${m}`} value={m}>
@@ -461,7 +461,7 @@ export function LlmSettingsPanel({
           </div>
 
           <div>
-            <label className="block text-xs text-slate-400 mb-1.5">
+            <label className="block text-[13px] text-slate-600 mb-1.5">
               初筛思考强度
             </label>
             <select
@@ -469,7 +469,7 @@ export function LlmSettingsPanel({
               onChange={(e) =>
                 setTriageEffort(e.target.value as ReasoningEffortType)
               }
-              className="w-full px-3 py-2 rounded-lg bg-[#0F1623] border border-slate-700 text-xs text-slate-200 focus:outline-none focus:border-emerald-500/60"
+              className="w-full px-3 py-2 rounded-lg bg-white border border-slate-200 text-[13px] text-slate-800 focus:outline-none focus:border-blue-600"
             >
               {EFFORT_OPTIONS.map((opt) => (
                 <option key={opt.value} value={opt.value}>
@@ -484,19 +484,19 @@ export function LlmSettingsPanel({
         <div className="space-y-3">
           <div>
             <div className="flex items-center justify-between mb-1.5">
-              <label className="text-xs text-slate-400">
+              <label className="text-[13px] text-slate-600">
                 阶段 2 深评 / 研报模型（Scorer）
               </label>
               <button
                 type="button"
                 onClick={() => handleTest("scorer")}
                 disabled={testingTarget !== null}
-                className="inline-flex items-center gap-1 text-[11px] text-cyan-300 hover:text-cyan-200 disabled:opacity-50"
+                className="inline-flex items-center gap-1 text-[13px] text-blue-700 hover:text-blue-900 font-medium disabled:opacity-50"
               >
                 {testingTarget === "scorer" ? (
-                  <Loader2 className="w-3 h-3 animate-spin" />
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
                 ) : (
-                  <FlaskConical className="w-3 h-3" />
+                  <FlaskConical className="w-3.5 h-3.5" />
                 )}
                 <span>测试连通</span>
               </button>
@@ -504,7 +504,7 @@ export function LlmSettingsPanel({
             <select
               value={scorerModel}
               onChange={(e) => setScorerModel(e.target.value)}
-              className="w-full px-3 py-2 rounded-lg bg-[#0F1623] border border-slate-700 text-xs font-mono text-white focus:outline-none focus:border-emerald-500/60"
+              className="w-full px-3 py-2 rounded-lg bg-white border border-slate-200 text-[13px] font-mono text-slate-900 focus:outline-none focus:border-blue-600"
             >
               {scorerOptions.map((m) => (
                 <option key={`s-${m}`} value={m}>
@@ -515,7 +515,7 @@ export function LlmSettingsPanel({
           </div>
 
           <div>
-            <label className="block text-xs text-slate-400 mb-1.5">
+            <label className="block text-[13px] text-slate-600 mb-1.5">
               深评思考强度
             </label>
             <select
@@ -523,7 +523,7 @@ export function LlmSettingsPanel({
               onChange={(e) =>
                 setScorerEffort(e.target.value as ReasoningEffortType)
               }
-              className="w-full px-3 py-2 rounded-lg bg-[#0F1623] border border-slate-700 text-xs text-slate-200 focus:outline-none focus:border-emerald-500/60"
+              className="w-full px-3 py-2 rounded-lg bg-white border border-slate-200 text-[13px] text-slate-800 focus:outline-none focus:border-blue-600"
             >
               {EFFORT_OPTIONS.map((opt) => (
                 <option key={opt.value} value={opt.value}>
@@ -538,31 +538,31 @@ export function LlmSettingsPanel({
       {/* Live Test Output */}
       {testResult && (
         <div
-          className={`p-3.5 rounded-xl border text-xs flex flex-col gap-1 ${
+          className={`p-3.5 rounded-xl border text-[13px] flex flex-col gap-1 ${
             testResult.ok
-              ? "bg-emerald-950/35 border-emerald-500/40 text-emerald-200"
-              : "bg-rose-950/35 border-rose-500/40 text-rose-200"
+              ? "bg-emerald-50 border-emerald-200 text-emerald-900"
+              : "bg-rose-50 border-rose-200 text-rose-900"
           }`}
         >
           <div className="flex flex-wrap items-center justify-between gap-2 font-medium">
             <span className="inline-flex items-center gap-1.5">
               {testResult.ok ? (
-                <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+                <CheckCircle2 className="w-4 h-4 text-emerald-700" />
               ) : (
-                <AlertCircle className="w-4 h-4 text-rose-400" />
+                <AlertCircle className="w-4 h-4 text-rose-700" />
               )}
               <span>
                 {testResult.model}（{testResult.wire_api}）
                 {testResult.ok ? " 测试通过" : " 测试失败"}
               </span>
             </span>
-            <span className="font-mono text-[11px] opacity-80">
+            <span className="font-mono text-[13px] tabular-nums opacity-85">
               {testResult.latency_ms} ms · in={testResult.usage.prompt_tokens} /
               out={testResult.usage.completion_tokens} · $
               {testResult.usage.estimated_cost_usd}
             </span>
           </div>
-          <div className="text-[11px] opacity-90 break-all">
+          <div className="text-[13px] opacity-90 break-all">
             {testResult.ok ? testResult.note : testResult.error}
           </div>
         </div>
@@ -570,9 +570,9 @@ export function LlmSettingsPanel({
 
       {/* Footer */}
       <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-        <div className="text-[11px] text-slate-500">
+        <div className="text-[13px] text-slate-500">
           向量检索保持{" "}
-          <span className="font-mono text-slate-300">
+          <span className="font-mono text-slate-800 font-medium">
             {configData?.embedding_model || "gemini-embedding-001"}
           </span>
           （1536 维），切换聊天大模型不影响历史语义去重。
@@ -581,7 +581,7 @@ export function LlmSettingsPanel({
           type="button"
           onClick={handleSave}
           disabled={saving}
-          className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 text-xs font-semibold transition-colors shadow-lg shadow-emerald-500/15"
+          className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-blue-700 hover:bg-blue-800 disabled:opacity-50 text-white text-[13px] font-semibold transition-colors shadow-sm"
         >
           {saving ? (
             <Loader2 className="w-3.5 h-3.5 animate-spin" />

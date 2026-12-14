@@ -330,7 +330,7 @@ function OpportunitiesContent() {
         subtitle={
           <span>
             支持多维过滤、pgvector 语义检索与一键状态流转 · 共{" "}
-            <span className="tabular-nums font-semibold text-slate-200">{total}</span> 条匹配记录
+            <span className="tabular-nums font-semibold text-slate-900">{total}</span> 条匹配记录
           </span>
         }
         actions={
@@ -340,14 +340,14 @@ function OpportunitiesContent() {
               onClick={() => setFiltersExpanded((v) => !v)}
               className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[13px] font-medium border transition-colors ${
                 filtersExpanded || activeFilterCount > 0
-                  ? "bg-[#0E1523] text-slate-100 border-slate-700 hover:border-slate-600"
-                  : "bg-[#0E1523] text-slate-400 border-slate-800 hover:text-slate-200"
+                  ? "bg-white text-slate-800 border-slate-300 hover:border-slate-400"
+                  : "bg-white text-slate-600 border-slate-200 hover:text-slate-900"
               }`}
             >
               <SlidersHorizontal className="w-3.5 h-3.5" />
               <span>{filtersExpanded ? "收起筛选" : "展开筛选"}</span>
               {activeFilterCount > 0 && (
-                <span className="px-1.5 py-0.2 rounded bg-emerald-500/20 text-emerald-300 tabular-nums font-semibold">
+                <span className="px-1.5 py-0.2 rounded bg-blue-50 text-blue-700 tabular-nums font-semibold">
                   {activeFilterCount}
                 </span>
               )}
@@ -357,7 +357,7 @@ function OpportunitiesContent() {
               <button
                 type="button"
                 onClick={resetAllFilters}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[13px] font-medium bg-[#0E1523] border border-slate-800 text-slate-400 hover:text-white transition-colors"
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[13px] font-medium bg-white border border-slate-200 text-slate-600 hover:text-slate-900 transition-colors"
                 title="重置全部筛选条件"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
@@ -365,14 +365,14 @@ function OpportunitiesContent() {
               </button>
             )}
 
-            <div className="flex items-center gap-1 bg-[#0E1523] border border-slate-800 rounded-lg p-1">
+            <div className="flex items-center gap-1 bg-[#F1F4F8] border border-slate-200 rounded-lg p-1">
               <button
                 type="button"
                 onClick={() => setViewMode("cards")}
                 className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-md text-[13px] font-medium transition-colors ${
                   viewMode === "cards"
-                    ? "bg-slate-800 text-white"
-                    : "text-slate-400 hover:text-slate-200"
+                    ? "bg-white text-slate-900 shadow-sm"
+                    : "text-slate-600 hover:text-slate-900"
                 }`}
               >
                 <LayoutGrid className="w-3.5 h-3.5" /> 卡片
@@ -382,8 +382,8 @@ function OpportunitiesContent() {
                 onClick={() => setViewMode("table")}
                 className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-md text-[13px] font-medium transition-colors ${
                   viewMode === "table"
-                    ? "bg-slate-800 text-white"
-                    : "text-slate-400 hover:text-slate-200"
+                    ? "bg-white text-slate-900 shadow-sm"
+                    : "text-slate-600 hover:text-slate-900"
                 }`}
               >
                 <List className="w-3.5 h-3.5" /> 表格
@@ -409,8 +409,8 @@ function OpportunitiesContent() {
                   }}
                   className={`px-3.5 py-1.5 rounded-xl text-[13px] font-medium border transition-colors ${
                     active
-                      ? "bg-emerald-500/20 text-emerald-200 border-emerald-500/45"
-                      : "bg-[#0E1523] text-slate-400 border-slate-800 hover:text-slate-200 hover:border-slate-700"
+                      ? "bg-blue-50 text-blue-800 border-blue-300 font-semibold"
+                      : "bg-white text-slate-600 border-slate-200 hover:text-slate-900 hover:border-slate-300"
                   }`}
                 >
                   {tab.label}
@@ -420,7 +420,7 @@ function OpportunitiesContent() {
           </div>
 
           {/* Filter Bar */}
-          <div className="rounded-2xl bg-[#0E1523] border border-slate-800/80 p-4 space-y-3">
+          <div className="rounded-2xl bg-white border border-slate-200 p-4 space-y-3 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
             <form onSubmit={handleSearchSubmit} className="flex flex-col sm:flex-row gap-2.5">
               <div className="relative flex-1">
                 <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
@@ -433,7 +433,7 @@ function OpportunitiesContent() {
                       ? "输入概念描述进行向量语义检索（如：youtube tutorial to pdf guide）..."
                       : "搜索标题、痛点摘要、目标人群或英文搜索词..."
                   }
-                  className="w-full pl-10 pr-4 py-2 rounded-lg bg-[#080C14] border border-slate-800 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-emerald-500/60"
+                  className="w-full pl-10 pr-4 py-2 rounded-lg bg-[#F8FAFC] border border-slate-200 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-blue-600"
                 />
               </div>
 
@@ -445,8 +445,8 @@ function OpportunitiesContent() {
                 }}
                 className={`inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg text-[13px] font-medium border transition-colors ${
                   semanticMode
-                    ? "bg-cyan-500/15 text-cyan-300 border-cyan-500/40"
-                    : "bg-[#080C14] text-slate-300 border-slate-800 hover:border-slate-700"
+                    ? "bg-blue-50 text-blue-800 border-blue-300"
+                    : "bg-[#F8FAFC] text-slate-700 border-slate-200 hover:border-slate-300"
                 }`}
               >
                 <Sparkles className="w-3.5 h-3.5" />
@@ -455,7 +455,7 @@ function OpportunitiesContent() {
 
               <button
                 type="submit"
-                className="px-4 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-sm transition-colors"
+                className="px-4 py-2 rounded-lg bg-blue-700 hover:bg-blue-800 text-white font-semibold text-sm transition-colors"
               >
                 检索
               </button>
@@ -469,7 +469,7 @@ function OpportunitiesContent() {
                     setMinScore(e.target.value);
                     setPage(0);
                   }}
-                  className="px-3 py-1.5 rounded-lg bg-[#080C14] border border-slate-800 text-[13px] text-slate-200"
+                  className="px-3 py-1.5 rounded-lg bg-[#F8FAFC] border border-slate-200 text-[13px] text-slate-800"
                 >
                   <option value="">全部评分</option>
                   <option value="75">≥ 75 分（达标）</option>
@@ -483,7 +483,7 @@ function OpportunitiesContent() {
                     setQuadrant(e.target.value);
                     setPage(0);
                   }}
-                  className="px-3 py-1.5 rounded-lg bg-[#080C14] border border-slate-800 text-[13px] text-slate-200"
+                  className="px-3 py-1.5 rounded-lg bg-[#F8FAFC] border border-slate-200 text-[13px] text-slate-800"
                 >
                   <option value="">全部象限（双轴）</option>
                   <option value="priority">🎯 双高必做</option>
@@ -498,7 +498,7 @@ function OpportunitiesContent() {
                     setCategory(e.target.value);
                     setPage(0);
                   }}
-                  className="px-3 py-1.5 rounded-lg bg-[#080C14] border border-slate-800 text-[13px] text-slate-200"
+                  className="px-3 py-1.5 rounded-lg bg-[#F8FAFC] border border-slate-200 text-[13px] text-slate-800"
                 >
                   <option value="">全部分类</option>
                   {CATEGORIES.map((c) => (
@@ -514,7 +514,7 @@ function OpportunitiesContent() {
                     setFeedback(e.target.value);
                     setPage(0);
                   }}
-                  className="px-3 py-1.5 rounded-lg bg-[#080C14] border border-slate-800 text-[13px] text-slate-200"
+                  className="px-3 py-1.5 rounded-lg bg-[#F8FAFC] border border-slate-200 text-[13px] text-slate-800"
                 >
                   <option value="">全部反馈</option>
                   <option value="unreviewed">待评估</option>
@@ -529,7 +529,7 @@ function OpportunitiesContent() {
                     setWorkflowStage(e.target.value);
                     setPage(0);
                   }}
-                  className="px-3 py-1.5 rounded-lg bg-[#080C14] border border-slate-800 text-[13px] text-slate-200"
+                  className="px-3 py-1.5 rounded-lg bg-[#F8FAFC] border border-slate-200 text-[13px] text-slate-800"
                 >
                   <option value="">全部阶段</option>
                   <option value="inbox">收件箱 (inbox)</option>
@@ -545,7 +545,7 @@ function OpportunitiesContent() {
                     setSortBy(e.target.value);
                     setPage(0);
                   }}
-                  className="px-3 py-1.5 rounded-lg bg-[#080C14] border border-slate-800 text-[13px] text-slate-200"
+                  className="px-3 py-1.5 rounded-lg bg-[#F8FAFC] border border-slate-200 text-[13px] text-slate-800"
                 >
                   <option value="last_seen_at">按最近活跃排序</option>
                   <option value="composite_score">按综合分（机会×适配）</option>
@@ -562,8 +562,8 @@ function OpportunitiesContent() {
                   }}
                   className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[13px] font-medium border transition-colors ${
                     resonanceOnly
-                      ? "bg-amber-500/15 text-amber-300 border-amber-500/40"
-                      : "bg-[#080C14] text-slate-400 border-slate-800 hover:text-slate-200"
+                      ? "bg-amber-50 text-amber-800 border-amber-300"
+                      : "bg-[#F8FAFC] text-slate-600 border-slate-200 hover:text-slate-900"
                   }`}
                 >
                   <Flame className="w-3.5 h-3.5" />
@@ -576,22 +576,22 @@ function OpportunitiesContent() {
       )}
 
       {error && (
-        <div className="p-4 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-200 text-sm">
+        <div className="p-4 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-sm">
           {error}
         </div>
       )}
 
       {/* Results */}
       {loading ? (
-        <div className="py-16 text-center text-sm text-slate-400">正在加载机会库...</div>
+        <div className="py-16 text-center text-sm text-slate-500">正在加载机会库...</div>
       ) : items.length === 0 ? (
-        <div className="rounded-2xl bg-[#0E1523] border border-slate-800/80 p-12 text-center space-y-3">
-          <p className="text-sm text-slate-400">没有匹配当前筛选条件的机会记录。</p>
+        <div className="rounded-2xl bg-white border border-slate-200 p-12 text-center space-y-3">
+          <p className="text-sm text-slate-600">没有匹配当前筛选条件的机会记录。</p>
           {activeFilterCount > 0 && (
             <button
               type="button"
               onClick={resetAllFilters}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-[13px] font-medium text-slate-200 transition-colors"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-slate-100 hover:bg-slate-200 text-[13px] font-medium text-slate-800 transition-colors"
             >
               <RotateCcw className="w-3.5 h-3.5" />
               重置全部筛选条件
@@ -620,10 +620,10 @@ function OpportunitiesContent() {
                 key={opp.id}
                 id={`opp-${opp.id}`}
                 data-opp-id={opp.id}
-                className={`rounded-2xl bg-[#0E1523] hover:bg-[#131C2E] border p-5 flex flex-col justify-between gap-4 transition-[background-color,border-color] duration-150 ease-out ${
+                className={`rounded-2xl bg-white hover:bg-[#FAFBFD] border p-5 flex flex-col justify-between gap-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)] transition-[background-color,border-color] duration-150 ease-out ${
                   isHighlighted
-                    ? "border-emerald-400/80 radar-anchor-highlight"
-                    : "border-slate-800/80 hover:border-slate-700"
+                    ? "border-blue-600 radar-anchor-highlight"
+                    : "border-slate-200 hover:border-slate-300"
                 }`}
               >
                 <div className="space-y-3">
@@ -632,7 +632,7 @@ function OpportunitiesContent() {
                       <ScoreBadge score={opp.total_score} />
                       <PersonalFitBadge score={opp.personal_fit_score} size="sm" />
                       {opp.similarity !== undefined && (
-                        <span className="text-[13px] tabular-nums px-2 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">
+                        <span className="text-[13px] tabular-nums px-2 py-0.5 rounded bg-blue-50 text-blue-800 border border-blue-200">
                           {(opp.similarity * 100).toFixed(0)}% 相似
                         </span>
                       )}
@@ -649,16 +649,16 @@ function OpportunitiesContent() {
                   <Link
                     href={`/opportunities/${opp.id}`}
                     onClick={() => handleOpenDetail(opp.id)}
-                    className="block text-base font-semibold text-white hover:text-emerald-300 transition-colors leading-snug"
+                    className="block text-base font-semibold text-slate-900 hover:text-blue-700 transition-colors leading-snug"
                   >
                     {opp.title}
                   </Link>
 
-                  <div className="text-[13px] text-slate-400 leading-relaxed">
+                  <div className="text-[13px] text-slate-500 leading-relaxed">
                     {metaSegments.join(" · ")}
                   </div>
 
-                  <p className="text-sm text-slate-300 line-clamp-3 leading-relaxed">
+                  <p className="text-sm text-slate-700 line-clamp-3 leading-relaxed">
                     {opp.card_v2_json?.positioning_contrast || opp.pain_point_summary}
                   </p>
 
@@ -670,7 +670,7 @@ function OpportunitiesContent() {
                           .map((kw) => (
                             <span
                               key={kw}
-                              className="px-2 py-0.5 rounded bg-[#080C14] text-[13px] font-mono text-cyan-200/90 truncate max-w-[200px]"
+                              className="px-2 py-0.5 rounded bg-[#F1F4F8] text-[13px] font-mono text-slate-700 truncate max-w-[200px]"
                             >
                               {kw}
                             </span>
@@ -682,36 +682,36 @@ function OpportunitiesContent() {
                     <div
                       className={`text-[13px] line-clamp-2 pl-2.5 border-l-2 leading-relaxed ${
                         opp.enrichment_json.revenue_proof.level === "verified_direct"
-                          ? "text-emerald-200 border-emerald-400/70"
+                          ? "text-emerald-800 border-emerald-600"
                           : opp.enrichment_json.revenue_proof.level === "pricing_plus_traffic"
-                          ? "text-cyan-200 border-cyan-400/70"
-                          : "text-amber-200/90 border-amber-400/60"
+                          ? "text-blue-800 border-blue-600"
+                          : "text-amber-800 border-amber-600"
                       }`}
                     >
                       💰 {opp.enrichment_json.revenue_proof.summary}
                     </div>
                   )}
 
-                  <div className="text-[13px] text-emerald-300/90 truncate tabular-nums">
+                  <div className="text-[13px] text-emerald-700 font-medium truncate tabular-nums">
                     变现：{opp.monetization_model}
                   </div>
 
                   {opp.personal_fit_reason && (
-                    <div className="text-[13px] text-indigo-300/90 line-clamp-2 pl-2.5 border-l-2 border-indigo-400/50 leading-relaxed">
+                    <div className="text-[13px] text-indigo-800 line-clamp-2 pl-2.5 border-l-2 border-indigo-500 leading-relaxed">
                       适配：{opp.personal_fit_reason}
                     </div>
                   )}
                 </div>
 
-                <div className="pt-3 border-t border-slate-800/80 flex items-center justify-between gap-2">
+                <div className="pt-3 border-t border-slate-200 flex items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5">
                     <button
                       type="button"
                       onClick={() => setReasonModal({ opp, mode: "starred" })}
                       className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[13px] border transition-colors ${
                         opp.user_feedback === "starred"
-                          ? "bg-emerald-500/20 text-emerald-300 border-emerald-500/40"
-                          : "bg-slate-800/80 text-slate-300 border-slate-700 hover:bg-slate-800"
+                          ? "bg-emerald-50 text-emerald-800 border-emerald-300"
+                          : "bg-[#F8FAFC] text-slate-600 border-slate-200 hover:bg-slate-100 hover:text-slate-900"
                       }`}
                       title="收藏并标注理由"
                     >
@@ -722,8 +722,8 @@ function OpportunitiesContent() {
                       onClick={() => setReasonModal({ opp, mode: "dismissed" })}
                       className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[13px] border transition-colors ${
                         opp.user_feedback === "dismissed"
-                          ? "bg-rose-500/20 text-rose-300 border-rose-500/40"
-                          : "bg-slate-800/80 text-slate-400 border-slate-700 hover:bg-slate-800"
+                          ? "bg-rose-50 text-rose-800 border-rose-300"
+                          : "bg-[#F8FAFC] text-slate-500 border-slate-200 hover:bg-slate-100 hover:text-slate-900"
                       }`}
                       title="毙掉并标注理由"
                     >
@@ -734,8 +734,8 @@ function OpportunitiesContent() {
                       onClick={() => handleQuickPatch(opp.id, { workflow_stage: "researching" })}
                       className={`px-2.5 py-1.5 rounded-lg text-[13px] border transition-colors ${
                         opp.workflow_stage === "researching"
-                          ? "bg-cyan-500/20 text-cyan-300 border-cyan-500/40"
-                          : "bg-slate-800/80 text-slate-300 border-slate-700 hover:bg-slate-800"
+                          ? "bg-blue-50 text-blue-800 border-blue-300 font-medium"
+                          : "bg-[#F8FAFC] text-slate-700 border-slate-200 hover:bg-slate-100"
                       }`}
                     >
                       🔍 深挖
@@ -744,7 +744,7 @@ function OpportunitiesContent() {
                   <Link
                     href={`/opportunities/${opp.id}`}
                     onClick={() => handleOpenDetail(opp.id)}
-                    className="text-[13px] text-cyan-400 hover:text-cyan-300 font-medium transition-colors"
+                    className="text-[13px] text-blue-700 hover:text-blue-900 font-semibold transition-colors"
                   >
                     查看详情 →
                   </Link>
@@ -754,10 +754,10 @@ function OpportunitiesContent() {
           })}
         </div>
       ) : (
-        <div className="rounded-2xl bg-[#0E1523] border border-slate-800/80 overflow-x-auto">
+        <div className="rounded-2xl bg-white border border-slate-200 overflow-x-auto shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
           <table className="w-full text-left text-[13px]">
             <thead>
-              <tr className="border-b border-slate-800 text-slate-400">
+              <tr className="border-b border-slate-200 bg-[#FAFBFC] text-slate-600">
                 <th className="p-3.5 font-medium">评分</th>
                 <th className="p-3.5 font-medium">机会标题与痛点</th>
                 <th className="p-3.5 font-medium">分类 / 来源</th>
@@ -766,7 +766,7 @@ function OpportunitiesContent() {
                 <th className="p-3.5 font-medium text-right">快捷操作</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-800/60">
+            <tbody className="divide-y divide-slate-200/80">
               {items.map((opp) => {
                 const isHighlighted = highlightedId === opp.id;
                 return (
@@ -776,8 +776,8 @@ function OpportunitiesContent() {
                     data-opp-id={opp.id}
                     className={`transition-colors ${
                       isHighlighted
-                        ? "bg-emerald-500/10 radar-anchor-highlight"
-                        : "hover:bg-slate-800/30"
+                        ? "bg-blue-50 radar-anchor-highlight"
+                        : "hover:bg-slate-50"
                     }`}
                   >
                     <td className="p-3.5 align-top space-y-1">
@@ -797,15 +797,15 @@ function OpportunitiesContent() {
                       <Link
                         href={`/opportunities/${opp.id}`}
                         onClick={() => handleOpenDetail(opp.id)}
-                        className="font-semibold text-sm text-white hover:text-emerald-300 transition-colors"
+                        className="font-semibold text-sm text-slate-900 hover:text-blue-700 transition-colors"
                       >
                         {opp.title}
                       </Link>
-                      <p className="text-slate-400 line-clamp-2 mt-1">{opp.pain_point_summary}</p>
+                      <p className="text-slate-600 line-clamp-2 mt-1">{opp.pain_point_summary}</p>
                     </td>
-                    <td className="p-3.5 align-top text-slate-300 space-y-1">
+                    <td className="p-3.5 align-top text-slate-700 space-y-1">
                       <div>{opp.category}</div>
-                      <div className="text-slate-400 tabular-nums">
+                      <div className="text-slate-500 tabular-nums">
                         {opp.source_platforms.join(", ")} (×{opp.mention_count})
                       </div>
                     </td>
@@ -813,18 +813,18 @@ function OpportunitiesContent() {
                       <div>
                         <FeedbackBadge feedback={opp.user_feedback} />
                       </div>
-                      <div className="text-slate-300">
+                      <div className="text-slate-600">
                         {WORKFLOW_STAGE_LABELS[opp.workflow_stage] || opp.workflow_stage}
                       </div>
                     </td>
-                    <td className="p-3.5 align-top text-slate-400 whitespace-nowrap tabular-nums">
+                    <td className="p-3.5 align-top text-slate-500 whitespace-nowrap tabular-nums">
                       {formatRelativeTime(opp.last_seen_at)}
                     </td>
                     <td className="p-3.5 align-top text-right whitespace-nowrap space-x-1.5">
                       <button
                         type="button"
                         onClick={() => setReasonModal({ opp, mode: "starred" })}
-                        className="px-2.5 py-1 rounded bg-slate-800 hover:bg-emerald-500/20 text-slate-200 transition-colors"
+                        className="px-2.5 py-1 rounded bg-slate-100 hover:bg-emerald-50 text-slate-700 transition-colors"
                         title="收藏"
                       >
                         ⭐
@@ -832,7 +832,7 @@ function OpportunitiesContent() {
                       <button
                         type="button"
                         onClick={() => setReasonModal({ opp, mode: "dismissed" })}
-                        className="px-2.5 py-1 rounded bg-slate-800 hover:bg-rose-500/20 text-slate-200 transition-colors"
+                        className="px-2.5 py-1 rounded bg-slate-100 hover:bg-rose-50 text-slate-700 transition-colors"
                         title="毙掉"
                       >
                         👎
@@ -848,7 +848,7 @@ function OpportunitiesContent() {
 
       {/* Pagination */}
       {!semanticMode && total > pageSize && (
-        <div className="flex items-center justify-between pt-2 text-[13px] text-slate-400">
+        <div className="flex items-center justify-between pt-2 text-[13px] text-slate-600">
           <span className="tabular-nums">
             第 {page + 1} / {totalPages} 页（共 {total} 条）
           </span>
@@ -860,7 +860,7 @@ function OpportunitiesContent() {
                 setPage((p) => Math.max(0, p - 1));
                 window.scrollTo({ top: 0, behavior: "smooth" });
               }}
-              className="px-3.5 py-1.5 rounded-lg bg-[#0E1523] border border-slate-800 disabled:opacity-40 hover:bg-slate-800 text-slate-200 transition-colors"
+              className="px-3.5 py-1.5 rounded-lg bg-white border border-slate-200 disabled:opacity-40 hover:bg-slate-50 text-slate-800 transition-colors"
             >
               上一页
             </button>
@@ -871,7 +871,7 @@ function OpportunitiesContent() {
                 setPage((p) => p + 1);
                 window.scrollTo({ top: 0, behavior: "smooth" });
               }}
-              className="px-3.5 py-1.5 rounded-lg bg-[#0E1523] border border-slate-800 disabled:opacity-40 hover:bg-slate-800 text-slate-200 transition-colors"
+              className="px-3.5 py-1.5 rounded-lg bg-white border border-slate-200 disabled:opacity-40 hover:bg-slate-50 text-slate-800 transition-colors"
             >
               下一页
             </button>

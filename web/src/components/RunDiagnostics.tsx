@@ -136,20 +136,20 @@ export function inferRunDiagnosis(run: PipelineRun): DerivedDiagnosis {
 export function getOutcomeBadgeStyle(outcome: string): string {
   switch (outcome) {
     case "new_opportunities":
-      return "bg-emerald-500/15 text-emerald-300 border-emerald-500/35";
+      return "bg-emerald-50 text-emerald-800 border-emerald-200";
     case "merged_only":
-      return "bg-cyan-500/15 text-cyan-300 border-cyan-500/35";
+      return "bg-blue-50 text-blue-800 border-blue-200";
     case "all_rejected":
-      return "bg-amber-500/15 text-amber-300 border-amber-500/35";
+      return "bg-amber-50 text-amber-800 border-amber-200";
     case "no_new_signals":
     case "collected_only":
-      return "bg-slate-700/40 text-slate-300 border-slate-600/50";
+      return "bg-slate-100 text-slate-700 border-slate-200";
     case "budget_guard":
-      return "bg-orange-500/15 text-orange-300 border-orange-500/35";
+      return "bg-orange-50 text-orange-800 border-orange-200";
     case "failed":
-      return "bg-rose-500/15 text-rose-300 border-rose-500/35";
+      return "bg-rose-50 text-rose-800 border-rose-200";
     default:
-      return "bg-indigo-500/15 text-indigo-300 border-indigo-500/35";
+      return "bg-indigo-50 text-indigo-800 border-indigo-200";
   }
 }
 
@@ -187,17 +187,17 @@ export function RunProgressPanel({
   );
 
   return (
-    <div className="rounded-2xl bg-[#0F1623] border border-cyan-500/40 p-4 sm:p-5 shadow-lg shadow-cyan-500/5 space-y-4">
+    <div className="rounded-2xl bg-white border border-blue-200 p-4 sm:p-5 shadow-sm space-y-4">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
         <div className="flex items-center gap-2.5">
-          <div className="w-8 h-8 rounded-xl bg-cyan-500/15 border border-cyan-500/30 flex items-center justify-center text-cyan-300">
+          <div className="w-8 h-8 rounded-xl bg-blue-50 border border-blue-200 flex items-center justify-center text-blue-700">
             <Loader2 className="w-4 h-4 animate-spin" />
           </div>
           <div>
-            <div className="text-sm font-semibold text-white">
+            <div className="text-sm font-semibold text-slate-900">
               {progress?.stage_label || "雷达后台执行中..."}
             </div>
-            <div className="text-xs text-slate-400 mt-0.5">
+            <div className="text-[13px] text-slate-600 mt-0.5">
               {progress?.current_source
                 ? `当前数据源：${progress.current_source}${
                     progress.source_state === "cooldown" ? "（冷却跳过）" : ""
@@ -207,16 +207,16 @@ export function RunProgressPanel({
           </div>
         </div>
 
-        <div className="flex items-center gap-3 text-xs font-mono">
+        <div className="flex items-center gap-3 text-[13px] font-mono">
           {typeof progress?.collected === "number" && (
-            <span className="px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-800 text-slate-300">
+            <span className="px-2.5 py-1 rounded-lg bg-[#F1F4F8] border border-slate-200 text-slate-700">
               已抓取 {progress.collected} · 新增{" "}
-              <span className="text-emerald-300 font-semibold">
+              <span className="text-emerald-700 font-semibold">
                 {progress.inserted ?? 0}
               </span>
             </span>
           )}
-          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-cyan-950/60 border border-cyan-500/30 text-cyan-200">
+          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-blue-50 border border-blue-200 text-blue-800">
             <Clock className="w-3.5 h-3.5" />
             {elapsedSec}s
           </span>
@@ -233,20 +233,20 @@ export function RunProgressPanel({
           return (
             <div key={step.key} className="space-y-1.5">
               <div
-                className={`h-1.5 rounded-full transition-all ${
+                className={`h-1.5 rounded-full transition-colors ${
                   isDone
-                    ? "bg-emerald-400"
+                    ? "bg-emerald-600"
                     : isCurrent
-                    ? "bg-cyan-400 animate-pulse"
-                    : "bg-slate-800"
+                    ? "bg-blue-600"
+                    : "bg-slate-200"
                 }`}
               />
               <div
-                className={`text-[11px] truncate ${
+                className={`text-[13px] truncate ${
                   isDone
-                    ? "text-emerald-300"
+                    ? "text-emerald-700 font-medium"
                     : isCurrent
-                    ? "text-cyan-200 font-medium"
+                    ? "text-blue-700 font-semibold"
                     : "text-slate-500"
                 }`}
               >
@@ -274,39 +274,39 @@ export function RunResultCard({
     switch (outcome) {
       case "new_opportunities":
         return {
-          wrap: "bg-emerald-950/35 border-emerald-500/40",
-          icon: <CheckCircle2 className="w-5 h-5 text-emerald-400" />,
-          titleCls: "text-emerald-200",
+          wrap: "bg-emerald-50 border-emerald-200",
+          icon: <CheckCircle2 className="w-5 h-5 text-emerald-700" />,
+          titleCls: "text-emerald-900",
         };
       case "merged_only":
         return {
-          wrap: "bg-cyan-950/35 border-cyan-500/40",
-          icon: <GitMerge className="w-5 h-5 text-cyan-400" />,
-          titleCls: "text-cyan-200",
+          wrap: "bg-blue-50 border-blue-200",
+          icon: <GitMerge className="w-5 h-5 text-blue-700" />,
+          titleCls: "text-blue-900",
         };
       case "all_rejected":
         return {
-          wrap: "bg-amber-950/35 border-amber-500/40",
-          icon: <AlertTriangle className="w-5 h-5 text-amber-400" />,
-          titleCls: "text-amber-200",
+          wrap: "bg-amber-50 border-amber-200",
+          icon: <AlertTriangle className="w-5 h-5 text-amber-700" />,
+          titleCls: "text-amber-900",
         };
       case "budget_guard":
         return {
-          wrap: "bg-orange-950/35 border-orange-500/40",
-          icon: <ShieldAlert className="w-5 h-5 text-orange-400" />,
-          titleCls: "text-orange-200",
+          wrap: "bg-orange-50 border-orange-200",
+          icon: <ShieldAlert className="w-5 h-5 text-orange-700" />,
+          titleCls: "text-orange-900",
         };
       case "failed":
         return {
-          wrap: "bg-rose-950/35 border-rose-500/40",
-          icon: <XCircle className="w-5 h-5 text-rose-400" />,
-          titleCls: "text-rose-200",
+          wrap: "bg-rose-50 border-rose-200",
+          icon: <XCircle className="w-5 h-5 text-rose-700" />,
+          titleCls: "text-rose-900",
         };
       default:
         return {
-          wrap: "bg-slate-900/90 border-slate-700",
-          icon: <Sparkles className="w-5 h-5 text-slate-300" />,
-          titleCls: "text-slate-100",
+          wrap: "bg-white border-slate-200",
+          icon: <Sparkles className="w-5 h-5 text-slate-700" />,
+          titleCls: "text-slate-900",
         };
     }
   })();
@@ -325,12 +325,12 @@ export function RunResultCard({
                 本次运行结论：{summary.outcome_label || "已完成"}
               </span>
               {typeof f.estimated_cost_usd === "number" && (
-                <span className="px-2 py-0.5 rounded bg-slate-950/60 border border-slate-800 text-[11px] font-mono text-slate-300">
+                <span className="px-2 py-0.5 rounded bg-white border border-slate-200 text-[13px] font-mono text-slate-700">
                   费用 ${Number(f.estimated_cost_usd).toFixed(4)}
                 </span>
               )}
             </div>
-            <p className="text-xs text-slate-200/90 leading-relaxed">
+            <p className="text-[13px] text-slate-700 leading-relaxed">
               {summary.outcome_detail}
             </p>
           </div>
@@ -339,7 +339,7 @@ export function RunResultCard({
         <button
           type="button"
           onClick={onDismiss}
-          className="p-1 rounded-lg hover:bg-slate-800/70 text-slate-400 hover:text-white shrink-0"
+          className="p-1 rounded-lg hover:bg-slate-200/70 text-slate-500 hover:text-slate-900 shrink-0"
           title="收起结论"
         >
           <X className="w-4 h-4" />
@@ -348,11 +348,11 @@ export function RunResultCard({
 
       {reasons.length > 0 && (
         <div className="flex flex-wrap items-center gap-2 pl-8">
-          <span className="text-[11px] text-amber-300/90">主要淘汰理由：</span>
+          <span className="text-[13px] text-amber-800">主要淘汰理由：</span>
           {reasons.map((item) => (
             <span
               key={item.reason}
-              className="px-2 py-0.5 rounded-md bg-slate-950/70 border border-amber-500/25 text-[11px] text-amber-100"
+              className="px-2 py-0.5 rounded-md bg-white border border-amber-200 text-[13px] text-amber-900"
             >
               {item.reason} ×{item.count}
             </span>
@@ -361,7 +361,7 @@ export function RunResultCard({
       )}
 
       {summary.error_sources && summary.error_sources.length > 0 && (
-        <div className="pl-8 text-[11px] text-rose-300">
+        <div className="pl-8 text-[13px] text-rose-700">
           异常数据源：{summary.error_sources.map((e) => e.source).join("、")}
         </div>
       )}
@@ -371,7 +371,7 @@ export function RunResultCard({
           <button
             type="button"
             onClick={() => onInspectRun(summary.run_id!)}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs text-cyan-300 font-medium transition-colors"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white hover:bg-slate-50 border border-slate-200 text-[13px] text-blue-700 font-medium transition-colors"
           >
             查看本次分源统计与淘汰明细
           </button>
@@ -379,7 +379,7 @@ export function RunResultCard({
         {outcome === "new_opportunities" && (
           <Link
             href="/opportunities"
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-semibold transition-colors"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-700 hover:bg-blue-800 text-white text-[13px] font-semibold transition-colors"
           >
             去机会探索器查看
           </Link>
@@ -469,7 +469,7 @@ export function RunDetailDrawer({
   const renderSignalStatusBadge = (item: RunSignalItem) => {
     if (item.status === "pending" && item.rescued_at) {
       return (
-        <span className="px-2 py-0.5 rounded text-[11px] font-medium bg-emerald-500/15 text-emerald-300 border border-emerald-500/35">
+        <span className="px-2 py-0.5 rounded text-[13px] font-medium bg-emerald-50 text-emerald-800 border border-emerald-200">
           已捞回 · 待评估
         </span>
       );
@@ -477,31 +477,31 @@ export function RunDetailDrawer({
     switch (item.status) {
       case "scored":
         return (
-          <span className="px-2 py-0.5 rounded text-[11px] font-medium bg-emerald-500/15 text-emerald-300 border border-emerald-500/35">
+          <span className="px-2 py-0.5 rounded text-[13px] font-medium bg-emerald-50 text-emerald-800 border border-emerald-200">
             已生成机会
           </span>
         );
       case "merged":
         return (
-          <span className="px-2 py-0.5 rounded text-[11px] font-medium bg-cyan-500/15 text-cyan-300 border border-cyan-500/35">
+          <span className="px-2 py-0.5 rounded text-[13px] font-medium bg-blue-50 text-blue-800 border border-blue-200">
             归并已有机会
           </span>
         );
       case "rejected":
         return (
-          <span className="px-2 py-0.5 rounded text-[11px] font-medium bg-amber-500/15 text-amber-300 border border-amber-500/35">
+          <span className="px-2 py-0.5 rounded text-[13px] font-medium bg-amber-50 text-amber-800 border border-amber-200">
             初筛淘汰
           </span>
         );
       case "error":
         return (
-          <span className="px-2 py-0.5 rounded text-[11px] font-medium bg-rose-500/15 text-rose-300 border border-rose-500/35">
+          <span className="px-2 py-0.5 rounded text-[13px] font-medium bg-rose-50 text-rose-800 border border-rose-200">
             处理异常
           </span>
         );
       default:
         return (
-          <span className="px-2 py-0.5 rounded text-[11px] font-medium bg-slate-800 text-slate-300 border border-slate-700">
+          <span className="px-2 py-0.5 rounded text-[13px] font-medium bg-slate-100 text-slate-700 border border-slate-200">
             待处理
           </span>
         );
@@ -509,11 +509,11 @@ export function RunDetailDrawer({
   };
 
   return (
-    <div className="p-4 bg-[#0B111E] border-t border-slate-800/80 space-y-4">
+    <div className="p-4 bg-[#FAFBFC] border-t border-slate-200 space-y-4">
       {/* 1. 分数据源表现 */}
       {sourceEntries.length > 0 && (
         <div className="space-y-2">
-          <div className="text-xs font-semibold text-slate-300">
+          <div className="text-[13px] font-semibold text-slate-700">
             分数据源执行情况
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
@@ -523,46 +523,46 @@ export function RunDetailDrawer({
               return (
                 <div
                   key={name}
-                  className={`px-3 py-2 rounded-lg border text-xs ${
+                  className={`px-3 py-2 rounded-lg border text-[13px] ${
                     hasErr
-                      ? "bg-rose-950/25 border-rose-500/30"
+                      ? "bg-rose-50 border-rose-200"
                       : isCooldown
-                      ? "bg-slate-900/50 border-slate-800 text-slate-400"
-                      : "bg-slate-900/80 border-slate-800/90"
+                      ? "bg-slate-50 border-slate-200 text-slate-500"
+                      : "bg-white border-slate-200"
                   }`}
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <span className="font-mono text-[11px] text-slate-200 truncate">
+                    <span className="font-mono text-[13px] text-slate-800 truncate">
                       {name}
                     </span>
                     {isCooldown ? (
-                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400">
+                      <span className="text-[13px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-500">
                         冷却跳过
                         {typeof m.cooldown_remaining_hours === "number"
                           ? ` (${m.cooldown_remaining_hours}h)`
                           : ""}
                       </span>
                     ) : hasErr ? (
-                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300">
+                      <span className="text-[13px] px-1.5 py-0.5 rounded bg-rose-100 text-rose-800">
                         报错
                       </span>
                     ) : (
-                      <span className="font-mono text-[11px] text-slate-400">
+                      <span className="font-mono text-[13px] text-slate-500">
                         抓 {m.collected ?? 0} → 增{" "}
-                        <span className="text-emerald-300">
+                        <span className="text-emerald-700 font-semibold">
                           {m.inserted ?? 0}
                         </span>
                       </span>
                     )}
                   </div>
                   {typeof m.triage_total === "number" && m.triage_total > 0 && (
-                    <div className="text-[11px] text-slate-400 mt-1">
+                    <div className="text-[13px] text-slate-500 mt-1">
                       初筛 {m.triage_passed ?? 0}/{m.triage_total} 通过（
                       {m.pass_rate ?? 0}%）
                     </div>
                   )}
                   {hasErr && (
-                    <div className="text-[11px] text-rose-300 mt-1 truncate">
+                    <div className="text-[13px] text-rose-700 mt-1 truncate">
                       {m.error}
                     </div>
                   )}
@@ -577,11 +577,11 @@ export function RunDetailDrawer({
       <div className="space-y-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
-            <span className="text-xs font-semibold text-slate-300">
+            <span className="text-[13px] font-semibold text-slate-700">
               本轮原始信号明细
             </span>
             {data?.fallback_by_time && (
-              <span className="text-[11px] text-slate-500">
+              <span className="text-[13px] text-slate-500">
                 （历史记录按运行时间窗关联）
               </span>
             )}
@@ -609,10 +609,10 @@ export function RunDetailDrawer({
                 key={tab.id}
                 type="button"
                 onClick={() => setStatusTab(tab.id)}
-                className={`px-2.5 py-1 rounded-lg text-[11px] border transition-colors ${
+                className={`px-2.5 py-1 rounded-lg text-[13px] border transition-colors ${
                   statusTab === tab.id
-                    ? "bg-cyan-500/15 border-cyan-500/40 text-cyan-200 font-medium"
-                    : "bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200"
+                    ? "bg-blue-50 border-blue-200 text-blue-800 font-medium"
+                    : "bg-white border-slate-200 text-slate-600 hover:text-slate-900"
                 }`}
               >
                 {tab.label}
@@ -622,15 +622,15 @@ export function RunDetailDrawer({
         </div>
 
         {rescuedCountInSession > 0 && onTriggerPendingOnly && (
-          <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg bg-emerald-950/35 border border-emerald-500/35 text-xs">
-            <span className="text-emerald-200">
+          <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg bg-emerald-50 border border-emerald-200 text-[13px]">
+            <span className="text-emerald-900">
               已捞回 {rescuedCountInSession} 条信号为待评估（同时已写入初筛正样本学习）。
             </span>
             <button
               type="button"
               onClick={onTriggerPendingOnly}
               disabled={triggeringPending}
-              className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 font-semibold text-xs"
+              className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white font-semibold text-[13px]"
             >
               <Play className="w-3 h-3 fill-current" />
               <span>立即重评待处理信号（跳过采集）</span>
@@ -639,17 +639,17 @@ export function RunDetailDrawer({
         )}
 
         {loading ? (
-          <div className="py-6 text-center text-xs text-slate-400 flex items-center justify-center gap-2">
+          <div className="py-6 text-center text-[13px] text-slate-500 flex items-center justify-center gap-2">
             <Loader2 className="w-3.5 h-3.5 animate-spin" />
             <span>正在加载信号列表...</span>
           </div>
         ) : error ? (
-          <div className="p-3 rounded-lg bg-rose-950/30 border border-rose-500/30 text-xs text-rose-300 flex items-center gap-2">
+          <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-[13px] text-rose-800 flex items-center gap-2">
             <AlertCircle className="w-4 h-4 shrink-0" />
             <span>{error}</span>
           </div>
         ) : filteredItems.length === 0 ? (
-          <div className="py-5 text-center text-xs text-slate-500 rounded-lg bg-slate-900/40 border border-slate-800/60">
+          <div className="py-5 text-center text-[13px] text-slate-500 rounded-lg bg-white border border-slate-200">
             本筛选条件下暂无信号记录（可能所有采集到的 URL 均在历史运行中入库过）。
           </div>
         ) : (
@@ -657,17 +657,17 @@ export function RunDetailDrawer({
             {filteredItems.map((item) => (
               <div
                 key={item.id}
-                className="p-3 rounded-xl bg-slate-900/80 border border-slate-800/80 space-y-2"
+                className="p-3 rounded-xl bg-white border border-slate-200 space-y-2"
               >
                 <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2">
                   <div className="space-y-1 min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
                       {renderSignalStatusBadge(item)}
-                      <span className="px-1.5 py-0.5 rounded bg-slate-950 border border-slate-800 font-mono text-[10px] text-slate-400">
+                      <span className="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 font-mono text-[13px] text-slate-600">
                         {item.source_name}
                       </span>
                       {item.triage_signal_type && (
-                        <span className="text-[11px] text-slate-400">
+                        <span className="text-[13px] text-slate-500">
                           {item.triage_signal_type}
                         </span>
                       )}
@@ -676,7 +676,7 @@ export function RunDetailDrawer({
                       href={item.url}
                       target="_blank"
                       rel="noreferrer"
-                      className="text-xs font-medium text-slate-100 hover:text-cyan-300 inline-flex items-center gap-1 break-all"
+                      className="text-[13px] font-medium text-slate-900 hover:text-blue-700 inline-flex items-center gap-1 break-all"
                     >
                       <span>{item.title}</span>
                       <ExternalLink className="w-3 h-3 shrink-0 opacity-60" />
@@ -687,7 +687,7 @@ export function RunDetailDrawer({
                     {item.linked_opportunity_id && (
                       <Link
                         href={`/opportunities/${item.linked_opportunity_id}`}
-                        className="px-2.5 py-1 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/35 text-[11px] text-cyan-200"
+                        className="px-2.5 py-1 rounded-lg bg-blue-50 hover:bg-blue-100 border border-blue-200 text-[13px] text-blue-800 font-medium"
                       >
                         查看机会卡片
                       </Link>
@@ -700,7 +700,7 @@ export function RunDetailDrawer({
                             setEditingRescueId(item.id);
                             setRescueNote("");
                           }}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-[11px] text-amber-200 transition-colors"
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 border border-amber-200 text-[13px] text-amber-800 transition-colors"
                         >
                           <RotateCcw className="w-3 h-3" />
                           <span>误杀，重新评估</span>
@@ -710,7 +710,7 @@ export function RunDetailDrawer({
                 </div>
 
                 {item.triage_reject_reason && item.status === "rejected" && (
-                  <div className="text-[11px] text-amber-300/90 bg-amber-950/25 border border-amber-500/20 rounded-lg px-2.5 py-1.5">
+                  <div className="text-[13px] text-amber-900 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5">
                     淘汰理由：{item.triage_reject_reason}
                   </div>
                 )}
@@ -719,7 +719,7 @@ export function RunDetailDrawer({
                   (item.status === "scored" ||
                     item.status === "merged" ||
                     Boolean(item.rescued_at)) && (
-                    <div className="text-[11px] text-emerald-300/90 bg-emerald-950/25 border border-emerald-500/20 rounded-lg px-2.5 py-1.5">
+                    <div className="text-[13px] text-emerald-900 bg-emerald-50 border border-emerald-200 rounded-lg px-2.5 py-1.5">
                       {item.rescued_at ? "捞回说明：" : "核心证据："}
                       {item.triage_core_evidence}
                     </div>
@@ -732,21 +732,21 @@ export function RunDetailDrawer({
                       value={rescueNote}
                       onChange={(e) => setRescueNote(e.target.value)}
                       placeholder="可选：说明为什么值得评估（例如：真实 B2B 痛点，帮助 AI 学习）"
-                      className="flex-1 px-2.5 py-1.5 rounded-lg bg-[#0B111E] border border-slate-700 text-xs text-white focus:outline-none focus:border-emerald-500/60"
+                      className="flex-1 px-2.5 py-1.5 rounded-lg bg-white border border-slate-300 text-[13px] text-slate-900 focus:outline-none focus:border-blue-600"
                     />
                     <div className="flex items-center gap-1.5">
                       <button
                         type="button"
                         onClick={() => handleConfirmRescue(item.id)}
                         disabled={rescuingId === item.id}
-                        className="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 text-xs font-semibold"
+                        className="px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white text-[13px] font-semibold"
                       >
                         {rescuingId === item.id ? "提交中..." : "确认捞回"}
                       </button>
                       <button
                         type="button"
                         onClick={() => setEditingRescueId(null)}
-                        className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-300"
+                        className="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-[13px] text-slate-700"
                       >
                         取消
                       </button>

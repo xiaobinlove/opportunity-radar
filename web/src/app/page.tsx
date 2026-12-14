@@ -268,39 +268,39 @@ export default function DashboardPage() {
               <button
                 type="button"
                 onClick={() => setScheduleModalOpen(true)}
-                className="px-3 py-1.5 rounded-lg bg-[#0E1523] hover:bg-slate-800/80 border border-slate-800 hover:border-cyan-500/40 text-[13px] text-slate-300 flex items-center gap-2 transition-colors"
+                className="px-3 py-1.5 rounded-lg bg-white hover:bg-slate-50 border border-slate-200 hover:border-blue-300 text-[13px] text-slate-700 flex items-center gap-2 transition-colors"
                 title="点击开启/关闭自动触发或调整定时周期"
               >
                 <Clock
                   className={`w-3.5 h-3.5 ${
-                    summary.scheduler.enabled ? "text-cyan-400" : "text-slate-500"
+                    summary.scheduler.enabled ? "text-blue-700" : "text-slate-400"
                   }`}
                 />
                 {summary.scheduler.enabled ? (
                   <span>
                     自动：
-                    <span className="text-slate-100 font-medium">
+                    <span className="text-slate-900 font-medium">
                       {formatCronHuman(summary.scheduler.cron)}
                     </span>
                     {summary.scheduler.next_run_time && (
-                      <span className="tabular-nums text-cyan-300 ml-1.5">
+                      <span className="tabular-nums text-blue-700 ml-1.5">
                         · {formatRelativeTime(summary.scheduler.next_run_time)}
                       </span>
                     )}
                   </span>
                 ) : (
-                  <span className="text-slate-400">自动触发已关闭</span>
+                  <span className="text-slate-500">自动触发已关闭</span>
                 )}
                 <Settings2 className="w-3.5 h-3.5 text-slate-400 ml-0.5" />
               </button>
             )}
 
-            <label className="inline-flex items-center gap-1.5 text-[13px] text-slate-300 cursor-pointer select-none px-2.5 py-1.5 rounded-lg bg-[#0E1523] border border-slate-800">
+            <label className="inline-flex items-center gap-1.5 text-[13px] text-slate-700 cursor-pointer select-none px-2.5 py-1.5 rounded-lg bg-white border border-slate-200">
               <input
                 type="checkbox"
                 checked={dryRunTrigger}
                 onChange={(e) => setDryRunTrigger(e.target.checked)}
-                className="rounded border-slate-600 bg-slate-900 text-emerald-500 focus:ring-0"
+                className="rounded border-slate-300 bg-white text-blue-700 focus:ring-0"
               />
               <span>Dry-run</span>
             </label>
@@ -309,7 +309,7 @@ export default function DashboardPage() {
               type="button"
               onClick={handleTrigger}
               disabled={triggering || summary?.scheduler?.is_running}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 disabled:cursor-not-allowed text-slate-950 font-semibold text-[13px] transition-colors shadow-lg shadow-emerald-500/15"
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-blue-700 hover:bg-blue-800 disabled:opacity-50 disabled:cursor-not-allowed text-white font-semibold text-[13px] transition-colors shadow-sm"
             >
               <Play className="w-4 h-4 fill-current" />
               <span>{summary?.scheduler?.is_running ? "采集中..." : "立即执行雷达采集"}</span>
@@ -319,7 +319,7 @@ export default function DashboardPage() {
               type="button"
               onClick={loadData}
               disabled={loading}
-              className="p-2 rounded-lg bg-[#0E1523] hover:bg-slate-800 border border-slate-800 text-slate-300 transition-colors"
+              className="p-2 rounded-lg bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 transition-colors"
               title="刷新"
             >
               <RefreshCw className={`w-4 h-4 ${loading ? "animate-spin" : ""}`} />
@@ -329,7 +329,7 @@ export default function DashboardPage() {
       />
 
       {error && (
-        <div className="p-4 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-200 text-sm">
+        <div className="p-4 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-sm">
           {error}
         </div>
       )}
@@ -354,47 +354,47 @@ export default function DashboardPage() {
           label="累计机会库"
           value={summary?.total_opportunities ?? 0}
           sub={`24h 新增 ${summary?.today_new_count ?? 0}`}
-          icon={<Sparkles className="w-4 h-4 text-cyan-400" />}
+          icon={<Sparkles className="w-4 h-4 text-blue-700" />}
         />
         <KpiCard
           label="高分机会 (≥75)"
           value={summary?.high_score_count ?? 0}
           sub="具备商业切入信号"
-          icon={<TrendingUp className="w-4 h-4 text-emerald-400" />}
+          icon={<TrendingUp className="w-4 h-4 text-emerald-700" />}
         />
         <KpiCard
           label="跨平台共振"
           value={summary?.resonance_count ?? 0}
           sub="≥3次且≥2平台"
-          icon={<Flame className="w-4 h-4 text-amber-400" />}
+          icon={<Flame className="w-4 h-4 text-amber-600" />}
         />
         <KpiCard
           label="人工收藏率"
           value={`${summary?.star_rate ?? 0}%`}
           sub={`目标 ≥35% · 已藏 ${summary?.starred_count ?? 0}`}
           highlight={(summary?.star_rate ?? 0) >= 35}
-          icon={<Star className="w-4 h-4 text-emerald-400" />}
+          icon={<Star className="w-4 h-4 text-emerald-700" />}
         />
         <KpiCard
           label="待深挖队列"
           value={summary?.researching_count ?? 0}
           sub="researching 阶段"
-          icon={<Clock className="w-4 h-4 text-indigo-400" />}
+          icon={<Clock className="w-4 h-4 text-indigo-700" />}
         />
         <KpiCard
           label="7日估算成本"
           value={`$${(summary?.estimated_cost_7d_usd ?? 0).toFixed(2)}`}
           sub={`近7日运行 ${summary?.recent_runs.length ?? 0} 次`}
-          icon={<DollarSign className="w-4 h-4 text-slate-300" />}
+          icon={<DollarSign className="w-4 h-4 text-slate-600" />}
         />
       </div>
 
       {/* North Star Quality Bar (v1.8) */}
       {northStar && (
-        <div className="rounded-2xl bg-[#0E1523] border border-cyan-500/20 p-4 grid grid-cols-2 lg:grid-cols-4 gap-3 text-[13px]">
-          <div className="p-3 rounded-xl bg-[#080C14] border border-slate-800/80">
-            <div className="text-slate-400">推送 Precision@5</div>
-            <div className="text-lg font-bold text-emerald-300 mt-0.5 tabular-nums">
+        <div className="rounded-2xl bg-white border border-slate-200 p-4 grid grid-cols-2 lg:grid-cols-4 gap-3 text-[13px] shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
+          <div className="p-3 rounded-xl bg-[#F8FAFC] border border-slate-200">
+            <div className="text-slate-600">推送 Precision@5</div>
+            <div className="text-lg font-bold text-emerald-700 mt-0.5 tabular-nums">
               {northStar.precision_at_5}%
             </div>
             <div className="text-[13px] text-slate-500 tabular-nums">
@@ -403,29 +403,29 @@ export default function DashboardPage() {
           </div>
           <Link
             href="/themes"
-            className="p-3 rounded-xl bg-[#080C14] hover:bg-slate-900 border border-slate-800/80 transition-colors"
+            className="p-3 rounded-xl bg-[#F8FAFC] hover:bg-slate-100 border border-slate-200 transition-colors"
           >
-            <div className="text-slate-400">本周可立项主题</div>
-            <div className="text-lg font-bold text-cyan-300 mt-0.5 tabular-nums">
+            <div className="text-slate-600">本周可立项主题</div>
+            <div className="text-lg font-bold text-blue-700 mt-0.5 tabular-nums">
               {northStar.weekly_actionable_themes} 个
             </div>
             <div className="text-[13px] text-slate-500">加速升温 / 已验证 →</div>
           </Link>
           <Link
             href="/sources#audit"
-            className="p-3 rounded-xl bg-[#080C14] hover:bg-slate-900 border border-slate-800/80 transition-colors"
+            className="p-3 rounded-xl bg-[#F8FAFC] hover:bg-slate-100 border border-slate-200 transition-colors"
           >
-            <div className="text-slate-400">盲审漏报率 (FNR)</div>
-            <div className="text-lg font-bold text-amber-300 mt-0.5 tabular-nums">
+            <div className="text-slate-600">盲审漏报率 (FNR)</div>
+            <div className="text-lg font-bold text-amber-700 mt-0.5 tabular-nums">
               {northStar.false_negative_rate}%
             </div>
             <div className="text-[13px] text-slate-500 tabular-nums">
               已盲审 {northStar.audited_total} 条 · 去抽检 →
             </div>
           </Link>
-          <div className="p-3 rounded-xl bg-[#080C14] border border-slate-800/80">
-            <div className="text-slate-400">下游行动验证数</div>
-            <div className="text-lg font-bold text-indigo-300 mt-0.5 tabular-nums">
+          <div className="p-3 rounded-xl bg-[#F8FAFC] border border-slate-200">
+            <div className="text-slate-600">下游行动验证数</div>
+            <div className="text-lg font-bold text-indigo-700 mt-0.5 tabular-nums">
               {northStar.validated_action_count} 个
             </div>
             <div className="text-[13px] text-slate-500 tabular-nums">
@@ -437,10 +437,10 @@ export default function DashboardPage() {
 
       {/* Category & Pipeline Runs */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        <div className="lg:col-span-5 rounded-2xl bg-[#0F1623] border border-slate-800/80 p-5">
+        <div className="lg:col-span-5 rounded-2xl bg-white border border-slate-200 p-5 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
           <div className="flex items-center justify-between mb-4">
-            <h2 className="text-sm font-semibold text-white">赛道分类分布</h2>
-            <span className="text-xs text-slate-400">按机会入库量</span>
+            <h2 className="text-sm font-semibold text-slate-900">赛道分类分布</h2>
+            <span className="text-[13px] text-slate-500">按机会入库量</span>
           </div>
           {categories.length === 0 ? (
             <div className="py-10 text-center text-sm text-slate-500">暂无分类数据</div>
@@ -450,13 +450,13 @@ export default function DashboardPage() {
                 const widthPct = Math.max(6, Math.round((count / maxCategoryCount) * 100));
                 return (
                   <div key={cat} className="space-y-1.5">
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="text-slate-200 font-medium">{cat}</span>
-                      <span className="font-mono tabular-nums text-slate-400">{count} 条</span>
+                    <div className="flex items-center justify-between text-[13px]">
+                      <span className="text-slate-800 font-medium">{cat}</span>
+                      <span className="font-mono tabular-nums text-slate-600">{count} 条</span>
                     </div>
-                    <div className="h-2 rounded-full bg-slate-800/90 overflow-hidden">
+                    <div className="h-2 rounded-full bg-slate-100 overflow-hidden">
                       <div
-                        className="h-full rounded-full bg-gradient-to-r from-emerald-500 to-cyan-400"
+                        className="h-full rounded-full bg-gradient-to-r from-blue-600 to-emerald-600"
                         style={{ width: `${widthPct}%` }}
                       />
                     </div>
@@ -469,18 +469,18 @@ export default function DashboardPage() {
 
         <div
           ref={runsTableRef}
-          className="lg:col-span-7 rounded-2xl bg-[#0F1623] border border-slate-800/80 p-5"
+          className="lg:col-span-7 rounded-2xl bg-white border border-slate-200 p-5 shadow-[0_1px_2px_rgba(15,23,42,0.04)]"
         >
           <div className="flex items-center justify-between mb-4">
             <div className="flex items-center gap-2">
-              <h2 className="text-sm font-semibold text-white">近期管道运行台账</h2>
-              <span className="text-[11px] text-slate-500">
+              <h2 className="text-sm font-semibold text-slate-900">近期管道运行台账</h2>
+              <span className="text-[13px] text-slate-500 hidden sm:inline">
                 点击任意行展开分源统计与淘汰明细
               </span>
             </div>
             <Link
               href="/sources"
-              className="text-xs text-cyan-400 hover:text-cyan-300 inline-flex items-center gap-1"
+              className="text-[13px] text-blue-700 hover:text-blue-900 font-medium inline-flex items-center gap-1"
             >
               查看数据源健康 <ArrowRight className="w-3.5 h-3.5" />
             </Link>
@@ -491,9 +491,9 @@ export default function DashboardPage() {
             </div>
           ) : (
             <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
+              <table className="w-full text-left text-[13px]">
                 <thead>
-                  <tr className="border-b border-slate-800 text-slate-400">
+                  <tr className="border-b border-slate-200 text-slate-600">
                     <th className="pb-2.5 font-medium">时间</th>
                     <th className="pb-2.5 font-medium">运行结论</th>
                     <th className="pb-2.5 font-medium">
@@ -502,7 +502,7 @@ export default function DashboardPage() {
                     <th className="pb-2.5 font-medium text-right">耗时 / 费用</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-800/60">
+                <tbody className="divide-y divide-slate-200/80">
                   {summary.recent_runs.slice(0, 6).map((run) => {
                     const f = run.funnel_stats_json || {};
                     const diag = inferRunDiagnosis(run);
@@ -515,23 +515,23 @@ export default function DashboardPage() {
                           }
                           className={`cursor-pointer transition-colors ${
                             isExpanded
-                              ? "bg-slate-800/45"
-                              : "hover:bg-slate-800/25"
+                              ? "bg-blue-50/60"
+                              : "hover:bg-slate-50"
                           }`}
                         >
-                          <td className="py-2.5 text-slate-300 whitespace-nowrap">
+                          <td className="py-2.5 text-slate-700 whitespace-nowrap">
                             <div className="inline-flex items-center gap-1.5">
                               {isExpanded ? (
-                                <ChevronDown className="w-3.5 h-3.5 text-cyan-400" />
+                                <ChevronDown className="w-3.5 h-3.5 text-blue-700" />
                               ) : (
-                                <ChevronRight className="w-3.5 h-3.5 text-slate-500" />
+                                <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
                               )}
                               <span>{formatRelativeTime(run.started_at)}</span>
                             </div>
                           </td>
                           <td className="py-2.5 whitespace-nowrap">
                             <span
-                              className={`inline-flex px-2 py-0.5 rounded text-[11px] font-medium border ${getOutcomeBadgeStyle(
+                              className={`inline-flex px-2 py-0.5 rounded text-[13px] font-medium border ${getOutcomeBadgeStyle(
                                 diag.outcome
                               )}`}
                               title={diag.detail}
@@ -539,23 +539,23 @@ export default function DashboardPage() {
                               {diag.label}
                             </span>
                           </td>
-                          <td className="py-2.5 font-mono tabular-nums text-slate-300 whitespace-nowrap">
+                          <td className="py-2.5 font-mono tabular-nums text-slate-700 whitespace-nowrap">
                             <span>{f.collected ?? 0}</span>
-                            <span className="text-slate-500"> → </span>
-                            <span className="text-cyan-300">{f.inserted ?? 0}</span>
-                            <span className="text-slate-500"> → </span>
+                            <span className="text-slate-400"> → </span>
+                            <span className="text-blue-700">{f.inserted ?? 0}</span>
+                            <span className="text-slate-400"> → </span>
                             <span>{f.triage_passed ?? 0}</span>
-                            <span className="text-slate-500"> → </span>
-                            <span className="text-emerald-300 font-semibold">
+                            <span className="text-slate-400"> → </span>
+                            <span className="text-emerald-700 font-semibold">
                               {f.scored ?? 0}
                             </span>
                             {((f.merged ?? 0) + (f.batch_merged ?? 0)) > 0 && (
-                              <span className="text-cyan-400/90 text-[11px] ml-1">
+                              <span className="text-blue-700 text-[13px] ml-1">
                                 (+{(f.merged ?? 0) + (f.batch_merged ?? 0)}合并)
                               </span>
                             )}
                           </td>
-                          <td className="py-2.5 text-right font-mono tabular-nums text-slate-400 whitespace-nowrap">
+                          <td className="py-2.5 text-right font-mono tabular-nums text-slate-500 whitespace-nowrap">
                             {diag.durationSeconds !== null
                               ? `${diag.durationSeconds}s · `
                               : ""}
@@ -597,19 +597,19 @@ export default function DashboardPage() {
       {/* Top High-Score Opportunities */}
       <div className="space-y-4">
         <div className="flex items-center justify-between">
-          <h2 className="text-base font-semibold text-white">高分机会精选（≥75分）</h2>
+          <h2 className="text-base font-semibold text-slate-900">高分机会精选（≥75分）</h2>
           <Link
             href="/opportunities"
-            className="text-xs text-emerald-400 hover:text-emerald-300 inline-flex items-center gap-1 font-medium"
+            className="text-[13px] text-blue-700 hover:text-blue-900 inline-flex items-center gap-1 font-semibold"
           >
             进入全部机会探索器 <ArrowRight className="w-3.5 h-3.5" />
           </Link>
         </div>
 
         {topOpps.length === 0 ? (
-          <div className="rounded-2xl bg-[#0F1623] border border-slate-800/80 p-10 text-center text-sm text-slate-400">
+          <div className="rounded-2xl bg-white border border-slate-200 p-10 text-center text-sm text-slate-500">
             暂无 ≥75 分的高分机会。你可以点击右上角运行采集，或前往{" "}
-            <Link href="/opportunities" className="text-cyan-400 underline">
+            <Link href="/opportunities" className="text-blue-700 underline">
               机会探索器
             </Link>{" "}
             查看全量入库机会。
@@ -623,10 +623,10 @@ export default function DashboardPage() {
                   key={opp.id}
                   id={`opp-${opp.id}`}
                   data-opp-id={opp.id}
-                  className={`rounded-2xl bg-[#0E1523] hover:bg-[#131C2E] border p-5 flex flex-col justify-between gap-4 transition-[background-color,border-color] duration-150 ease-out ${
+                  className={`rounded-2xl bg-white hover:bg-[#FAFBFD] border p-5 flex flex-col justify-between gap-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)] transition-[background-color,border-color] duration-150 ease-out ${
                     isHighlighted
-                      ? "border-emerald-400/80 radar-anchor-highlight"
-                      : "border-slate-800/80 hover:border-slate-700"
+                      ? "border-blue-600 radar-anchor-highlight"
+                      : "border-slate-200 hover:border-slate-300"
                   }`}
                 >
                   <div className="space-y-3">
@@ -643,12 +643,12 @@ export default function DashboardPage() {
                     <Link
                       href={`/opportunities/${opp.id}`}
                       onClick={() => handleOpenDetail(opp.id)}
-                      className="block text-base font-semibold text-white hover:text-emerald-300 transition-colors leading-snug"
+                      className="block text-base font-semibold text-slate-900 hover:text-blue-700 transition-colors leading-snug"
                     >
                       {opp.title}
                     </Link>
 
-                    <div className="text-[13px] text-slate-400 leading-relaxed">
+                    <div className="text-[13px] text-slate-500 leading-relaxed">
                       {[
                         opp.category,
                         WORKFLOW_STAGE_LABELS[opp.workflow_stage] || opp.workflow_stage,
@@ -658,20 +658,20 @@ export default function DashboardPage() {
                         .join(" · ")}
                     </div>
 
-                    <p className="text-sm text-slate-300 line-clamp-3 leading-relaxed">
+                    <p className="text-sm text-slate-700 line-clamp-3 leading-relaxed">
                       {opp.card_v2_json?.positioning_contrast || opp.pain_point_summary}
                     </p>
                   </div>
 
-                  <div className="pt-3 border-t border-slate-800/80 flex items-center justify-between gap-2">
+                  <div className="pt-3 border-t border-slate-200 flex items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5">
                       <button
                         type="button"
                         onClick={() => handleQuickFeedback(opp.id, "starred")}
                         className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[13px] font-medium border transition-colors ${
                           opp.user_feedback === "starred"
-                            ? "bg-emerald-500/20 text-emerald-300 border-emerald-500/40"
-                            : "bg-slate-800/80 hover:bg-slate-800 text-slate-300 border-slate-700"
+                            ? "bg-emerald-50 text-emerald-800 border-emerald-300"
+                            : "bg-[#F8FAFC] hover:bg-slate-100 text-slate-700 border-slate-200"
                         }`}
                       >
                         <Star className="w-3.5 h-3.5" />
@@ -682,8 +682,8 @@ export default function DashboardPage() {
                         onClick={() => handleQuickFeedback(opp.id, "dismissed")}
                         className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[13px] font-medium border transition-colors ${
                           opp.user_feedback === "dismissed"
-                            ? "bg-rose-500/20 text-rose-300 border-rose-500/40"
-                            : "bg-slate-800/80 hover:bg-slate-800 text-slate-400 border-slate-700"
+                            ? "bg-rose-50 text-rose-800 border-rose-300"
+                            : "bg-[#F8FAFC] hover:bg-slate-100 text-slate-600 border-slate-200"
                         }`}
                       >
                         <ThumbsDown className="w-3.5 h-3.5" />
@@ -694,7 +694,7 @@ export default function DashboardPage() {
                     <Link
                       href={`/opportunities/${opp.id}`}
                       onClick={() => handleOpenDetail(opp.id)}
-                      className="text-[13px] text-cyan-400 hover:text-cyan-300 inline-flex items-center gap-1 font-medium transition-colors"
+                      className="text-[13px] text-blue-700 hover:text-blue-900 inline-flex items-center gap-1 font-semibold transition-colors"
                     >
                       详情 <ArrowRight className="w-3.5 h-3.5" />
                     </Link>
@@ -708,33 +708,33 @@ export default function DashboardPage() {
 
       {confirmRecentRunModalOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 backdrop-blur-sm p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/35 backdrop-blur-sm p-4"
           onClick={() => setConfirmRecentRunModalOpen(false)}
         >
           <div
-            className="w-full max-w-md rounded-2xl bg-[#0F1623] border border-amber-500/40 shadow-2xl p-5 space-y-4"
+            className="w-full max-w-md rounded-2xl bg-white border border-amber-200 shadow-2xl p-5 space-y-4"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-start gap-3">
-              <div className="w-9 h-9 rounded-xl bg-amber-500/15 border border-amber-500/35 flex items-center justify-center text-amber-300 shrink-0">
+              <div className="w-9 h-9 rounded-xl bg-amber-50 border border-amber-200 flex items-center justify-center text-amber-700 shrink-0">
                 <AlertTriangle className="w-4 h-4" />
               </div>
               <div className="space-y-1.5">
-                <h3 className="text-sm font-semibold text-white">
+                <h3 className="text-sm font-semibold text-slate-900">
                   距上次运行仅 {recentRunMinutesAgo ?? 0} 分钟
                 </h3>
-                <p className="text-xs text-slate-300 leading-relaxed">
+                <p className="text-[13px] text-slate-600 leading-relaxed">
                   大多数数据源内容与上次高度重合（且 Apify 差评源在冷却期内会自动跳过），本次预计去重后新增极少、大概率不会产出新机会。是否仍要立即运行？
                 </p>
               </div>
             </div>
 
-            <label className="flex items-center gap-2 text-xs text-slate-400 cursor-pointer select-none pl-1">
+            <label className="flex items-center gap-2 text-[13px] text-slate-600 cursor-pointer select-none pl-1">
               <input
                 type="checkbox"
                 checked={dontWarnRecentRun}
                 onChange={(e) => setDontWarnRecentRun(e.target.checked)}
-                className="rounded border-slate-600 bg-slate-900 text-emerald-500 focus:ring-0"
+                className="rounded border-slate-300 bg-white text-blue-700 focus:ring-0"
               />
               <span>以后短时间内运行不再提醒</span>
             </label>
@@ -743,7 +743,7 @@ export default function DashboardPage() {
               <button
                 type="button"
                 onClick={() => setConfirmRecentRunModalOpen(false)}
-                className="px-3.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-300"
+                className="px-3.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-[13px] text-slate-700 font-medium"
               >
                 先不运行
               </button>
@@ -760,7 +760,7 @@ export default function DashboardPage() {
                   setConfirmRecentRunModalOpen(false);
                   executeRunNow();
                 }}
-                className="px-3.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-semibold"
+                className="px-3.5 py-1.5 rounded-lg bg-blue-700 hover:bg-blue-800 text-white text-[13px] font-semibold"
               >
                 仍要立即执行
               </button>
@@ -771,21 +771,21 @@ export default function DashboardPage() {
 
       {scheduleModalOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 backdrop-blur-sm p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/35 backdrop-blur-sm p-4"
           onClick={() => setScheduleModalOpen(false)}
         >
           <div
-            className="w-full max-w-2xl rounded-2xl bg-[#0F1623] border border-slate-700/80 shadow-2xl p-5 max-h-[90vh] overflow-y-auto"
+            className="w-full max-w-2xl rounded-2xl bg-white border border-slate-200 shadow-2xl p-5 max-h-[90vh] overflow-y-auto"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between mb-3">
-              <span className="text-xs text-slate-400">
+              <span className="text-[13px] text-slate-500">
                 快捷配置自动触发开关与定时周期
               </span>
               <button
                 type="button"
                 onClick={() => setScheduleModalOpen(false)}
-                className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800"
+                className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100"
                 title="关闭"
               >
                 <X className="w-4 h-4" />
@@ -823,18 +823,18 @@ function KpiCard({
 }) {
   return (
     <div
-      className={`rounded-2xl bg-[#0E1523] border p-4 space-y-2 ${
-        highlight ? "border-emerald-500/40" : "border-slate-800/80"
+      className={`rounded-2xl bg-white border p-4 space-y-2 shadow-[0_1px_2px_rgba(15,23,42,0.04)] ${
+        highlight ? "border-emerald-300" : "border-slate-200"
       }`}
     >
-      <div className="flex items-center justify-between text-[13px] text-slate-400">
+      <div className="flex items-center justify-between text-[13px] text-slate-600">
         <span>{label}</span>
         {icon}
       </div>
-      <div className="text-2xl font-bold text-white tabular-nums tracking-tight">
+      <div className="text-2xl font-bold text-slate-900 tabular-nums tracking-tight">
         {value}
       </div>
-      <div className="text-[13px] text-slate-400 truncate tabular-nums">{sub}</div>
+      <div className="text-[13px] text-slate-500 truncate tabular-nums">{sub}</div>
     </div>
   );
 }

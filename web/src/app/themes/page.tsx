@@ -34,19 +34,19 @@ const THEME_STATUS_META: Record<
 > = {
   accelerating: {
     label: "🚀 加速中",
-    cls: "bg-amber-500/15 text-amber-300 border-amber-500/40",
+    cls: "bg-amber-50 text-amber-800 border-amber-200",
   },
   emerging: {
     label: "🌱 新首现",
-    cls: "bg-cyan-500/15 text-cyan-300 border-cyan-500/40",
+    cls: "bg-blue-50 text-blue-800 border-blue-200",
   },
   validated: {
     label: "⚡ 验证中",
-    cls: "bg-emerald-500/15 text-emerald-300 border-emerald-500/40",
+    cls: "bg-emerald-50 text-emerald-800 border-emerald-200",
   },
   archived: {
     label: "已归档",
-    cls: "bg-slate-800 text-slate-400 border-slate-700",
+    cls: "bg-slate-100 text-slate-600 border-slate-200",
   },
 };
 
@@ -196,7 +196,7 @@ function ThemesContent() {
     <div className="space-y-6">
       <StickyPageHeader
         title="需求主题雷达 & Watchlist"
-        titleIcon={<Layers className="w-6 h-6 text-emerald-400 shrink-0" />}
+        titleIcon={<Layers className="w-6 h-6 text-blue-700 shrink-0" />}
         subtitle="将跨平台、跨时间的同类痛点自动聚合成市场需求主题，用客观证据密度判断升温方向"
         actions={
           <div className="flex items-center gap-2">
@@ -204,7 +204,7 @@ function ThemesContent() {
               type="button"
               onClick={handleRebuild}
               disabled={rebuilding}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-cyan-500 hover:bg-cyan-400 disabled:opacity-60 text-slate-950 font-semibold text-[13px] transition-colors"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-blue-700 hover:bg-blue-800 disabled:opacity-60 text-white font-semibold text-[13px] transition-colors"
             >
               {rebuilding ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -217,7 +217,7 @@ function ThemesContent() {
               type="button"
               onClick={loadThemes}
               disabled={loading}
-              className="p-2 rounded-xl bg-[#0E1523] hover:bg-slate-800 border border-slate-800 text-slate-300 transition-colors"
+              className="p-2 rounded-xl bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 transition-colors"
               title="刷新"
             >
               <RefreshCw className={`w-4 h-4 ${loading ? "animate-spin" : ""}`} />
@@ -228,38 +228,38 @@ function ThemesContent() {
 
       {/* KPI Strip */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <div className="rounded-2xl bg-[#0E1523] border border-slate-800/80 p-4">
-          <div className="text-[13px] text-slate-400">需求主题总数</div>
-          <div className="text-2xl font-bold text-white mt-1 tabular-nums">
+        <div className="rounded-2xl bg-white border border-slate-200 p-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
+          <div className="text-[13px] text-slate-600">需求主题总数</div>
+          <div className="text-2xl font-bold text-slate-900 mt-1 tabular-nums">
             {summary.total_themes}
           </div>
         </div>
-        <div className="rounded-2xl bg-[#0E1523] border border-amber-500/25 p-4">
-          <div className="text-[13px] text-amber-300/90 flex items-center gap-1">
+        <div className="rounded-2xl bg-white border border-amber-200 p-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
+          <div className="text-[13px] text-amber-800 flex items-center gap-1">
             <Flame className="w-3.5 h-3.5" /> 加速升温中
           </div>
-          <div className="text-2xl font-bold text-amber-300 mt-1 tabular-nums">
+          <div className="text-2xl font-bold text-amber-700 mt-1 tabular-nums">
             {summary.accelerating_count}
           </div>
         </div>
-        <div className="rounded-2xl bg-[#0E1523] border border-indigo-500/25 p-4">
-          <div className="text-[13px] text-indigo-300/90 flex items-center gap-1">
+        <div className="rounded-2xl bg-white border border-indigo-200 p-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
+          <div className="text-[13px] text-indigo-800 flex items-center gap-1">
             <Eye className="w-3.5 h-3.5" /> Watchlist 订阅
           </div>
-          <div className="text-2xl font-bold text-indigo-300 mt-1 tabular-nums">
+          <div className="text-2xl font-bold text-indigo-700 mt-1 tabular-nums">
             {summary.watched_count}
           </div>
         </div>
-        <div className="rounded-2xl bg-[#0E1523] border border-emerald-500/25 p-4">
-          <div className="text-[13px] text-emerald-300/90">⚡ 已立项验证</div>
-          <div className="text-2xl font-bold text-emerald-300 mt-1 tabular-nums">
+        <div className="rounded-2xl bg-white border border-emerald-200 p-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
+          <div className="text-[13px] text-emerald-800">⚡ 已立项验证</div>
+          <div className="text-2xl font-bold text-emerald-700 mt-1 tabular-nums">
             {summary.validated_count}
           </div>
         </div>
       </div>
 
       {/* Filter Bar */}
-      <div className="rounded-2xl bg-[#0E1523] border border-slate-800/80 p-4 space-y-3">
+      <div className="rounded-2xl bg-white border border-slate-200 p-4 space-y-3 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
         <form
           onSubmit={(e) => {
             e.preventDefault();
@@ -274,12 +274,12 @@ function ThemesContent() {
               value={searchInput}
               onChange={(e) => setSearchInput(e.target.value)}
               placeholder="搜索主题名称、痛点综述、平台或关注备注..."
-              className="w-full pl-10 pr-4 py-2 rounded-lg bg-[#080C14] border border-slate-800 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-emerald-500/60"
+              className="w-full pl-10 pr-4 py-2 rounded-lg bg-[#F8FAFC] border border-slate-200 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-blue-600"
             />
           </div>
           <button
             type="submit"
-            className="px-4 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-sm transition-colors"
+            className="px-4 py-2 rounded-lg bg-blue-700 hover:bg-blue-800 text-white font-semibold text-sm transition-colors"
           >
             筛选
           </button>
@@ -289,7 +289,7 @@ function ThemesContent() {
           <select
             value={statusFilter}
             onChange={(e) => setStatusFilter(e.target.value)}
-            className="px-3 py-1.5 rounded-lg bg-[#080C14] border border-slate-800 text-[13px] text-slate-200"
+            className="px-3 py-1.5 rounded-lg bg-[#F8FAFC] border border-slate-200 text-[13px] text-slate-800"
           >
             <option value="">全部状态</option>
             <option value="accelerating">🚀 加速中</option>
@@ -301,7 +301,7 @@ function ThemesContent() {
           <select
             value={sortBy}
             onChange={(e) => setSortBy(e.target.value)}
-            className="px-3 py-1.5 rounded-lg bg-[#080C14] border border-slate-800 text-[13px] text-slate-200"
+            className="px-3 py-1.5 rounded-lg bg-[#F8FAFC] border border-slate-200 text-[13px] text-slate-800"
           >
             <option value="theme_score">按主题综合分</option>
             <option value="evidence_score">按客观证据分</option>
@@ -315,8 +315,8 @@ function ThemesContent() {
             onClick={() => setWatchedOnly((v) => !v)}
             className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[13px] font-medium border transition-colors ${
               watchedOnly
-                ? "bg-indigo-500/20 text-indigo-200 border-indigo-500/45"
-                : "bg-[#080C14] text-slate-400 border-slate-800 hover:text-slate-200"
+                ? "bg-indigo-50 text-indigo-800 border-indigo-300"
+                : "bg-[#F8FAFC] text-slate-600 border-slate-200 hover:text-slate-900"
             }`}
           >
             <Eye className="w-3.5 h-3.5" />
@@ -330,19 +330,19 @@ function ThemesContent() {
       </div>
 
       {error && (
-        <div className="p-4 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-200 text-sm">
+        <div className="p-4 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-sm">
           {error}
         </div>
       )}
 
       {/* Themes Grid */}
       {loading ? (
-        <div className="py-16 text-center text-sm text-slate-400">
+        <div className="py-16 text-center text-sm text-slate-500">
           正在加载需求主题...
         </div>
       ) : items.length === 0 ? (
-        <div className="rounded-2xl bg-[#0E1523] border border-slate-800/80 p-12 text-center space-y-3">
-          <p className="text-sm text-slate-400">
+        <div className="rounded-2xl bg-white border border-slate-200 p-12 text-center space-y-3">
+          <p className="text-sm text-slate-600">
             当前暂无匹配的需求主题。新运行管道会自动聚类入库，你也可以点击右上角「从存量机会聚类归集」。
           </p>
         </div>
@@ -357,19 +357,19 @@ function ThemesContent() {
                 key={theme.id}
                 id={`theme-${theme.id}`}
                 data-theme-id={theme.id}
-                className={`rounded-2xl bg-[#0E1523] hover:bg-[#131C2E] border p-5 flex flex-col justify-between gap-4 transition-[background-color,border-color] duration-150 ease-out ${
+                className={`rounded-2xl bg-white hover:bg-[#FAFBFD] border p-5 flex flex-col justify-between gap-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)] transition-[background-color,border-color] duration-150 ease-out ${
                   isHighlighted
-                    ? "border-emerald-400/80 radar-anchor-highlight"
-                    : "border-slate-800/80 hover:border-slate-700"
+                    ? "border-blue-600 radar-anchor-highlight"
+                    : "border-slate-200 hover:border-slate-300"
                 }`}
               >
                 <div className="space-y-3">
                   <div className="flex items-start justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="px-2.5 py-1 rounded-lg text-[13px] font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-500/40 tabular-nums">
+                      <span className="px-2.5 py-1 rounded-lg text-[13px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-200 tabular-nums">
                         主题 {theme.theme_score}分
                       </span>
-                      <span className="px-2 py-0.5 rounded-md text-[13px] font-semibold bg-cyan-500/15 text-cyan-300 border border-cyan-500/35 tabular-nums">
+                      <span className="px-2 py-0.5 rounded-md text-[13px] font-semibold bg-blue-50 text-blue-800 border border-blue-200 tabular-nums">
                         证据 {theme.evidence_score}/100
                       </span>
                       <span
@@ -384,8 +384,8 @@ function ThemesContent() {
                       onClick={() => handleToggleWatch(theme)}
                       className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[13px] font-medium border transition-colors shrink-0 ${
                         theme.is_watched
-                          ? "bg-indigo-500/20 text-indigo-200 border-indigo-400/50"
-                          : "bg-slate-900 text-slate-400 border-slate-700 hover:text-slate-200"
+                          ? "bg-indigo-50 text-indigo-800 border-indigo-300"
+                          : "bg-[#F8FAFC] text-slate-600 border-slate-200 hover:text-slate-900"
                       }`}
                     >
                       {theme.is_watched ? (
@@ -403,46 +403,46 @@ function ThemesContent() {
                   <Link
                     href={`/themes/${theme.id}`}
                     onClick={() => handleOpenDetail(theme.id)}
-                    className="block text-base font-semibold text-white hover:text-emerald-300 transition-colors leading-snug"
+                    className="block text-base font-semibold text-slate-900 hover:text-blue-700 transition-colors leading-snug"
                   >
                     {theme.title}
                   </Link>
 
-                  <p className="text-sm text-slate-300 line-clamp-2 leading-relaxed">
+                  <p className="text-sm text-slate-700 line-clamp-2 leading-relaxed">
                     {theme.summary || "跨来源痛点聚类主题"}
                   </p>
 
                   {/* 4 Hard Evidence Metrics */}
                   <div className="grid grid-cols-4 gap-2 pt-1">
-                    <div className="rounded-lg bg-[#080C14] border border-slate-800/80 p-2 text-center">
-                      <div className="text-[13px] text-slate-400">证据条数</div>
-                      <div className="text-sm font-bold text-slate-100 tabular-nums mt-0.5">
+                    <div className="rounded-lg bg-[#F8FAFC] border border-slate-200 p-2 text-center">
+                      <div className="text-[13px] text-slate-500">证据条数</div>
+                      <div className="text-sm font-bold text-slate-900 tabular-nums mt-0.5">
                         {theme.evidence_count}
                       </div>
                     </div>
-                    <div className="rounded-lg bg-[#080C14] border border-slate-800/80 p-2 text-center">
-                      <div className="text-[13px] text-slate-400">独立来源</div>
-                      <div className="text-sm font-bold text-cyan-300 tabular-nums mt-0.5">
+                    <div className="rounded-lg bg-[#F8FAFC] border border-slate-200 p-2 text-center">
+                      <div className="text-[13px] text-slate-500">独立来源</div>
+                      <div className="text-sm font-bold text-blue-700 tabular-nums mt-0.5">
                         {theme.source_platforms.length}
                       </div>
                     </div>
-                    <div className="rounded-lg bg-[#080C14] border border-slate-800/80 p-2 text-center">
-                      <div className="text-[13px] text-slate-400">近7日新增</div>
-                      <div className="text-sm font-bold text-amber-300 tabular-nums mt-0.5">
+                    <div className="rounded-lg bg-[#F8FAFC] border border-slate-200 p-2 text-center">
+                      <div className="text-[13px] text-slate-500">近7日新增</div>
+                      <div className="text-sm font-bold text-amber-700 tabular-nums mt-0.5">
                         {theme.recent_7d_count}
                       </div>
                     </div>
-                    <div className="rounded-lg bg-[#080C14] border border-slate-800/80 p-2 text-center">
-                      <div className="text-[13px] text-slate-400">付费证据</div>
-                      <div className="text-sm font-bold text-emerald-300 tabular-nums mt-0.5">
+                    <div className="rounded-lg bg-[#F8FAFC] border border-slate-200 p-2 text-center">
+                      <div className="text-[13px] text-slate-500">付费证据</div>
+                      <div className="text-sm font-bold text-emerald-700 tabular-nums mt-0.5">
                         {theme.paid_evidence_count}
                       </div>
                     </div>
                   </div>
                 </div>
 
-                <div className="pt-3 border-t border-slate-800/80 flex items-center justify-between gap-2 text-[13px]">
-                  <div className="text-slate-400 truncate">
+                <div className="pt-3 border-t border-slate-200 flex items-center justify-between gap-2 text-[13px]">
+                  <div className="text-slate-500 truncate">
                     {[
                       theme.category,
                       theme.source_platforms.join(", "),
@@ -454,7 +454,7 @@ function ThemesContent() {
                   <Link
                     href={`/themes/${theme.id}`}
                     onClick={() => handleOpenDetail(theme.id)}
-                    className="text-cyan-400 hover:text-cyan-300 font-medium shrink-0 transition-colors"
+                    className="text-blue-700 hover:text-blue-900 font-semibold shrink-0 transition-colors"
                   >
                     证据链 ({theme.opportunity_count}) →
                   </Link>
