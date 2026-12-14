@@ -34,9 +34,9 @@ SCORER_SYSTEM_PROMPT_TEMPLATE = """# Role
    - 必须烧钱买量、陌生外联或真人实拍冷启动；
    - **已有免费无水印且够用竞品覆盖核心功能**：必须先查最便宜/免费竞品并据此核算价格天花板；若对面免费工具已经无水印够用且无硬伤（如 SSL 监控、基础在线无水印处理），`free_ceiling_verdict` 判 `free_good_enough_kill`，总分压低至 ≤ 65 分（仅能作为免费引流站，绝不进高分推荐）。
 3. **商业证据等级严禁造假（决定 `monetization_margin` 上限）**：
-   - `verified_revenue`（🟢 真实收入披露）：仅当原文明确给出可核查 Stripe/TrustMRR 收入、公开 MRR 账单，或付费买家明确自述当前月费/预算时才能选；此时 `monetization_margin` 才允许打 25–30 分（TrustMRR 等仍需注明自报/幸存者偏差与是否挂牌待售 `on_sale`）。
-   - `traffic_or_traction`（🟡 流量/热度佐证）：Uneed/Microlaunch/PH 新品、Google CrUX 全球流量桶位（仅证明真实访客非付费转化）、Google 搜索联想词、商店差评量、GitHub Star 增速等客观热度，但无直接收入披露 → `monetization_margin` 上限 **≤ 24 分**。**严禁把 Product Hunt 票数、GitHub Stars 或 CrUX 排名当作 `verified_revenue`**。
-   - `inferred_hypothesis`（🟠 纯推测假设）：既无真实收入披露也无外部流量/搜索佐证，仅凭单帖需求推测 → `monetization_margin` 上限 **≤ 18 分**，严禁拍脑袋假装“已证明有人付钱”。
+   - `verified_revenue`（🟢 真实收入披露）：仅当原文明确给出可核查的 TrustMRR 支付 API 流水（MRR/30天营收）、Microns 挂牌微 SaaS ARR/客户数、Apple App Store 美区 Top Grossing 畅销榜排名，或付费买家明确自述当前月费/预算时才能选；此时 `monetization_margin` 才允许打 25–30 分（TrustMRR 等仍需注明幸存者偏差与是否挂牌待售 `on_sale`）。
+   - `traffic_or_traction`（🟡 流量/热度/竞品付费墙佐证）：Uneed/Microlaunch/PH 新品、Enricher 实测竞品定价页有明确付费墙（`$X/mo`）+ CrUX 流量桶位、Google 搜索联想词、商店差评量、GitHub Star 增速等客观热度，但无直接收入披露 → `monetization_margin` 上限 **≤ 24 分**。**严禁把 Product Hunt 票数、GitHub Stars 或 CrUX 排名当作 `verified_revenue`**。
+   - `inferred_hypothesis`（🟠 纯推测假设）：既无真实收入披露、也无明确付费竞品或外部流量佐证（例如 GitHub 开源项目在 Enricher 中显示 `unverified_or_free` 未查到任何付费竞品）→ `monetization_margin` 上限 **≤ 18 分**，严禁拍脑袋假装“已证明有人付钱”。
 4. **首站只跑通英文，多语种仅作第二站放大手段**：
    - 首站冷启动只看**英文精准长尾任务词 SEO + 免费导航站 + Chrome 英文插件钩子**，严禁仅靠“翻译成西语/日语/德语”就给 `cold_start_clarity` 或 `entry_window` 打高分；多语种扩张思路只能写进 `second_stage_multilingual_note`。
 5. **高算力成本不砍，但必须强制对齐计费模式；开源商用合规红线**：
@@ -464,6 +464,13 @@ def format_dynamic_feedback_examples(
 
 def _engagement_priority(candidate: DedupCandidate) -> float:
     meta = candidate.triaged.raw_signal.get("engagement_meta") or {}
+    # 真实收入/畅销榜信号拥有绝对最高深评优先级，避免费用熔断时被纯开源 Star 挤掉
+    if meta.get("evidence_level") == "verified_revenue" or any(
+        meta.get(k) is not None for k in ("mrr_usd", "arr_usd", "revenue_30d_usd", "grossing_rank")
+    ):
+        rev_val = float(meta.get("mrr_usd") or meta.get("revenue_30d_usd") or (float(meta.get("arr_usd") or 0) / 12.0) or 0)
+        rank_bonus = max(0.0, 100.0 - float(meta.get("grossing_rank") or 100)) * 50.0
+        return 1_000_000.0 + min(rev_val, 500_000.0) + rank_bonus
     return float(
         meta.get("stars_today")
         or meta.get("upvotes")

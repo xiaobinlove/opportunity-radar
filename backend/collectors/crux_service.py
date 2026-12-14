@@ -36,6 +36,7 @@ DEFAULT_TOOL_DOMAIN_KEYWORDS: tuple[str, ...] = (
     "convert",
     "converter",
     "compress",
+    "compressor",
     "resize",
     "crop",
     "removebg",
@@ -58,27 +59,100 @@ DEFAULT_TOOL_DOMAIN_KEYWORDS: tuple[str, ...] = (
     "watermark",
     "ocr",
     "tts",
-    "voice",
-    "audio",
-    "video",
     "gif",
     "webp",
-    "png",
-    "jpg",
-    "image",
-    "photo",
     "calculator",
     "generator",
     "checker",
     "validator",
     "formatter",
     "minifier",
+    "extractor",
+    "scraper",
+    "mockup",
+    "diagram",
+    "whiteboard",
+    "optimizer",
+    "merger",
+    "splitter",
+    "scanner",
+    "eraser",
+    "enhancer",
+    "translator",
     "tools",
     "tool",
     "utils",
-    "tiny",
-    "small",
-    "iloc",
+)
+
+BLOCKED_DOMAIN_SUBSTRINGS: tuple[str, ...] = (
+    "sex",
+    "porn",
+    "xxx",
+    "xnxx",
+    "xvideo",
+    "xhamster",
+    "redtube",
+    "pornhub",
+    "hentai",
+    "adult",
+    "nude",
+    "erotic",
+    "escort",
+    "camgirl",
+    "stripchat",
+    "chaturbate",
+    "onlyfans",
+    "milf",
+    "bhabhi",
+    "desi",
+    "jav",
+    "sexy",
+    "hotgirl",
+    "casino",
+    "bet365",
+    "1xbet",
+    "poker",
+    "slot",
+    "gambl",
+    "torrent",
+    "pirate",
+    "warez",
+    "crack",
+    "keygen",
+    "modapk",
+    "apk",
+    "hdmovie",
+    "fullmovie",
+    "movies",
+    "filmy",
+    "drama",
+    "anime",
+    "manga",
+    "y2mate",
+    "mp3juice",
+    "savefrom",
+    "ssstik",
+    "snaptik",
+    "igdownloader",
+)
+
+BLOCKED_PAGE_KEYWORDS: tuple[str, ...] = (
+    "porn",
+    "xxx",
+    "18+ only",
+    "adult content",
+    "sex video",
+    "nude video",
+    "hentai",
+    "escort",
+    "online casino",
+    "sports betting",
+    "free movies online",
+    "watch free movies",
+    "just a moment...",
+    "enable javascript and cookies to continue",
+    "403 forbidden",
+    "404 not found",
 )
 
 NOISE_ROOT_DOMAINS: frozenset[str] = frozenset(
@@ -164,12 +238,23 @@ def normalize_domain(url_or_origin: str) -> str:
 def _is_noise_domain(domain: str) -> bool:
     if not domain or "." not in domain:
         return True
-    if domain.endswith((".gov", ".edu", ".mil")) or ".gov." in domain or ".edu." in domain:
+    if domain.endswith((".gov", ".edu", ".mil", ".xxx", ".porn", ".adult", ".sex")) or ".gov." in domain or ".edu." in domain:
+        return True
+    stem = domain.rsplit(".", 1)[0]
+    if any(tok in stem for tok in BLOCKED_DOMAIN_SUBSTRINGS):
         return True
     for root in NOISE_ROOT_DOMAINS:
         if domain == root or domain.endswith(f".{root}"):
             return True
     return False
+
+
+def is_blocked_crux_page(text: str) -> bool:
+    """过滤成人、赌博、盗版及被反爬拦截/空页面，防止脏站污染下游初筛。"""
+    cleaned = (text or "").strip().lower()
+    if len(cleaned) < 20:
+        return True
+    return any(tok in cleaned for tok in BLOCKED_PAGE_KEYWORDS)
 
 
 def format_crux_bucket_label(rank: int | None) -> str:

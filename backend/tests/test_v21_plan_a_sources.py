@@ -48,33 +48,35 @@ async def test_trustmrr_collector_official_api_cents_conversion(monkeypatch: pyt
     captured_params: dict = {}
 
     async def handler(request: httpx.Request) -> httpx.Response:
-        captured_params.update(dict(request.url.params))
-        assert request.headers.get("Authorization") == "Bearer tmrr-secret"
-        return httpx.Response(
-            200,
-            json={
-                "data": [
-                    {
-                        "name": "TinyPDF Studio",
-                        "slug": "tinypdf-studio",
-                        "website": "https://tinypdf.studio",
-                        "category": "PDF Tools",
-                        "description": "Compress and split PDFs in browser",
-                        "paymentProvider": "stripe",
-                        "onSale": True,
-                        "askingPrice": 2500000,
-                        "growth30d": 32,
-                        "foundedDate": "2026-06-01T00:00:00Z",
-                        "revenue": {
-                            "mrr": 180000,
-                            "last30Days": 210000,
-                            "total": 950000,
-                        },
-                    }
-                ],
-                "meta": {"hasMore": False},
-            },
-        )
+        if "trustmrr.com/api/v1/startups" in str(request.url):
+            captured_params.update(dict(request.url.params))
+            assert request.headers.get("Authorization") == "Bearer tmrr-secret"
+            return httpx.Response(
+                200,
+                json={
+                    "data": [
+                        {
+                            "name": "TinyPDF Studio",
+                            "slug": "tinypdf-studio",
+                            "website": "https://tinypdf.studio",
+                            "category": "PDF Tools",
+                            "description": "Compress and split PDFs in browser",
+                            "paymentProvider": "stripe",
+                            "onSale": True,
+                            "askingPrice": 25000,
+                            "growth30d": 32,
+                            "foundedDate": "2026-06-01T00:00:00Z",
+                            "revenue": {
+                                "mrr": 1800,
+                                "last30Days": 2100,
+                                "total": 9500,
+                            },
+                        }
+                    ],
+                    "meta": {"hasMore": False},
+                },
+            )
+        return httpx.Response(404)
 
     transport = httpx.MockTransport(handler)
     orig_client = httpx.AsyncClient
@@ -96,8 +98,8 @@ async def test_trustmrr_collector_official_api_cents_conversion(monkeypatch: pyt
     )
     signals = await collector.collect()
     assert len(signals) == 1
-    assert captured_params["minMrr"] == "50000"
-    assert captured_params["maxMrr"] == "1000000"
+    assert captured_params["minMrr"] == "500"
+    assert captured_params["maxMrr"] == "10000"
     sig = signals[0]
     assert str(sig.url) == "https://tinypdf.studio/"
     assert sig.engagement_meta["evidence_level"] == "verified_revenue"

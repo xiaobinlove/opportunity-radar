@@ -25,10 +25,67 @@ RERANK_SYSTEM_PROMPT = """# Role
 }"""
 
 
+def _evidence_boost(opp: dict[str, Any]) -> float:
+    """商业付费证据硬加权：真实竞品收入优先于竞品付费墙+流量，纯推测降权。"""
+    card_v2 = opp.get("card_v2_json") if isinstance(opp.get("card_v2_json"), dict) else {}
+    ev_tier = str(card_v2.get("evidence_tier") or "")
+    enrichment = opp.get("enrichment_json") if isinstance(opp.get("enrichment_json"), dict) else {}
+    rev_proof = enrichment.get("revenue_proof") if isinstance(enrichment.get("revenue_proof"), dict) else {}
+    rev_level = str(rev_proof.get("level") or "")
+
+    if ev_tier == "verified_revenue" or rev_level == "verified_direct":
+        return 8.0
+    if rev_level == "pricing_plus_traffic":
+        return 3.5
+    if ev_tier == "inferred_hypothesis" and rev_level in ("", "unverified_or_free"):
+        return -4.0
+    return 0.0
+
+
+def _is_pure_oss_opportunity(opp: dict[str, Any]) -> bool:
+    platforms = {str(p).lower() for p in (opp.get("source_platforms") or []) if p}
+    if not platforms:
+        return opp.get("opportunity_track") == "oss_workflow"
+    return platforms.issubset({"github", "github_search"})
+
+
+def _enforce_source_diversity_cap(
+    ordered: list[dict[str, Any]],
+    limit: int,
+    min_score: int,
+) -> list[dict[str, Any]]:
+    """防止无收入证明的纯 GitHub 开源项目霸榜：若池中有其他合格高分机会，纯开源最多占一半席位。"""
+    if limit <= 1 or len(ordered) <= limit:
+        return ordered
+    max_oss = max(1, limit // 2)
+    selected: list[dict[str, Any]] = []
+    deferred_oss: list[dict[str, Any]] = []
+    oss_count = 0
+
+    for item in ordered:
+        is_oss = _is_pure_oss_opportunity(item)
+        has_verified_rev = _evidence_boost(item) >= 8.0
+        if is_oss and not has_verified_rev and oss_count >= max_oss:
+            deferred_oss.append(item)
+            continue
+        selected.append(item)
+        if is_oss and not has_verified_rev:
+            oss_count += 1
+
+    # 将被延后的开源项附在后面作为兜底（若非开源合格项不足 limit 时仍可补满）
+    qualified_non_oss = [
+        x for x in selected if int(x.get("total_score") or 0) >= min_score
+    ]
+    if len(qualified_non_oss) < limit:
+        return [*selected, *deferred_oss]
+    return [*selected, *deferred_oss]
+
+
 def _composite_priority_key(opp: dict[str, Any]) -> tuple[int, float, int, int]:
     fit = opp.get("personal_fit_score")
     total = int(opp.get("total_score") or 0)
-    comp = round(total * 0.6 + float(fit) * 0.4, 2) if fit is not None else float(total)
+    base_comp = round(total * 0.6 + float(fit) * 0.4, 2) if fit is not None else float(total)
+    comp = round(base_comp + _evidence_boost(opp), 2)
     return (
         1 if opp.get("quadrant") == "priority" else 0,
         comp,
@@ -122,9 +179,14 @@ async def rerank_candidates_for_push(
                 kws = ", ".join(str(k) for k in (csp.get("search_keywords") or [])[:4])
                 ev_tier = str(card_v2.get("evidence_tier") or "")
                 free_verdict = str(card_v2.get("free_ceiling_verdict") or "")
+                enrichment = item.get("enrichment_json") if isinstance(item.get("enrichment_json"), dict) else {}
+                rev_proof = enrichment.get("revenue_proof") if isinstance(enrichment.get("revenue_proof"), dict) else {}
+                rev_summary = str(rev_proof.get("summary") or "").strip()
                 extra_v2 = ""
                 if ev_tier:
                     extra_v2 += f" | 证据={ev_tier}"
+                if rev_summary:
+                    extra_v2 += f" | 收入核验={rev_summary[:90]}"
                 if free_verdict:
                     extra_v2 += f" | 免费天花板={free_verdict}"
                 if positioning:
@@ -171,6 +233,7 @@ async def rerank_candidates_for_push(
         except Exception as exc:
             logger.warning("推送前 Pairwise 排序失败（降级为综合分顺序）: %s", exc)
 
+    ordered = _enforce_source_diversity_cap(ordered, limit, settings.min_push_score)
     if settings.enable_exploration_slot:
         return _apply_exploration_slot(ordered, limit, settings.min_push_score)
     return ordered[:limit]

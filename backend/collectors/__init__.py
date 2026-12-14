@@ -12,8 +12,10 @@ from collectors.demand_collectors import (
 )
 from collectors.reddit_collector import GitHubTrendingCollector, RedditCollector
 from collectors.v2_collectors import (
+    AppStoreGrossingCollector,
     CruxBreakoutCollector,
     GitHubSearchCollector,
+    MicronsCollector,
     TrustMRRCollector,
 )
 from collectors.web_collector import WebCollector
@@ -39,6 +41,10 @@ def build_collector(
             return GitHubSearchCollector(source_config, global_config, settings, existing_hash_lookup)
         if platform == "trustmrr":
             return TrustMRRCollector(source_config, global_config, settings, existing_hash_lookup)
+        if platform == "microns":
+            return MicronsCollector(source_config, global_config, settings, existing_hash_lookup)
+        if platform == "appstore_grossing":
+            return AppStoreGrossingCollector(source_config, global_config, settings, existing_hash_lookup)
         if platform == "crux_breakouts":
             return CruxBreakoutCollector(source_config, global_config, settings, existing_hash_lookup)
         if platform == "hackernews":
@@ -64,14 +70,19 @@ def build_collector(
 
 __all__ = [
     "ApifyCollector",
+    "AppStoreGrossingCollector",
     "BaseCollector",
+    "CruxBreakoutCollector",
     "DiscourseCollector",
+    "GitHubSearchCollector",
     "GitHubTrendingCollector",
     "HackerNewsCollector",
+    "MicronsCollector",
     "ProductHuntCollector",
     "RawSignal",
     "RedditCollector",
     "StackExchangeCollector",
+    "TrustMRRCollector",
     "WebCollector",
     "WordPressSupportCollector",
     "build_collector",

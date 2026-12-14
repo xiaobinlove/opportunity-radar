@@ -462,6 +462,19 @@ export default function OpportunitiesPage() {
                     </div>
                   )}
 
+                {opp.enrichment_json?.revenue_proof?.summary && (
+                  <div
+                    className={
+                      opp.enrichment_json.revenue_proof.level === "verified_direct"
+                        ? "text-[11px] text-emerald-200 line-clamp-2 bg-emerald-500/10 border border-emerald-500/30 rounded-lg px-2.5 py-1.5"
+                        : opp.enrichment_json.revenue_proof.level === "pricing_plus_traffic"
+                        ? "text-[11px] text-cyan-200 line-clamp-2 bg-cyan-500/10 border border-cyan-500/25 rounded-lg px-2.5 py-1.5"
+                        : "text-[11px] text-amber-200/90 line-clamp-2 bg-amber-500/5 border border-amber-500/20 rounded-lg px-2.5 py-1.5"
+                    }
+                  >
+                    💰 {opp.enrichment_json.revenue_proof.summary}
+                  </div>
+                )}
                 <div className="text-xs text-emerald-300/90 truncate">
                   变现：{opp.monetization_model}
                 </div>

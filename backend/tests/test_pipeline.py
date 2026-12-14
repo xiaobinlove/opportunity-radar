@@ -188,6 +188,8 @@ def test_load_sources_config() -> None:
     enabled = {s.name for s in cfg.sources if s.enabled}
     assert enabled == {
         "trustmrr_verified_tools",
+        "microns_profitable_microsaas",
+        "appstore_grossing_tools",
         "crux_monthly_breakouts",
         "uneed_daily_tools",
         "microlaunch_indie_tools",

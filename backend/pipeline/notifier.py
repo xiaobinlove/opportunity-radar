@@ -117,6 +117,9 @@ def render_markdown_digest(opportunities: list[dict[str, Any]], run_stats: dict[
         fit_reason = str(opp.get("personal_fit_reason") or "").strip()
         rerank_reason = str(opp.get("rerank_reason") or "").strip()
         card_v2 = opp.get("card_v2_json") if isinstance(opp.get("card_v2_json"), dict) else None
+        enrichment = opp.get("enrichment_json") if isinstance(opp.get("enrichment_json"), dict) else {}
+        rev_proof = enrichment.get("revenue_proof") if isinstance(enrichment.get("revenue_proof"), dict) else {}
+        rev_proof_summary = str(rev_proof.get("summary") or "").strip()
 
         if card_v2:
             ev_tier = EVIDENCE_TIER_LABELS.get(
@@ -144,6 +147,7 @@ def render_markdown_digest(opportunities: list[dict[str, Any]], run_stats: dict[
                 [
                     f"## {idx}. {track_prefix}[{opp.get('total_score', 0)}分] {opp.get('title', '')}{resonance_tag}{explore_tag}",
                     f"- **类型**：{opp.get('category', '')} | **证据等级**：{ev_tier}" + (f"（{ev_note}）" if ev_note else "") + f" | **来源**：{platforms}",
+                    f"- **💰 竞品收入/付费核验**：{rev_proof_summary}" if rev_proof_summary else None,
                     f"- **评分拆解**：{_format_score_breakdown(scores)}",
                     f"- **个人适配**：{fit_summary}" + (f"（{fit_reason}）" if fit_reason else "") if fit_summary else None,
                     f"- **入选理由**：{rerank_reason}" if rerank_reason else None,
@@ -215,6 +219,10 @@ def build_feishu_card(opportunities: list[dict[str, Any]], run_stats: dict[str, 
         track_label = TRACK_LABELS.get(str(opp.get("opportunity_track") or ""), "")
         track_prefix = f"{track_label} · " if track_label else ""
         card_v2 = opp.get("card_v2_json") if isinstance(opp.get("card_v2_json"), dict) else None
+        enrichment = opp.get("enrichment_json") if isinstance(opp.get("enrichment_json"), dict) else {}
+        rev_proof = enrichment.get("revenue_proof") if isinstance(enrichment.get("revenue_proof"), dict) else {}
+        rev_proof_summary = str(rev_proof.get("summary") or "").strip()
+        rev_line = f"**💰 收入核验**：{rev_proof_summary}\n" if rev_proof_summary else ""
 
         if card_v2:
             ev_tier = EVIDENCE_TIER_LABELS.get(str(card_v2.get("evidence_tier") or ""), "🟠 纯推测假设")
@@ -225,6 +233,7 @@ def build_feishu_card(opportunities: list[dict[str, Any]], run_stats: dict[str, 
             md = (
                 f"**{idx}. [{opp.get('total_score', 0)}分] {track_prefix}{opp.get('title', '')}{resonance_badge}**\n"
                 f"类别：`{opp.get('category', '')}` · {ev_tier} · {free_verdict}\n"
+                f"{rev_line}"
                 f"评分：{_format_score_breakdown(scores)}\n"
                 f"{fit_line}"
                 f"**定位**：{card_v2.get('positioning_contrast', '')}\n"
@@ -350,6 +359,11 @@ def build_telegram_opportunity_card(opp: dict[str, Any], index: int | None = Non
     rerank_reason = str(opp.get("rerank_reason") or "").strip()
     if rerank_reason:
         lines.append(f"• 入选：{e(rerank_reason)}")
+    enrichment = opp.get("enrichment_json") if isinstance(opp.get("enrichment_json"), dict) else {}
+    rev_proof = enrichment.get("revenue_proof") if isinstance(enrichment.get("revenue_proof"), dict) else {}
+    rev_proof_summary = str(rev_proof.get("summary") or "").strip()
+    if rev_proof_summary:
+        lines.append(f"• <b>💰 收入核验</b>：{e(rev_proof_summary)}")
 
     if card_v2:
         ws = card_v2.get("workflow_steps") or {}

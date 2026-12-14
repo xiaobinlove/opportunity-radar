@@ -4,7 +4,7 @@ import asyncio
 import logging
 import re
 from typing import Any
-from urllib.parse import parse_qs, unquote, urlsplit
+from urllib.parse import parse_qs, unquote, urljoin, urlsplit
 
 import httpx
 from bs4 import BeautifulSoup
@@ -79,8 +79,19 @@ _STOPWORDS = {
 }
 
 _META_LABEL_MAP: list[tuple[str, str]] = [
+    ("evidence_level", "证据级"),
+    ("mrr_usd", "月MRR($)"),
+    ("revenue_30d_usd", "30天营收($)"),
+    ("arr_usd", "年ARR($)"),
+    ("growth_30d_pct", "30天增速(%)"),
+    ("customers", "付费客户数"),
+    ("asking_price_usd", "挂牌价($)"),
+    ("grossing_rank", "美区畅销榜#"),
     ("rating", "评分"),
+    ("rating_count", "评分数"),
     ("stars_today", "今日Star"),
+    ("stars", "总Star"),
+    ("stars_per_day", "日均Star"),
     ("score", "赞/分"),
     ("score_snapshot", "帖赞"),
     ("like_count", "点赞"),
@@ -95,6 +106,36 @@ _META_LABEL_MAP: list[tuple[str, str]] = [
     ("site", "站点"),
     ("forum", "社区"),
 ]
+
+_ENRICHER_PRICE_RE = re.compile(
+    r"(?:\$\s?\d+(?:,\d{3})*(?:\.\d{1,2})?\s*(?:/\s*(?:mo|month|yr|year|week|wk|user|credit|one[- ]?time)|per\s+(?:month|year|user|credit)|lifetime|one[- ]?time)?)",
+    re.IGNORECASE,
+)
+_PAID_TIER_KEYWORDS: tuple[str, ...] = (
+    "/month",
+    "/mo",
+    "per month",
+    "/year",
+    "/yr",
+    "buy credits",
+    "credits pack",
+    "pro plan",
+    "paid plan",
+    "subscribe",
+    "one-time payment",
+    "lifetime access",
+    "billing",
+    "checkout",
+)
+_FREE_TIER_KEYWORDS: tuple[str, ...] = (
+    "free plan",
+    "free tier",
+    "free forever",
+    "start for free",
+    "try for free",
+    "100% free",
+    "completely free",
+)
 
 
 def format_structured_signal_meta(engagement_meta: dict[str, Any] | None) -> str:
@@ -335,6 +376,248 @@ async def fetch_free_alternatives(
     )
 
 
+def _extract_prices_from_text(text: str, *, max_items: int = 4) -> list[str]:
+    if not text:
+        return []
+    found: list[str] = []
+    seen: set[str] = set()
+    for match in _ENRICHER_PRICE_RE.finditer(text):
+        snippet = re.sub(r"\s+", " ", match.group(0)).strip()
+        low = snippet.lower()
+        num_m = re.search(r"([0-9][0-9,]*(?:\.[0-9]+)?)", snippet)
+        if not num_m:
+            continue
+        try:
+            amt = float(num_m.group(1).replace(",", ""))
+        except ValueError:
+            continue
+        if amt < 1.0 or amt > 999.0:
+            continue
+        has_period = any(tok in low for tok in ("/", "per ", "lifetime", "one-time", "one time"))
+        if not has_period and amt < 3.0:
+            continue
+        if low not in seen:
+            seen.add(low)
+            found.append(snippet)
+            if len(found) >= max_items:
+                break
+    return found
+
+
+def _is_aggregator_domain(domain: str) -> bool:
+    if not domain or "." not in domain:
+        return True
+    return any(domain == host or domain.endswith(f".{host}") for host in _AGGREGATOR_HOSTS)
+
+
+async def fetch_competitor_pricing(
+    client: httpx.AsyncClient,
+    market_competitors: list[dict[str, Any]],
+    *,
+    target_domain: str = "",
+    enable_crux: bool = True,
+    crux_cache_dir: str | None = None,
+    max_domains: int = 2,
+) -> list[dict[str, Any]]:
+    """探测至多 2 个真实竞品的定价页与 CrUX 流量桶位，为打分提供付费墙与商业体量核验。"""
+    candidates: list[dict[str, str]] = []
+    seen_domains: set[str] = set()
+
+    if target_domain and not _is_aggregator_domain(target_domain):
+        seen_domains.add(target_domain)
+        candidates.append(
+            {
+                "name": target_domain,
+                "domain": target_domain,
+                "url": f"https://{target_domain}",
+                "snippet": "",
+            }
+        )
+
+    for comp in market_competitors or []:
+        if not isinstance(comp, dict):
+            continue
+        url = str(comp.get("url") or "").strip()
+        domain = normalize_domain(url)
+        if not domain or domain in seen_domains or _is_aggregator_domain(domain):
+            continue
+        seen_domains.add(domain)
+        candidates.append(
+            {
+                "name": str(comp.get("title") or domain)[:80],
+                "domain": domain,
+                "url": url,
+                "snippet": str(comp.get("snippet") or ""),
+            }
+        )
+        if len(candidates) >= max_domains:
+            break
+
+    if not candidates:
+        return []
+
+    web_headers = {
+        "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36",
+        "Accept": "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8",
+    }
+
+    async def _probe_one(cand: dict[str, str]) -> dict[str, Any]:
+        domain = cand["domain"]
+        snippet = cand["snippet"]
+        prices = _extract_prices_from_text(snippet, max_items=4)
+        low_text = snippet.lower()
+        has_paid = bool(prices) or any(k in low_text for k in _PAID_TIER_KEYWORDS)
+        has_free = any(k in low_text for k in _FREE_TIER_KEYWORDS)
+        pricing_url = cand["url"]
+
+        if not prices:
+            probe_urls = [urljoin(f"https://{domain}/", "pricing")]
+            if cand["url"] and cand["url"] != probe_urls[0]:
+                probe_urls.append(cand["url"])
+            for p_url in probe_urls:
+                try:
+                    resp = await client.get(
+                        p_url,
+                        headers=web_headers,
+                        timeout=4.5,
+                        follow_redirects=True,
+                    )
+                    if resp.status_code != 200:
+                        continue
+                    ctype = (resp.headers.get("content-type") or "").lower()
+                    if "text/html" not in ctype and "text/plain" not in ctype:
+                        continue
+                    text_sample = resp.text[:40000]
+                    found_prices = _extract_prices_from_text(text_sample, max_items=4)
+                    low_body = text_sample.lower()
+                    if found_prices:
+                        prices = found_prices
+                        has_paid = True
+                        pricing_url = str(resp.url)
+                        has_free = has_free or any(k in low_body for k in _FREE_TIER_KEYWORDS)
+                        break
+                    if any(k in low_body for k in _PAID_TIER_KEYWORDS):
+                        has_paid = True
+                        pricing_url = str(resp.url)
+                    has_free = has_free or any(k in low_body for k in _FREE_TIER_KEYWORDS)
+                except Exception:
+                    continue
+
+        crux_rank: int | None = None
+        crux_bucket = ""
+        if enable_crux:
+            try:
+                crux_res = await lookup_crux_rank(
+                    domain, cache_dir=crux_cache_dir, client=client
+                )
+                if isinstance(crux_res, dict) and crux_res.get("in_crux"):
+                    crux_rank = int(crux_res["rank"]) if crux_res.get("rank") else None
+                    crux_bucket = str(crux_res.get("bucket_label") or "")
+            except Exception:
+                pass
+
+        return {
+            "name": cand["name"],
+            "domain": domain,
+            "pricing_url": pricing_url,
+            "prices": prices,
+            "has_paid_tier": has_paid,
+            "has_free_tier": has_free,
+            "crux_rank": crux_rank,
+            "crux_bucket": crux_bucket,
+        }
+
+    results = await asyncio.gather(*(_probe_one(c) for c in candidates), return_exceptions=True)
+    return [r for r in results if isinstance(r, dict)]
+
+
+def build_revenue_proof_summary(
+    signal: dict[str, Any],
+    competitor_pricing: list[dict[str, Any]],
+    crux_info: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """汇总信号自带真实营收与竞品定价+流量核验，形成明确的付费证明结论。"""
+    meta = signal.get("engagement_meta") if isinstance(signal.get("engagement_meta"), dict) else {}
+    mrr_usd = meta.get("mrr_usd")
+    arr_usd = meta.get("arr_usd")
+    rev30_usd = meta.get("revenue_30d_usd")
+    grossing_rank = meta.get("grossing_rank")
+    customers = meta.get("customers")
+    signal_prices = [str(p) for p in (meta.get("pricing_hints") or []) if p]
+
+    paid_comps = [c for c in competitor_pricing if c.get("has_paid_tier") or c.get("prices")]
+    paid_with_traffic = [c for c in paid_comps if c.get("crux_rank")]
+    all_prices: list[str] = []
+    for p in signal_prices:
+        if p not in all_prices:
+            all_prices.append(p)
+    for c in paid_comps:
+        for p in c.get("prices") or []:
+            if p not in all_prices:
+                all_prices.append(p)
+
+    direct_parts: list[str] = []
+    if mrr_usd is not None:
+        direct_parts.append(f"MRR ${float(mrr_usd):,.0f}/月")
+    if rev30_usd is not None:
+        direct_parts.append(f"30天营收 ${float(rev30_usd):,.0f}")
+    if arr_usd is not None:
+        direct_parts.append(f"ARR ${float(arr_usd):,.0f}/年")
+    if customers is not None:
+        direct_parts.append(f"{int(customers):,} 付费客户")
+    if grossing_rank is not None:
+        genre = str(meta.get("genre") or "工具类").split(" ")[0]
+        direct_parts.append(f"App Store 美区{genre}畅销榜 #{grossing_rank}")
+
+    if direct_parts:
+        price_note = f"；定价参考 {' / '.join(all_prices[:3])}" if all_prices else ""
+        return {
+            "level": "verified_direct",
+            "has_direct_revenue": True,
+            "direct_mrr_usd": mrr_usd,
+            "direct_arr_usd": arr_usd,
+            "direct_revenue_30d_usd": rev30_usd,
+            "grossing_rank": grossing_rank,
+            "paid_competitor_count": len(paid_comps),
+            "sample_prices": all_prices[:5],
+            "summary": f"直接核验付费流水：{' · '.join(direct_parts)}{price_note}",
+        }
+
+    if paid_with_traffic or (paid_comps and isinstance(crux_info, dict) and crux_info.get("in_crux")):
+        ref_domains = [
+            f"{c['domain']} ({'/'.join((c.get('prices') or ['付费档'])[:2])}, {c.get('crux_bucket') or 'CrUX验证'})"
+            for c in (paid_with_traffic or paid_comps)[:2]
+        ]
+        return {
+            "level": "pricing_plus_traffic",
+            "has_direct_revenue": False,
+            "paid_competitor_count": len(paid_comps),
+            "sample_prices": all_prices[:5],
+            "summary": f"竞品付费墙 + 真实自然流量佐证：{'；'.join(ref_domains)}",
+        }
+
+    if paid_comps:
+        ref_domains = [
+            f"{c['domain']} ({'/'.join((c.get('prices') or ['有付费档'])[:2])})"
+            for c in paid_comps[:2]
+        ]
+        return {
+            "level": "pricing_only",
+            "has_direct_revenue": False,
+            "paid_competitor_count": len(paid_comps),
+            "sample_prices": all_prices[:5],
+            "summary": f"检测到付费竞品但暂未进入 CrUX 流量榜：{'；'.join(ref_domains)}",
+        }
+
+    return {
+        "level": "unverified_or_free",
+        "has_direct_revenue": False,
+        "paid_competitor_count": 0,
+        "sample_prices": all_prices[:5],
+        "summary": "暂未检测到明确竞品收入或公开付费墙（需严防免费无水印红海或纯伪需求）",
+    }
+
+
 def _extract_product_domain(signal: dict[str, Any]) -> str:
     meta = signal.get("engagement_meta") if isinstance(signal.get("engagement_meta"), dict) else {}
     candidates = [
@@ -347,10 +630,7 @@ def _extract_product_domain(signal: dict[str, Any]) -> str:
         domain = normalize_domain(str(raw or ""))
         if not domain or "." not in domain:
             continue
-        is_aggregator = any(
-            domain == host or domain.endswith(f".{host}") for host in _AGGREGATOR_HOSTS
-        )
-        if not is_aggregator:
+        if not _is_aggregator_domain(domain):
             return domain
     return ""
 
@@ -363,25 +643,32 @@ async def enrich_candidate_signal(
     serper_api_key: str = "",
     enable_crux: bool = True,
     crux_cache_dir: str | None = None,
+    enable_pricing_probe: bool = True,
 ) -> dict[str, Any]:
-    """打分前轻量外部事实检索（搜索联想 + GitHub 开源替代 + Serper/DDG 市场竞品 + 免费替代品 + CrUX 流量校验）。"""
+    """打分前轻量外部事实检索（搜索联想 + GitHub 开源替代 + Serper/DDG 市场竞品 + 免费替代品 + CrUX 流量 + 竞品定价墙与收入核验）。"""
     query = extract_search_query(signal, core_evidence)
     target_domain = _extract_product_domain(signal) if enable_crux else ""
+    meta = signal.get("engagement_meta") if isinstance(signal.get("engagement_meta"), dict) else {}
+    has_direct_meta = any(
+        meta.get(k) is not None for k in ("mrr_usd", "arr_usd", "revenue_30d_usd", "grossing_rank")
+    )
 
-    if not query and not target_domain:
+    if not query and not target_domain and not has_direct_meta:
         return {
             "query": "",
             "autocomplete_suggestions": [],
             "github_repos": [],
             "market_competitors": [],
             "free_alternatives": [],
+            "competitor_pricing": [],
+            "revenue_proof": build_revenue_proof_summary(signal, [], None),
             "crux_traffic": None,
             "verified": False,
         }
 
     owns_client = client is None
     http_client = client or httpx.AsyncClient(
-        headers={"User-Agent": "OpportunityRadar/2.1"}
+        headers={"User-Agent": "OpportunityRadar/2.2"}
     )
     try:
         async def _empty_list() -> list[dict[str, Any]]:
@@ -423,15 +710,33 @@ async def enrich_candidate_signal(
         comp = comp_res if isinstance(comp_res, list) else []
         free_alt = free_res if isinstance(free_res, list) else []
         crux_info = crux_res if isinstance(crux_res, dict) else None
+
+        comp_pricing: list[dict[str, Any]] = []
+        if enable_pricing_probe and (comp or target_domain):
+            try:
+                comp_pricing = await fetch_competitor_pricing(
+                    http_client,
+                    comp,
+                    target_domain=target_domain,
+                    enable_crux=enable_crux,
+                    crux_cache_dir=crux_cache_dir,
+                    max_domains=2,
+                )
+            except Exception as exc:
+                logger.debug("竞品定价页探测跳过: %s", exc)
+
+        revenue_proof = build_revenue_proof_summary(signal, comp_pricing, crux_info)
         return {
             "query": query,
             "autocomplete_suggestions": ac,
             "github_repos": gh,
             "market_competitors": comp,
             "free_alternatives": free_alt,
+            "competitor_pricing": comp_pricing,
+            "revenue_proof": revenue_proof,
             "crux_traffic": crux_info,
             "search_provider": "serper" if serper_api_key.strip() else "duckduckgo",
-            "verified": bool(ac or gh or comp or free_alt or crux_info),
+            "verified": bool(ac or gh or comp or free_alt or crux_info or comp_pricing or has_direct_meta),
         }
     finally:
         if owns_client:
@@ -443,14 +748,31 @@ def format_enrichment_for_scorer(enrichment: dict[str, Any] | None) -> str:
     if not isinstance(enrichment, dict) or not enrichment.get("verified"):
         return (
             "\n# 打分前外部事实参考（Pre-score Enrichment）\n"
-            "- 当前外部轻量检索未返回直接竞品、CrUX 流量或搜索联想词；填写 `benchmarks` 与 `cold_start_pack.search_keywords` 时，"
-            "优先引用原文中真实出现的产品 URL，未核实链接或收入一律标为「待验证」，严禁编造虚假竞品域名。"
+            "- 当前外部轻量检索未返回直接竞品收入、定价墙、CrUX 流量或搜索联想词；填写 `benchmarks` 与 `cold_start_pack.search_keywords` 时，"
+            "优先引用原文中真实出现的产品 URL，未核实链接或收入一律标为「待验证」，严禁编造虚假竞品域名或假收入。"
             "同时必须诚实评估是否存在免费无水印工具已够用的天花板风险。\n"
         )
 
     lines = [
-        f"\n# 打分前外部事实参考（检索词：{enrichment.get('query', '')}，请优先据此核对真实对标品、CrUX 自然流量、免费竞品天花板与搜索词）"
+        f"\n# 打分前外部事实参考（检索词：{enrichment.get('query', '')}，请优先据此核对真实竞品收入/定价墙、CrUX 自然流量、免费竞品天花板与搜索词）"
     ]
+    rev_proof = enrichment.get("revenue_proof")
+    if isinstance(rev_proof, dict) and rev_proof.get("summary"):
+        lines.append(f"- 💰 竞品收入与付费墙核验结论（{rev_proof.get('level', 'unknown')}）：{rev_proof['summary']}")
+
+    comp_pricing = enrichment.get("competitor_pricing") or []
+    if comp_pricing:
+        p_strs = []
+        for cp in comp_pricing[:3]:
+            if not isinstance(cp, dict):
+                continue
+            dom = cp.get("domain") or cp.get("name") or ""
+            prices = "/".join(cp.get("prices") or []) or ("有付费墙" if cp.get("has_paid_tier") else "未见明确付费标价")
+            traffic = f", CrUX {cp['crux_bucket']}" if cp.get("crux_bucket") else ""
+            p_strs.append(f"{dom} [{prices}{traffic}] ({cp.get('pricing_url') or ''})")
+        if p_strs:
+            lines.append("- 竞品定价页实测：" + "；".join(p_strs))
+
     crux_info = enrichment.get("crux_traffic")
     if isinstance(crux_info, dict):
         domain = crux_info.get("domain", "")

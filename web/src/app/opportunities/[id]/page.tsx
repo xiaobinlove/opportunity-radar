@@ -614,6 +614,71 @@ export default function OpportunityDetailPage() {
                   </span>
                 )}
               </div>
+              {opp.enrichment_json.revenue_proof && (
+                <div
+                  className={
+                    opp.enrichment_json.revenue_proof.level === "verified_direct"
+                      ? "rounded-xl bg-emerald-500/10 border border-emerald-500/35 px-3.5 py-2.5 text-xs text-emerald-200 space-y-1"
+                      : opp.enrichment_json.revenue_proof.level === "pricing_plus_traffic"
+                      ? "rounded-xl bg-cyan-500/10 border border-cyan-500/30 px-3.5 py-2.5 text-xs text-cyan-200 space-y-1"
+                      : "rounded-xl bg-amber-500/10 border border-amber-500/30 px-3.5 py-2.5 text-xs text-amber-200 space-y-1"
+                  }
+                >
+                  <div className="font-semibold flex items-center justify-between gap-2">
+                    <span>💰 竞品收入与付费墙核验</span>
+                    <span className="text-[10px] font-mono opacity-80">
+                      {opp.enrichment_json.revenue_proof.level}
+                    </span>
+                  </div>
+                  <div className="leading-relaxed">
+                    {opp.enrichment_json.revenue_proof.summary}
+                  </div>
+                </div>
+              )}
+              {opp.enrichment_json.competitor_pricing &&
+                opp.enrichment_json.competitor_pricing.length > 0 && (
+                  <div className="space-y-1.5">
+                    <div className="text-xs text-slate-400">竞品定价页实测</div>
+                    <div className="space-y-1.5">
+                      {opp.enrichment_json.competitor_pricing.map((cp) => (
+                        <div
+                          key={cp.domain}
+                          className="rounded-lg bg-[#090D16] border border-slate-800 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs"
+                        >
+                          <a
+                            href={cp.pricing_url || `https://${cp.domain}`}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="font-mono text-cyan-300 hover:underline"
+                          >
+                            {cp.domain}
+                          </a>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {cp.prices && cp.prices.length > 0 ? (
+                              cp.prices.map((price) => (
+                                <span
+                                  key={price}
+                                  className="px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 font-mono text-[11px]"
+                                >
+                                  {price}
+                                </span>
+                              ))
+                            ) : (
+                              <span className="text-[11px] text-slate-400">
+                                {cp.has_paid_tier ? "检测到付费墙" : "未见公开标价"}
+                              </span>
+                            )}
+                            {cp.crux_bucket && (
+                              <span className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 text-[10px]">
+                                {cp.crux_bucket}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
               {opp.enrichment_json.crux_traffic && (
                 <div className="rounded-xl bg-[#090D16] border border-emerald-500/25 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
                   <div className="flex items-center gap-2">

@@ -16,15 +16,30 @@ sources:
     collector: api_rss
     role: demand
     enabled: true
-    description: "TrustMRR 真实收入验证的海外独立 Web / AI 工具站（有 TRUSTMRR_TOKEN 走官方 API v1，无 Key 自动降级 Jina Reader）"
+    description: "TrustMRR 真实收入验证的海外独立 Web / AI 工具站（修正真实 USD 单位、过滤匿名与非工具类目、自动抓取 .md 档案与官网/定价页）"
     params:
-      min_mrr_cents: 50000
-      max_mrr_cents: 1000000
-      min_growth: 0.01
+      min_mrr_usd: 1000
+      max_mrr_usd: 80000
+      min_growth: 0.0
       sort: "growth-desc"
-      per_page: 25
-      max_api_pages: 2
+      per_page: 10
+      max_items: 24
       rate_limit_seconds: 6.2
+      exclude_anonymous: true
+      include_for_sale: true
+      detail_enrich_limit: 12
+      max_categories_per_run: 3
+      categories:
+        - ai
+        - productivity
+        - design-tools
+        - utilities
+        - developer-tools
+        - content-creation
+        - no-code
+        - saas
+        - marketing
+        - analytics
       target_pages:
         - "https://trustmrr.com/"
       extract_mode: markdown
@@ -55,6 +70,37 @@ sources:
         - "/dashboard"
         - "/docs/"
         - ".dmg"
+
+  - name: microns_profitable_microsaas
+    platform: microns
+    collector: api_rss
+    role: demand
+    enabled: true
+    description: "Microns.io 盈利微 SaaS / AI 工具挂牌营收池（零反爬直出 ARR/MRR、付费客户数、变现模式、直接竞品与技术栈）"
+    params:
+      target_pages:
+        - "https://www.microns.io/online-businesses-and-startups-for-sale"
+        - "https://www.microns.io/categories/saas"
+      max_listings: 12
+      min_arr_usd: 500
+      exclude_sold: false
+
+  - name: appstore_grossing_tools
+    platform: appstore_grossing
+    collector: api_rss
+    role: demand
+    enabled: true
+    description: "Apple App Store 美区工具/效率/图形/音视频畅销榜 Top Grossing（官方免费 JSON，真实内购流水排名，反推 Web 网页/插件平替机会）"
+    params:
+      country: "us"
+      genre_ids:
+        - 6007
+        - 6002
+        - 6027
+        - 6008
+      limit_per_genre: 35
+      max_items: 16
+      min_rating_count: 100
 
   - name: crux_monthly_breakouts
     platform: crux_breakouts

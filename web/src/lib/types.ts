@@ -43,6 +43,27 @@ export interface OpportunityEnrichment {
     url: string;
     snippet?: string;
   }>;
+  competitor_pricing?: Array<{
+    name: string;
+    domain: string;
+    pricing_url?: string;
+    prices?: string[];
+    has_paid_tier?: boolean;
+    has_free_tier?: boolean;
+    crux_rank?: number | null;
+    crux_bucket?: string;
+  }>;
+  revenue_proof?: {
+    level: "verified_direct" | "pricing_plus_traffic" | "pricing_only" | "unverified_or_free" | string;
+    has_direct_revenue?: boolean;
+    direct_mrr_usd?: number | null;
+    direct_arr_usd?: number | null;
+    direct_revenue_30d_usd?: number | null;
+    grossing_rank?: number | null;
+    paid_competitor_count?: number;
+    sample_prices?: string[];
+    summary: string;
+  } | null;
   crux_traffic?: {
     domain: string;
     in_crux: boolean;
