@@ -394,6 +394,7 @@ export interface SchedulerStatus {
 
 export interface HealthResponse {
   status: string;
+  version?: string;
   repository_type: string;
   scheduler: SchedulerStatus;
   llm?: {

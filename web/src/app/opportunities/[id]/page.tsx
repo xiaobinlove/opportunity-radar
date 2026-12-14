@@ -31,6 +31,7 @@ import {
   WORKFLOW_STAGE_LABELS,
 } from "@/components/ScoreBadge";
 import { ScoreRadarChart } from "@/components/ScoreRadarChart";
+import { StickyPageHeader } from "@/components/StickyPageHeader";
 import {
   ApiError,
   fetchOpportunityDetail,
@@ -39,6 +40,7 @@ import {
   patchOpportunity,
   triggerDeepDive,
 } from "@/lib/api";
+import { readListReturnContext } from "@/lib/navigation";
 import type {
   OpportunityDetail,
   OpportunityReport,
@@ -81,6 +83,17 @@ export default function OpportunityDetailPage() {
     null
   );
   const [error, setError] = useState<string | null>(null);
+  const [backNav, setBackNav] = useState<{ href: string; label: string }>({
+    href: "/opportunities",
+    label: "返回机会探索器",
+  });
+
+  useEffect(() => {
+    const ctx = readListReturnContext(["/opportunities", "/themes", "/"]);
+    if (ctx) {
+      setBackNav({ href: ctx.returnUrl, label: ctx.returnLabel });
+    }
+  }, []);
 
   const loadDetail = useCallback(async () => {
     if (!oppId) return;
@@ -199,12 +212,12 @@ export default function OpportunityDetailPage() {
 
   if (error || !opp) {
     return (
-      <div className="space-y-4">
+      <div className="space-y-4 pt-6">
         <Link
-          href="/opportunities"
-          className="inline-flex items-center gap-1.5 text-sm text-slate-400 hover:text-white"
+          href={backNav.href}
+          className="inline-flex items-center gap-1.5 text-sm text-slate-400 hover:text-white transition-colors"
         >
-          <ArrowLeft className="w-4 h-4" /> 返回机会探索器
+          <ArrowLeft className="w-4 h-4" /> {backNav.label}
         </Link>
         <div className="p-6 rounded-2xl bg-rose-500/10 border border-rose-500/30 text-rose-200 text-sm">
           {error || "未找到该机会记录"}
@@ -215,66 +228,29 @@ export default function OpportunityDetailPage() {
 
   return (
     <div className="space-y-6">
-      {/* Top Bar */}
-      <div className="flex flex-col gap-4">
-        <Link
-          href="/opportunities"
-          className="inline-flex items-center gap-1.5 text-xs text-slate-400 hover:text-emerald-300 self-start"
-        >
-          <ArrowLeft className="w-3.5 h-3.5" /> 返回机会探索器
-        </Link>
-
-        <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
-          <div className="space-y-2.5">
-            <div className="flex flex-wrap items-center gap-2.5">
-              <ScoreBadge score={opp.total_score} size="lg" />
-              <PersonalFitBadge score={opp.personal_fit_score} size="lg" />
-              <TrackBadge track={opp.opportunity_track} />
-              {opp.card_v2_json?.evidence_tier && (
-                <EvidenceTierBadge tier={opp.card_v2_json.evidence_tier} />
-              )}
-              {opp.card_v2_json?.free_ceiling_verdict && (
-                <FreeCeilingBadge verdict={opp.card_v2_json.free_ceiling_verdict} />
-              )}
-              <QuadrantBadge quadrant={opp.quadrant} />
-              {opp.is_exploration && (
-                <span className="px-2.5 py-1 rounded-lg text-xs font-medium bg-cyan-500/15 text-cyan-200 border border-cyan-500/35">
-                  🧭 探索位
-                </span>
-              )}
-              <span className="px-2.5 py-1 rounded-lg text-xs font-medium bg-slate-800 text-slate-200 border border-slate-700">
-                {opp.category}
-              </span>
-              {isResonance(opp.mention_count, opp.source_platforms) && <ResonanceBadge />}
-              <FeedbackBadge feedback={opp.user_feedback} />
-              {(opp.feedback_tags || []).map((tag) => (
-                <span
-                  key={tag}
-                  className="px-2 py-0.5 rounded-full text-[11px] bg-amber-500/10 text-amber-200 border border-amber-500/30"
-                >
-                  {tag}
-                </span>
-              ))}
-            </div>
-            <h1 className="text-2xl font-bold text-white tracking-tight">{opp.title}</h1>
-            <div className="text-xs text-slate-400 flex flex-wrap gap-3">
-              <span>首次发现：{formatRelativeTime(opp.first_seen_at)}</span>
-              <span>最近活跃：{formatRelativeTime(opp.last_seen_at)}</span>
-              <span>
-                覆盖平台：{opp.source_platforms.join(", ")}（提及 {opp.mention_count} 次）
-              </span>
-            </div>
+      <StickyPageHeader
+        backLink={{ href: backNav.href, label: backNav.label }}
+        title={opp.title}
+        subtitle={
+          <div className="text-[13px] text-slate-400 flex flex-wrap gap-x-3 gap-y-1 tabular-nums">
+            <span>首次发现：{formatRelativeTime(opp.first_seen_at)}</span>
+            <span>最近活跃：{formatRelativeTime(opp.last_seen_at)}</span>
+            <span>
+              覆盖平台：{opp.source_platforms.join(", ")}（提及 {opp.mention_count} 次）
+            </span>
           </div>
-
+        }
+        actions={
           <div className="flex flex-wrap items-center gap-2">
             <button
+              type="button"
               onClick={handleTriggerDeepDive}
               disabled={
                 triggeringDive ||
                 opp.deep_dive_status === "queued" ||
                 opp.deep_dive_status === "running"
               }
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold bg-cyan-500 hover:bg-cyan-400 disabled:opacity-60 text-slate-950 transition-colors"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-[13px] font-semibold bg-cyan-500 hover:bg-cyan-400 disabled:opacity-60 text-slate-950 transition-colors"
             >
               {triggeringDive ||
               opp.deep_dive_status === "queued" ||
@@ -291,39 +267,76 @@ export default function OpportunityDetailPage() {
               )}
             </button>
             <button
+              type="button"
               onClick={() => setReasonModalMode("starred")}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold border transition-colors ${
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-[13px] font-semibold border transition-colors ${
                 opp.user_feedback === "starred"
                   ? "bg-emerald-500/20 text-emerald-300 border-emerald-500/40"
-                  : "bg-[#0F1623] hover:bg-slate-800 text-slate-200 border-slate-700"
+                  : "bg-[#0E1523] hover:bg-slate-800 text-slate-200 border-slate-700"
               }`}
             >
               <Star className="w-4 h-4" />
               {opp.user_feedback === "starred" ? "已收藏" : "收藏机会"}
             </button>
             <button
+              type="button"
               onClick={() => setReasonModalMode("dismissed")}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold border transition-colors ${
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-[13px] font-semibold border transition-colors ${
                 opp.user_feedback === "dismissed"
                   ? "bg-rose-500/20 text-rose-300 border-rose-500/40"
-                  : "bg-[#0F1623] hover:bg-slate-800 text-slate-300 border-slate-700"
+                  : "bg-[#0E1523] hover:bg-slate-800 text-slate-300 border-slate-700"
               }`}
             >
               <ThumbsDown className="w-4 h-4" />
               {opp.user_feedback === "dismissed" ? "已毙掉" : "毙掉"}
             </button>
             <button
+              type="button"
               onClick={() => handlePatch({ is_public: !opp.is_public })}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium border transition-colors ${
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-[13px] font-medium border transition-colors ${
                 opp.is_public
                   ? "bg-cyan-500/15 text-cyan-300 border-cyan-500/40"
-                  : "bg-[#0F1623] hover:bg-slate-800 text-slate-400 border-slate-700"
+                  : "bg-[#0E1523] hover:bg-slate-800 text-slate-400 border-slate-700"
               }`}
             >
               {opp.is_public ? <Globe className="w-4 h-4" /> : <Lock className="w-4 h-4" />}
               {opp.is_public ? "公开情报：是" : "仅内部私有"}
             </button>
           </div>
+        }
+      />
+
+      {/* Classification & Signals Bar */}
+      <div className="flex flex-col gap-4">
+        <div className="flex flex-wrap items-center gap-2">
+          <ScoreBadge score={opp.total_score} size="lg" />
+          <PersonalFitBadge score={opp.personal_fit_score} size="lg" />
+          <TrackBadge track={opp.opportunity_track} />
+          {opp.card_v2_json?.evidence_tier && (
+            <EvidenceTierBadge tier={opp.card_v2_json.evidence_tier} />
+          )}
+          {opp.card_v2_json?.free_ceiling_verdict && (
+            <FreeCeilingBadge verdict={opp.card_v2_json.free_ceiling_verdict} />
+          )}
+          <QuadrantBadge quadrant={opp.quadrant} />
+          {opp.is_exploration && (
+            <span className="px-2.5 py-1 rounded-lg text-[13px] font-medium bg-cyan-500/15 text-cyan-200 border border-cyan-500/35">
+              🧭 探索位
+            </span>
+          )}
+          <span className="px-2.5 py-1 rounded-lg text-[13px] font-medium bg-slate-800 text-slate-200 border border-slate-700">
+            {opp.category}
+          </span>
+          {isResonance(opp.mention_count, opp.source_platforms) && <ResonanceBadge />}
+          <FeedbackBadge feedback={opp.user_feedback} />
+          {(opp.feedback_tags || []).map((tag) => (
+            <span
+              key={tag}
+              className="px-2.5 py-0.5 rounded-md text-[13px] bg-amber-500/10 text-amber-200 border border-amber-500/30"
+            >
+              {tag}
+            </span>
+          ))}
         </div>
 
         {/* Theme Link Bar (v1.6) */}
@@ -407,8 +420,8 @@ export default function OpportunityDetailPage() {
         <div className="lg:col-span-7 space-y-5">
           {opp.core_evidence && (
             <div className="rounded-2xl bg-emerald-500/5 border border-emerald-500/25 p-4">
-              <div className="text-[11px] font-semibold uppercase tracking-wider text-emerald-400 mb-1.5">
-                原文核心付费证据（Core Evidence）
+              <div className="text-[13px] font-semibold text-emerald-400 mb-1.5">
+                原文核心付费证据
               </div>
               <p className="text-sm text-emerald-100 leading-relaxed">
                 “{opp.core_evidence}”

@@ -133,7 +133,25 @@ docker compose --profile app up -d
 
 ---
 
-## 5. 日常升级与排查
+## 5. 日常升级、一键部署与排查
+
+已内置一键部署脚本 [deploy_vps.sh](../scripts/deploy_vps.sh)（默认连接 `~/.ssh/config` 中的 `md` 主机及 `/opt/opportunity-radar` 目录，可通过 `SSH_HOST` / `REMOTE_DIR` 覆盖）：
+
+```bash
+# 1) git 模式（推荐）：推送本地提交并在 VPS 拉取最新代码、串行构建并重启容器
+./scripts/deploy_vps.sh --push
+
+# 2) 仅更新前端 Web（跳过 API/Bot 构建，秒级发布）
+./scripts/deploy_vps.sh --push --service web
+
+# 3) 同步本地未提交改动（通过 rsync，自动跳过 .env 与 docker-compose.override.yml）
+./scripts/deploy_vps.sh --mode sync --service all
+
+# 4) 升级时顺带补跑幂等 SQL 迁移
+./scripts/deploy_vps.sh --push --migrate
+```
+
+如需在 VPS 本机手动执行：
 
 ```bash
 # 拉取最新代码并串行更新容器

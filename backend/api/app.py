@@ -294,7 +294,7 @@ def create_app(
 
     application = FastAPI(
         title="Opportunity Radar API",
-        version="0.3.0",
+        version="2.2.1",
         description="微工具 / 垂直小 SaaS / 插件商业机会雷达后端服务",
         lifespan=lifespan,
     )
@@ -315,6 +315,7 @@ def create_app(
     ) -> dict[str, Any]:
         return {
             "status": "ok",
+            "version": application.version,
             "repository_type": type(repo).__name__,
             "scheduler": scheduler.status(),
             "llm": {

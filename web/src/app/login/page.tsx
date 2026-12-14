@@ -3,6 +3,7 @@
 import React, { useState } from "react";
 import Link from "next/link";
 import { ArrowRight, Globe, Loader2, Lock, Radar } from "lucide-react";
+import { formatAppVersion } from "@/lib/version";
 
 function sanitizeNextPath(raw: string | null): string {
   if (!raw || !raw.startsWith("/") || raw.startsWith("//")) {
@@ -59,8 +60,8 @@ export default function LoginPage() {
             <h1 className="text-2xl font-bold tracking-tight text-white">
               Opportunity Radar
             </h1>
-            <p className="text-xs text-slate-400 mt-1">
-              微工具与垂直 SaaS 商业情报指挥中心 · 受保护工作台
+            <p className="text-[13px] text-slate-400 mt-1">
+              微工具与垂直 SaaS 商业情报指挥中心 · {formatAppVersion()}
             </p>
           </div>
         </div>

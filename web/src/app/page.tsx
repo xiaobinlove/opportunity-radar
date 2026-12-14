@@ -28,14 +28,13 @@ import {
   RunResultCard,
 } from "@/components/RunDiagnostics";
 import { SchedulerSettingsPanel } from "@/components/SchedulerSettingsPanel";
+import { StickyPageHeader } from "@/components/StickyPageHeader";
 import {
-  EvidenceTierBadge,
   FeedbackBadge,
   isResonance,
   ResonanceBadge,
   ScoreBadge,
-  TrackBadge,
-  WorkflowStageBadge,
+  WORKFLOW_STAGE_LABELS,
 } from "@/components/ScoreBadge";
 import {
   ApiError,
@@ -48,6 +47,10 @@ import {
   triggerManualRun,
 } from "@/lib/api";
 import { formatCronHuman } from "@/lib/cron";
+import {
+  restoreListScrollAnchor,
+  saveListReturnContext,
+} from "@/lib/navigation";
 import type {
   DashboardSummary,
   NorthStarMetrics,
@@ -74,6 +77,7 @@ export default function DashboardPage() {
   const [confirmRecentRunModalOpen, setConfirmRecentRunModalOpen] =
     useState(false);
   const [dontWarnRecentRun, setDontWarnRecentRun] = useState(false);
+  const [highlightedId, setHighlightedId] = useState<string | null>(null);
   const wasRunningRef = useRef(false);
   const runsTableRef = useRef<HTMLDivElement | null>(null);
 
@@ -99,6 +103,38 @@ export default function DashboardPage() {
   useEffect(() => {
     loadData();
   }, [loadData]);
+
+  useEffect(() => {
+    if (loading || topOpps.length === 0) return;
+    restoreListScrollAnchor("/", (anchorId) => {
+      setHighlightedId(anchorId);
+      window.setTimeout(() => {
+        setHighlightedId((cur) => (cur === anchorId ? null : cur));
+      }, 2400);
+    });
+  }, [loading, topOpps.length]);
+
+  useEffect(() => {
+    if (!confirmRecentRunModalOpen && !scheduleModalOpen) return;
+    const onKeyDown = (evt: KeyboardEvent) => {
+      if (evt.key === "Escape") {
+        setConfirmRecentRunModalOpen(false);
+        setScheduleModalOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [confirmRecentRunModalOpen, scheduleModalOpen]);
+
+  const handleOpenDetail = (oppId: string) => {
+    saveListReturnContext({
+      returnUrl: "/",
+      returnLabel: "返回雷达总览",
+      anchorAttr: "data-opp-id",
+      anchorId: oppId,
+      scrollY: typeof window !== "undefined" ? window.scrollY : 0,
+    });
+  };
 
   // 追踪运行态：在 is_running 时每 2.5s 轮询进度，结束时自动刷新页面并弹出结果诊断卡
   useEffect(() => {
@@ -223,76 +259,74 @@ export default function DashboardPage() {
 
   return (
     <div className="space-y-6">
-      {/* Header */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight text-white">雷达总览</h1>
-          <p className="text-sm text-slate-400 mt-1">
-            聚焦微工具 / 垂直小 SaaS / 浏览器与电商插件的高信噪比商业信号面板
-          </p>
-        </div>
+      <StickyPageHeader
+        title="雷达总览"
+        subtitle="聚焦微工具 / 垂直小 SaaS / 浏览器与电商插件的高信噪比商业信号面板"
+        actions={
+          <div className="flex flex-wrap items-center gap-2.5">
+            {summary?.scheduler && (
+              <button
+                type="button"
+                onClick={() => setScheduleModalOpen(true)}
+                className="px-3 py-1.5 rounded-lg bg-[#0E1523] hover:bg-slate-800/80 border border-slate-800 hover:border-cyan-500/40 text-[13px] text-slate-300 flex items-center gap-2 transition-colors"
+                title="点击开启/关闭自动触发或调整定时周期"
+              >
+                <Clock
+                  className={`w-3.5 h-3.5 ${
+                    summary.scheduler.enabled ? "text-cyan-400" : "text-slate-500"
+                  }`}
+                />
+                {summary.scheduler.enabled ? (
+                  <span>
+                    自动：
+                    <span className="text-slate-100 font-medium">
+                      {formatCronHuman(summary.scheduler.cron)}
+                    </span>
+                    {summary.scheduler.next_run_time && (
+                      <span className="tabular-nums text-cyan-300 ml-1.5">
+                        · {formatRelativeTime(summary.scheduler.next_run_time)}
+                      </span>
+                    )}
+                  </span>
+                ) : (
+                  <span className="text-slate-400">自动触发已关闭</span>
+                )}
+                <Settings2 className="w-3.5 h-3.5 text-slate-400 ml-0.5" />
+              </button>
+            )}
 
-        <div className="flex flex-wrap items-center gap-3">
-          {summary?.scheduler && (
+            <label className="inline-flex items-center gap-1.5 text-[13px] text-slate-300 cursor-pointer select-none px-2.5 py-1.5 rounded-lg bg-[#0E1523] border border-slate-800">
+              <input
+                type="checkbox"
+                checked={dryRunTrigger}
+                onChange={(e) => setDryRunTrigger(e.target.checked)}
+                className="rounded border-slate-600 bg-slate-900 text-emerald-500 focus:ring-0"
+              />
+              <span>Dry-run</span>
+            </label>
+
             <button
               type="button"
-              onClick={() => setScheduleModalOpen(true)}
-              className="px-3 py-1.5 rounded-lg bg-[#0F1623] hover:bg-slate-800/80 border border-slate-800 hover:border-cyan-500/40 text-xs text-slate-300 flex items-center gap-2 transition-colors"
-              title="点击开启/关闭自动触发或调整定时周期"
+              onClick={handleTrigger}
+              disabled={triggering || summary?.scheduler?.is_running}
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 disabled:cursor-not-allowed text-slate-950 font-semibold text-[13px] transition-colors shadow-lg shadow-emerald-500/15"
             >
-              <Clock
-                className={`w-3.5 h-3.5 ${
-                  summary.scheduler.enabled ? "text-cyan-400" : "text-slate-500"
-                }`}
-              />
-              {summary.scheduler.enabled ? (
-                <span>
-                  自动：
-                  <span className="text-slate-100 font-medium">
-                    {formatCronHuman(summary.scheduler.cron)}
-                  </span>
-                  {summary.scheduler.next_run_time && (
-                    <span className="font-mono text-cyan-300 ml-1.5">
-                      · {formatRelativeTime(summary.scheduler.next_run_time)}
-                    </span>
-                  )}
-                </span>
-              ) : (
-                <span className="text-slate-400">自动触发已关闭</span>
-              )}
-              <Settings2 className="w-3.5 h-3.5 text-slate-400 ml-0.5" />
+              <Play className="w-4 h-4 fill-current" />
+              <span>{summary?.scheduler?.is_running ? "采集中..." : "立即执行雷达采集"}</span>
             </button>
-          )}
 
-          <label className="inline-flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer select-none px-2.5 py-1.5 rounded-lg bg-[#0F1623] border border-slate-800">
-            <input
-              type="checkbox"
-              checked={dryRunTrigger}
-              onChange={(e) => setDryRunTrigger(e.target.checked)}
-              className="rounded border-slate-600 bg-slate-900 text-emerald-500 focus:ring-0"
-            />
-            <span>Dry-run</span>
-          </label>
-
-          <button
-            onClick={handleTrigger}
-            disabled={triggering || summary?.scheduler?.is_running}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 disabled:cursor-not-allowed text-slate-950 font-semibold text-sm transition-colors shadow-lg shadow-emerald-500/15"
-          >
-            <Play className="w-4 h-4 fill-current" />
-            <span>{summary?.scheduler?.is_running ? "采集中..." : "立即执行雷达采集"}</span>
-          </button>
-
-          <button
-            onClick={loadData}
-            disabled={loading}
-            className="p-2 rounded-lg bg-[#0F1623] hover:bg-slate-800 border border-slate-800 text-slate-300 transition-colors"
-            title="刷新"
-          >
-            <RefreshCw className={`w-4 h-4 ${loading ? "animate-spin" : ""}`} />
-          </button>
-        </div>
-      </div>
+            <button
+              type="button"
+              onClick={loadData}
+              disabled={loading}
+              className="p-2 rounded-lg bg-[#0E1523] hover:bg-slate-800 border border-slate-800 text-slate-300 transition-colors"
+              title="刷新"
+            >
+              <RefreshCw className={`w-4 h-4 ${loading ? "animate-spin" : ""}`} />
+            </button>
+          </div>
+        }
+      />
 
       {error && (
         <div className="p-4 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-200 text-sm">
@@ -357,44 +391,44 @@ export default function DashboardPage() {
 
       {/* North Star Quality Bar (v1.8) */}
       {northStar && (
-        <div className="rounded-2xl bg-[#0F1623] border border-cyan-500/20 p-4 grid grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
-          <div className="p-3 rounded-xl bg-[#090D16] border border-slate-800/80">
+        <div className="rounded-2xl bg-[#0E1523] border border-cyan-500/20 p-4 grid grid-cols-2 lg:grid-cols-4 gap-3 text-[13px]">
+          <div className="p-3 rounded-xl bg-[#080C14] border border-slate-800/80">
             <div className="text-slate-400">推送 Precision@5</div>
             <div className="text-lg font-bold text-emerald-300 mt-0.5 tabular-nums">
               {northStar.precision_at_5}%
             </div>
-            <div className="text-[11px] text-slate-500">
+            <div className="text-[13px] text-slate-500 tabular-nums">
               基于近 {northStar.precision_sample_size} 条已评样本
             </div>
           </div>
           <Link
             href="/themes"
-            className="p-3 rounded-xl bg-[#090D16] hover:bg-slate-900 border border-slate-800/80 transition-colors"
+            className="p-3 rounded-xl bg-[#080C14] hover:bg-slate-900 border border-slate-800/80 transition-colors"
           >
             <div className="text-slate-400">本周可立项主题</div>
             <div className="text-lg font-bold text-cyan-300 mt-0.5 tabular-nums">
               {northStar.weekly_actionable_themes} 个
             </div>
-            <div className="text-[11px] text-slate-500">加速升温 / 已验证 →</div>
+            <div className="text-[13px] text-slate-500">加速升温 / 已验证 →</div>
           </Link>
           <Link
             href="/sources#audit"
-            className="p-3 rounded-xl bg-[#090D16] hover:bg-slate-900 border border-slate-800/80 transition-colors"
+            className="p-3 rounded-xl bg-[#080C14] hover:bg-slate-900 border border-slate-800/80 transition-colors"
           >
             <div className="text-slate-400">盲审漏报率 (FNR)</div>
             <div className="text-lg font-bold text-amber-300 mt-0.5 tabular-nums">
               {northStar.false_negative_rate}%
             </div>
-            <div className="text-[11px] text-slate-500">
+            <div className="text-[13px] text-slate-500 tabular-nums">
               已盲审 {northStar.audited_total} 条 · 去抽检 →
             </div>
           </Link>
-          <div className="p-3 rounded-xl bg-[#090D16] border border-slate-800/80">
+          <div className="p-3 rounded-xl bg-[#080C14] border border-slate-800/80">
             <div className="text-slate-400">下游行动验证数</div>
             <div className="text-lg font-bold text-indigo-300 mt-0.5 tabular-nums">
               {northStar.validated_action_count} 个
             </div>
-            <div className="text-[11px] text-slate-500">
+            <div className="text-[13px] text-slate-500 tabular-nums">
               异常数据源 {northStar.broken_sources_count} 个
             </div>
           </div>
@@ -582,81 +616,92 @@ export default function DashboardPage() {
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-            {topOpps.map((opp) => (
-              <div
-                key={opp.id}
-                className="rounded-2xl bg-[#0F1623] hover:bg-[#131C2E] border border-slate-800/80 hover:border-slate-700 p-5 flex flex-col justify-between gap-4 transition-all"
-              >
-                <div className="space-y-3">
-                  <div className="flex items-start justify-between gap-2">
-                    <ScoreBadge score={opp.total_score} />
-                    <div className="flex flex-wrap items-center justify-end gap-1.5">
-                      {isResonance(opp.mention_count, opp.source_platforms) && (
-                        <ResonanceBadge />
-                      )}
-                      <FeedbackBadge feedback={opp.user_feedback} />
+            {topOpps.map((opp) => {
+              const isHighlighted = highlightedId === opp.id;
+              return (
+                <article
+                  key={opp.id}
+                  id={`opp-${opp.id}`}
+                  data-opp-id={opp.id}
+                  className={`rounded-2xl bg-[#0E1523] hover:bg-[#131C2E] border p-5 flex flex-col justify-between gap-4 transition-[background-color,border-color] duration-150 ease-out ${
+                    isHighlighted
+                      ? "border-emerald-400/80 radar-anchor-highlight"
+                      : "border-slate-800/80 hover:border-slate-700"
+                  }`}
+                >
+                  <div className="space-y-3">
+                    <div className="flex items-start justify-between gap-2">
+                      <ScoreBadge score={opp.total_score} />
+                      <div className="flex flex-wrap items-center justify-end gap-1.5">
+                        {isResonance(opp.mention_count, opp.source_platforms) && (
+                          <ResonanceBadge />
+                        )}
+                        <FeedbackBadge feedback={opp.user_feedback} />
+                      </div>
                     </div>
-                  </div>
 
-                  <Link
-                    href={`/opportunities/${opp.id}`}
-                    className="block text-base font-semibold text-white hover:text-emerald-300 transition-colors leading-snug"
-                  >
-                    {opp.title}
-                  </Link>
-
-                  <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400">
-                    <TrackBadge track={opp.opportunity_track} />
-                    {opp.card_v2_json?.evidence_tier && (
-                      <EvidenceTierBadge tier={opp.card_v2_json.evidence_tier} />
-                    )}
-                    <span className="px-2 py-0.5 rounded bg-slate-800 text-slate-300">
-                      {opp.category}
-                    </span>
-                    <WorkflowStageBadge stage={opp.workflow_stage} />
-                    <span>· {opp.source_platforms.join(", ")}</span>
-                  </div>
-
-                  <p className="text-xs text-slate-300 line-clamp-3 leading-relaxed">
-                    {opp.card_v2_json?.positioning_contrast || opp.pain_point_summary}
-                  </p>
-                </div>
-
-                <div className="pt-3 border-t border-slate-800/80 flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      onClick={() => handleQuickFeedback(opp.id, "starred")}
-                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium border transition-colors ${
-                        opp.user_feedback === "starred"
-                          ? "bg-emerald-500/20 text-emerald-300 border-emerald-500/40"
-                          : "bg-slate-800/80 hover:bg-slate-800 text-slate-300 border-slate-700"
-                      }`}
+                    <Link
+                      href={`/opportunities/${opp.id}`}
+                      onClick={() => handleOpenDetail(opp.id)}
+                      className="block text-base font-semibold text-white hover:text-emerald-300 transition-colors leading-snug"
                     >
-                      <Star className="w-3.5 h-3.5" />
-                      收藏
-                    </button>
-                    <button
-                      onClick={() => handleQuickFeedback(opp.id, "dismissed")}
-                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium border transition-colors ${
-                        opp.user_feedback === "dismissed"
-                          ? "bg-rose-500/20 text-rose-300 border-rose-500/40"
-                          : "bg-slate-800/80 hover:bg-slate-800 text-slate-400 border-slate-700"
-                      }`}
-                    >
-                      <ThumbsDown className="w-3.5 h-3.5" />
-                      毙掉
-                    </button>
+                      {opp.title}
+                    </Link>
+
+                    <div className="text-[13px] text-slate-400 leading-relaxed">
+                      {[
+                        opp.category,
+                        WORKFLOW_STAGE_LABELS[opp.workflow_stage] || opp.workflow_stage,
+                        opp.source_platforms.join(", "),
+                      ]
+                        .filter(Boolean)
+                        .join(" · ")}
+                    </div>
+
+                    <p className="text-sm text-slate-300 line-clamp-3 leading-relaxed">
+                      {opp.card_v2_json?.positioning_contrast || opp.pain_point_summary}
+                    </p>
                   </div>
 
-                  <Link
-                    href={`/opportunities/${opp.id}`}
-                    className="text-xs text-cyan-400 hover:text-cyan-300 inline-flex items-center gap-1"
-                  >
-                    详情 <ArrowRight className="w-3 h-3" />
-                  </Link>
-                </div>
-              </div>
-            ))}
+                  <div className="pt-3 border-t border-slate-800/80 flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => handleQuickFeedback(opp.id, "starred")}
+                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[13px] font-medium border transition-colors ${
+                          opp.user_feedback === "starred"
+                            ? "bg-emerald-500/20 text-emerald-300 border-emerald-500/40"
+                            : "bg-slate-800/80 hover:bg-slate-800 text-slate-300 border-slate-700"
+                        }`}
+                      >
+                        <Star className="w-3.5 h-3.5" />
+                        收藏
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleQuickFeedback(opp.id, "dismissed")}
+                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[13px] font-medium border transition-colors ${
+                          opp.user_feedback === "dismissed"
+                            ? "bg-rose-500/20 text-rose-300 border-rose-500/40"
+                            : "bg-slate-800/80 hover:bg-slate-800 text-slate-400 border-slate-700"
+                        }`}
+                      >
+                        <ThumbsDown className="w-3.5 h-3.5" />
+                        毙掉
+                      </button>
+                    </div>
+
+                    <Link
+                      href={`/opportunities/${opp.id}`}
+                      onClick={() => handleOpenDetail(opp.id)}
+                      className="text-[13px] text-cyan-400 hover:text-cyan-300 inline-flex items-center gap-1 font-medium transition-colors"
+                    >
+                      详情 <ArrowRight className="w-3.5 h-3.5" />
+                    </Link>
+                  </div>
+                </article>
+              );
+            })}
           </div>
         )}
       </div>
@@ -778,18 +823,18 @@ function KpiCard({
 }) {
   return (
     <div
-      className={`rounded-2xl bg-[#0F1623] border p-4 space-y-2 ${
+      className={`rounded-2xl bg-[#0E1523] border p-4 space-y-2 ${
         highlight ? "border-emerald-500/40" : "border-slate-800/80"
       }`}
     >
-      <div className="flex items-center justify-between text-xs text-slate-400">
+      <div className="flex items-center justify-between text-[13px] text-slate-400">
         <span>{label}</span>
         {icon}
       </div>
       <div className="text-2xl font-bold text-white tabular-nums tracking-tight">
         {value}
       </div>
-      <div className="text-[11px] text-slate-400 truncate">{sub}</div>
+      <div className="text-[13px] text-slate-400 truncate tabular-nums">{sub}</div>
     </div>
   );
 }

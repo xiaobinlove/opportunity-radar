@@ -10,14 +10,15 @@ const config: Config = {
     extend: {
       colors: {
         radar: {
-          bg: "#090D16",
-          surface: "#0F1623",
-          elevated: "#151E30",
+          bg: "#080C14",
+          surface: "#0E1523",
+          elevated: "#141E31",
           border: "#1E293B",
         },
       },
       fontFamily: {
         sans: [
+          "Plus Jakarta Sans",
           "Inter",
           "-apple-system",
           "BlinkMacSystemFont",

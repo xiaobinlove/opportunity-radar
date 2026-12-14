@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { fetchPublicDigest, formatRelativeTime } from "@/lib/api";
 import type { PublicDigestResponse } from "@/lib/types";
+import { formatAppVersion } from "@/lib/version";
 
 function NewsletterPreview({ markdown }: { markdown: string }) {
   if (!markdown.trim()) {
@@ -118,11 +119,11 @@ export default function PublicDigestPage() {
               <Radar className="w-5 h-5" />
             </div>
             <div>
-              <div className="text-sm font-bold tracking-tight text-white">
+              <div className="text-[15px] font-bold tracking-tight text-white">
                 Opportunity Radar Weekly
               </div>
-              <div className="text-[11px] text-slate-400">
-                微工具 · 垂直小 SaaS · 插件商业机会情报周刊
+              <div className="text-[13px] text-slate-400">
+                微工具 · 垂直小 SaaS 情报周刊 · {formatAppVersion()}
               </div>
             </div>
           </div>

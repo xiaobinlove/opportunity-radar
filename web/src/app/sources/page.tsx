@@ -26,6 +26,7 @@ import { useToast } from "@/components/AppShell";
 import { FounderProfilePanel } from "@/components/FounderProfilePanel";
 import { LlmSettingsPanel } from "@/components/LlmSettingsPanel";
 import { SchedulerSettingsPanel } from "@/components/SchedulerSettingsPanel";
+import { StickyPageHeader } from "@/components/StickyPageHeader";
 import {
   addBlacklistRule,
   deleteBlacklistRule,
@@ -351,24 +352,22 @@ export default function SourcesAndCalibrationPage() {
 
   return (
     <div className="space-y-8">
-      <div className="flex items-center justify-between">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight text-white">
-            数据源健康与调优台
-          </h1>
-          <p className="text-sm text-slate-400 mt-1">
-            监控各源初筛通过率（低于 3% 自动标红预警），实时维护黑名单与高分负样本反例池
-          </p>
-        </div>
-        <button
-          onClick={loadAll}
-          disabled={loading}
-          className="p-2 rounded-lg bg-[#0F1623] hover:bg-slate-800 border border-slate-800 text-slate-300"
-          title="刷新"
-        >
-          <RefreshCw className={`w-4 h-4 ${loading ? "animate-spin" : ""}`} />
-        </button>
-      </div>
+      <StickyPageHeader
+        title="数据源健康与调优台"
+        subtitle="监控各源初筛通过率（低于 3% 自动标红预警），实时维护黑名单与高分负样本反例池"
+        actions={
+          <button
+            type="button"
+            onClick={loadAll}
+            disabled={loading}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#0E1523] hover:bg-slate-800 border border-slate-800 text-[13px] text-slate-300 transition-colors"
+            title="刷新"
+          >
+            <RefreshCw className={`w-4 h-4 ${loading ? "animate-spin" : ""}`} />
+            <span>刷新</span>
+          </button>
+        }
+      />
 
       {error && (
         <div className="p-4 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-200 text-sm">

@@ -1,7 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
+import { useRouter, useSearchParams } from "next/navigation";
 import {
   Eye,
   EyeOff,
@@ -13,12 +14,18 @@ import {
   Sparkles,
 } from "lucide-react";
 import { useToast } from "@/components/AppShell";
+import { StickyPageHeader } from "@/components/StickyPageHeader";
 import {
   fetchThemes,
   formatRelativeTime,
   patchTheme,
   rebuildThemes,
 } from "@/lib/api";
+import {
+  getCurrentRelativeUrl,
+  restoreListScrollAnchor,
+  saveListReturnContext,
+} from "@/lib/navigation";
 import type { ProblemTheme, ThemeStatus } from "@/lib/types";
 
 const THEME_STATUS_META: Record<
@@ -43,8 +50,11 @@ const THEME_STATUS_META: Record<
   },
 };
 
-export default function ThemesPage() {
+function ThemesContent() {
+  const router = useRouter();
+  const searchParams = useSearchParams();
   const { pushToast } = useToast();
+
   const [items, setItems] = useState<ProblemTheme[]>([]);
   const [total, setTotal] = useState(0);
   const [summary, setSummary] = useState({
@@ -56,12 +66,44 @@ export default function ThemesPage() {
   const [loading, setLoading] = useState(true);
   const [rebuilding, setRebuilding] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [highlightedId, setHighlightedId] = useState<string | null>(null);
 
-  const [statusFilter, setStatusFilter] = useState("");
-  const [watchedOnly, setWatchedOnly] = useState(false);
-  const [sortBy, setSortBy] = useState("theme_score");
-  const [searchInput, setSearchInput] = useState("");
-  const [appliedQuery, setAppliedQuery] = useState("");
+  const [statusFilter, setStatusFilter] = useState(
+    () => searchParams.get("status") || ""
+  );
+  const [watchedOnly, setWatchedOnly] = useState(
+    () => searchParams.get("watched") === "1"
+  );
+  const [sortBy, setSortBy] = useState(
+    () => searchParams.get("sort") || "theme_score"
+  );
+  const [searchInput, setSearchInput] = useState(
+    () => searchParams.get("q") || ""
+  );
+  const [appliedQuery, setAppliedQuery] = useState(
+    () => searchParams.get("q") || ""
+  );
+  const didSyncRef = useRef(false);
+
+  const canonicalUrl = useMemo(() => {
+    const qs = new URLSearchParams();
+    if (statusFilter) qs.set("status", statusFilter);
+    if (watchedOnly) qs.set("watched", "1");
+    if (sortBy && sortBy !== "theme_score") qs.set("sort", sortBy);
+    if (appliedQuery.trim()) qs.set("q", appliedQuery.trim());
+    const str = qs.toString();
+    return str ? `/themes?${str}` : "/themes";
+  }, [statusFilter, watchedOnly, sortBy, appliedQuery]);
+
+  useEffect(() => {
+    if (!didSyncRef.current) {
+      didSyncRef.current = true;
+      return;
+    }
+    if (getCurrentRelativeUrl() !== canonicalUrl) {
+      router.replace(canonicalUrl, { scroll: false });
+    }
+  }, [canonicalUrl, router]);
 
   const loadThemes = useCallback(async () => {
     setLoading(true);
@@ -88,6 +130,26 @@ export default function ThemesPage() {
     loadThemes();
   }, [loadThemes]);
 
+  useEffect(() => {
+    if (loading || items.length === 0) return;
+    restoreListScrollAnchor(canonicalUrl, (anchorId) => {
+      setHighlightedId(anchorId);
+      window.setTimeout(() => {
+        setHighlightedId((cur) => (cur === anchorId ? null : cur));
+      }, 2400);
+    });
+  }, [loading, items.length, canonicalUrl]);
+
+  const handleOpenDetail = (themeId: string) => {
+    saveListReturnContext({
+      returnUrl: canonicalUrl,
+      returnLabel: "返回需求主题雷达",
+      anchorAttr: "data-theme-id",
+      anchorId: themeId,
+      scrollY: typeof window !== "undefined" ? window.scrollY : 0,
+    });
+  };
+
   const handleToggleWatch = async (theme: ProblemTheme) => {
     try {
       const updated = await patchTheme(theme.id, {
@@ -105,8 +167,8 @@ export default function ThemesPage() {
       }));
       pushToast(
         updated.is_watched
-          ? `👁️ 已加入 Watchlist：后续有新证据将自动提醒`
-          : `已取消关注该主题`,
+          ? "👁️ 已加入 Watchlist：后续有新证据将自动提醒"
+          : "已取消关注该主题",
         "success"
       );
     } catch (err) {
@@ -132,70 +194,64 @@ export default function ThemesPage() {
 
   return (
     <div className="space-y-6">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight text-white flex items-center gap-2">
-            <Layers className="w-6 h-6 text-emerald-400" />
-            需求主题雷达 & Watchlist
-          </h1>
-          <p className="text-sm text-slate-400 mt-1">
-            将跨平台、跨时间的同类痛点自动聚合成「市场需求主题」，用客观证据密度判断哪些方向正在加速升温
-          </p>
-        </div>
-
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={handleRebuild}
-            disabled={rebuilding}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-cyan-500 hover:bg-cyan-400 disabled:opacity-60 text-slate-950 font-semibold text-xs transition-colors"
-          >
-            {rebuilding ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-            ) : (
-              <Sparkles className="w-3.5 h-3.5" />
-            )}
-            <span>{rebuilding ? "归集中..." : "从存量机会聚类归集"}</span>
-          </button>
-          <button
-            type="button"
-            onClick={loadThemes}
-            disabled={loading}
-            className="p-2 rounded-xl bg-[#0F1623] hover:bg-slate-800 border border-slate-800 text-slate-300"
-            title="刷新"
-          >
-            <RefreshCw className={`w-4 h-4 ${loading ? "animate-spin" : ""}`} />
-          </button>
-        </div>
-      </div>
+      <StickyPageHeader
+        title="需求主题雷达 & Watchlist"
+        titleIcon={<Layers className="w-6 h-6 text-emerald-400 shrink-0" />}
+        subtitle="将跨平台、跨时间的同类痛点自动聚合成市场需求主题，用客观证据密度判断升温方向"
+        actions={
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={handleRebuild}
+              disabled={rebuilding}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-cyan-500 hover:bg-cyan-400 disabled:opacity-60 text-slate-950 font-semibold text-[13px] transition-colors"
+            >
+              {rebuilding ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Sparkles className="w-3.5 h-3.5" />
+              )}
+              <span>{rebuilding ? "归集中..." : "从存量机会聚类归集"}</span>
+            </button>
+            <button
+              type="button"
+              onClick={loadThemes}
+              disabled={loading}
+              className="p-2 rounded-xl bg-[#0E1523] hover:bg-slate-800 border border-slate-800 text-slate-300 transition-colors"
+              title="刷新"
+            >
+              <RefreshCw className={`w-4 h-4 ${loading ? "animate-spin" : ""}`} />
+            </button>
+          </div>
+        }
+      />
 
       {/* KPI Strip */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <div className="rounded-2xl bg-[#0F1623] border border-slate-800/80 p-4">
-          <div className="text-xs text-slate-400">需求主题总数</div>
+        <div className="rounded-2xl bg-[#0E1523] border border-slate-800/80 p-4">
+          <div className="text-[13px] text-slate-400">需求主题总数</div>
           <div className="text-2xl font-bold text-white mt-1 tabular-nums">
             {summary.total_themes}
           </div>
         </div>
-        <div className="rounded-2xl bg-[#0F1623] border border-amber-500/25 p-4">
-          <div className="text-xs text-amber-300/90 flex items-center gap-1">
+        <div className="rounded-2xl bg-[#0E1523] border border-amber-500/25 p-4">
+          <div className="text-[13px] text-amber-300/90 flex items-center gap-1">
             <Flame className="w-3.5 h-3.5" /> 加速升温中
           </div>
           <div className="text-2xl font-bold text-amber-300 mt-1 tabular-nums">
             {summary.accelerating_count}
           </div>
         </div>
-        <div className="rounded-2xl bg-[#0F1623] border border-indigo-500/25 p-4">
-          <div className="text-xs text-indigo-300/90 flex items-center gap-1">
+        <div className="rounded-2xl bg-[#0E1523] border border-indigo-500/25 p-4">
+          <div className="text-[13px] text-indigo-300/90 flex items-center gap-1">
             <Eye className="w-3.5 h-3.5" /> Watchlist 订阅
           </div>
           <div className="text-2xl font-bold text-indigo-300 mt-1 tabular-nums">
             {summary.watched_count}
           </div>
         </div>
-        <div className="rounded-2xl bg-[#0F1623] border border-emerald-500/25 p-4">
-          <div className="text-xs text-emerald-300/90">⚡ 已立项验证</div>
+        <div className="rounded-2xl bg-[#0E1523] border border-emerald-500/25 p-4">
+          <div className="text-[13px] text-emerald-300/90">⚡ 已立项验证</div>
           <div className="text-2xl font-bold text-emerald-300 mt-1 tabular-nums">
             {summary.validated_count}
           </div>
@@ -203,7 +259,7 @@ export default function ThemesPage() {
       </div>
 
       {/* Filter Bar */}
-      <div className="rounded-2xl bg-[#0F1623] border border-slate-800/80 p-4 space-y-3">
+      <div className="rounded-2xl bg-[#0E1523] border border-slate-800/80 p-4 space-y-3">
         <form
           onSubmit={(e) => {
             e.preventDefault();
@@ -218,7 +274,7 @@ export default function ThemesPage() {
               value={searchInput}
               onChange={(e) => setSearchInput(e.target.value)}
               placeholder="搜索主题名称、痛点综述、平台或关注备注..."
-              className="w-full pl-10 pr-4 py-2 rounded-lg bg-[#090D16] border border-slate-800 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-emerald-500/60"
+              className="w-full pl-10 pr-4 py-2 rounded-lg bg-[#080C14] border border-slate-800 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-emerald-500/60"
             />
           </div>
           <button
@@ -233,7 +289,7 @@ export default function ThemesPage() {
           <select
             value={statusFilter}
             onChange={(e) => setStatusFilter(e.target.value)}
-            className="px-3 py-1.5 rounded-lg bg-[#090D16] border border-slate-800 text-xs text-slate-200"
+            className="px-3 py-1.5 rounded-lg bg-[#080C14] border border-slate-800 text-[13px] text-slate-200"
           >
             <option value="">全部状态</option>
             <option value="accelerating">🚀 加速中</option>
@@ -245,7 +301,7 @@ export default function ThemesPage() {
           <select
             value={sortBy}
             onChange={(e) => setSortBy(e.target.value)}
-            className="px-3 py-1.5 rounded-lg bg-[#090D16] border border-slate-800 text-xs text-slate-200"
+            className="px-3 py-1.5 rounded-lg bg-[#080C14] border border-slate-800 text-[13px] text-slate-200"
           >
             <option value="theme_score">按主题综合分</option>
             <option value="evidence_score">按客观证据分</option>
@@ -257,17 +313,17 @@ export default function ThemesPage() {
           <button
             type="button"
             onClick={() => setWatchedOnly((v) => !v)}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[13px] font-medium border transition-colors ${
               watchedOnly
                 ? "bg-indigo-500/20 text-indigo-200 border-indigo-500/45"
-                : "bg-[#090D16] text-slate-400 border-slate-800 hover:text-slate-200"
+                : "bg-[#080C14] text-slate-400 border-slate-800 hover:text-slate-200"
             }`}
           >
             <Eye className="w-3.5 h-3.5" />
             仅看 Watchlist 关注
           </button>
 
-          <span className="text-xs text-slate-500 ml-auto">
+          <span className="text-[13px] text-slate-500 ml-auto tabular-nums">
             匹配 {total} 个主题
           </span>
         </div>
@@ -285,7 +341,7 @@ export default function ThemesPage() {
           正在加载需求主题...
         </div>
       ) : items.length === 0 ? (
-        <div className="rounded-2xl bg-[#0F1623] border border-slate-800/80 p-12 text-center space-y-3">
+        <div className="rounded-2xl bg-[#0E1523] border border-slate-800/80 p-12 text-center space-y-3">
           <p className="text-sm text-slate-400">
             当前暂无匹配的需求主题。新运行管道会自动聚类入库，你也可以点击右上角「从存量机会聚类归集」。
           </p>
@@ -295,22 +351,29 @@ export default function ThemesPage() {
           {items.map((theme) => {
             const stMeta =
               THEME_STATUS_META[theme.status] || THEME_STATUS_META.emerging;
+            const isHighlighted = highlightedId === theme.id;
             return (
-              <div
+              <article
                 key={theme.id}
-                className="rounded-2xl bg-[#0F1623] hover:bg-[#131C2E] border border-slate-800/80 hover:border-slate-700 p-5 flex flex-col justify-between gap-4 transition-all"
+                id={`theme-${theme.id}`}
+                data-theme-id={theme.id}
+                className={`rounded-2xl bg-[#0E1523] hover:bg-[#131C2E] border p-5 flex flex-col justify-between gap-4 transition-[background-color,border-color] duration-150 ease-out ${
+                  isHighlighted
+                    ? "border-emerald-400/80 radar-anchor-highlight"
+                    : "border-slate-800/80 hover:border-slate-700"
+                }`}
               >
                 <div className="space-y-3">
                   <div className="flex items-start justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="px-2.5 py-1 rounded-lg text-xs font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-500/40 tabular-nums">
+                      <span className="px-2.5 py-1 rounded-lg text-[13px] font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-500/40 tabular-nums">
                         主题 {theme.theme_score}分
                       </span>
-                      <span className="px-2 py-0.5 rounded-md text-xs font-semibold bg-cyan-500/15 text-cyan-300 border border-cyan-500/35 tabular-nums">
+                      <span className="px-2 py-0.5 rounded-md text-[13px] font-semibold bg-cyan-500/15 text-cyan-300 border border-cyan-500/35 tabular-nums">
                         证据 {theme.evidence_score}/100
                       </span>
                       <span
-                        className={`inline-flex items-center px-2 py-0.5 rounded-md text-xs font-medium border ${stMeta.cls}`}
+                        className={`inline-flex items-center px-2 py-0.5 rounded-md text-[13px] font-medium border ${stMeta.cls}`}
                       >
                         {stMeta.label}
                       </span>
@@ -319,7 +382,7 @@ export default function ThemesPage() {
                     <button
                       type="button"
                       onClick={() => handleToggleWatch(theme)}
-                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium border transition-colors shrink-0 ${
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[13px] font-medium border transition-colors shrink-0 ${
                         theme.is_watched
                           ? "bg-indigo-500/20 text-indigo-200 border-indigo-400/50"
                           : "bg-slate-900 text-slate-400 border-slate-700 hover:text-slate-200"
@@ -339,71 +402,82 @@ export default function ThemesPage() {
 
                   <Link
                     href={`/themes/${theme.id}`}
+                    onClick={() => handleOpenDetail(theme.id)}
                     className="block text-base font-semibold text-white hover:text-emerald-300 transition-colors leading-snug"
                   >
                     {theme.title}
                   </Link>
 
-                  <p className="text-xs text-slate-300 line-clamp-2 leading-relaxed">
+                  <p className="text-sm text-slate-300 line-clamp-2 leading-relaxed">
                     {theme.summary || "跨来源痛点聚类主题"}
                   </p>
 
                   {/* 4 Hard Evidence Metrics */}
                   <div className="grid grid-cols-4 gap-2 pt-1">
-                    <div className="rounded-lg bg-[#090D16] border border-slate-800/80 p-2 text-center">
-                      <div className="text-[10px] text-slate-500">证据条数</div>
-                      <div className="text-sm font-bold text-slate-100 tabular-nums">
+                    <div className="rounded-lg bg-[#080C14] border border-slate-800/80 p-2 text-center">
+                      <div className="text-[13px] text-slate-400">证据条数</div>
+                      <div className="text-sm font-bold text-slate-100 tabular-nums mt-0.5">
                         {theme.evidence_count}
                       </div>
                     </div>
-                    <div className="rounded-lg bg-[#090D16] border border-slate-800/80 p-2 text-center">
-                      <div className="text-[10px] text-slate-500">独立来源</div>
-                      <div className="text-sm font-bold text-cyan-300 tabular-nums">
+                    <div className="rounded-lg bg-[#080C14] border border-slate-800/80 p-2 text-center">
+                      <div className="text-[13px] text-slate-400">独立来源</div>
+                      <div className="text-sm font-bold text-cyan-300 tabular-nums mt-0.5">
                         {theme.source_platforms.length}
                       </div>
                     </div>
-                    <div className="rounded-lg bg-[#090D16] border border-slate-800/80 p-2 text-center">
-                      <div className="text-[10px] text-slate-500">近7日新增</div>
-                      <div className="text-sm font-bold text-amber-300 tabular-nums">
+                    <div className="rounded-lg bg-[#080C14] border border-slate-800/80 p-2 text-center">
+                      <div className="text-[13px] text-slate-400">近7日新增</div>
+                      <div className="text-sm font-bold text-amber-300 tabular-nums mt-0.5">
                         {theme.recent_7d_count}
                       </div>
                     </div>
-                    <div className="rounded-lg bg-[#090D16] border border-slate-800/80 p-2 text-center">
-                      <div className="text-[10px] text-slate-500">付费证据</div>
-                      <div className="text-sm font-bold text-emerald-300 tabular-nums">
+                    <div className="rounded-lg bg-[#080C14] border border-slate-800/80 p-2 text-center">
+                      <div className="text-[13px] text-slate-400">付费证据</div>
+                      <div className="text-sm font-bold text-emerald-300 tabular-nums mt-0.5">
                         {theme.paid_evidence_count}
                       </div>
                     </div>
                   </div>
                 </div>
 
-                <div className="pt-3 border-t border-slate-800/80 flex items-center justify-between gap-2 text-xs">
-                  <div className="flex flex-wrap items-center gap-1.5 text-slate-400">
-                    <span className="px-2 py-0.5 rounded bg-slate-800 text-slate-300 text-[11px]">
-                      {theme.category}
-                    </span>
-                    {theme.source_platforms.map((p) => (
-                      <span
-                        key={p}
-                        className="px-1.5 py-0.5 rounded bg-[#090D16] border border-slate-800 text-[11px] font-mono text-cyan-300"
-                      >
-                        {p}
-                      </span>
-                    ))}
-                    <span>· {formatRelativeTime(theme.last_seen_at)}</span>
+                <div className="pt-3 border-t border-slate-800/80 flex items-center justify-between gap-2 text-[13px]">
+                  <div className="text-slate-400 truncate">
+                    {[
+                      theme.category,
+                      theme.source_platforms.join(", "),
+                      formatRelativeTime(theme.last_seen_at),
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
                   </div>
                   <Link
                     href={`/themes/${theme.id}`}
-                    className="text-cyan-400 hover:text-cyan-300 font-medium shrink-0"
+                    onClick={() => handleOpenDetail(theme.id)}
+                    className="text-cyan-400 hover:text-cyan-300 font-medium shrink-0 transition-colors"
                   >
                     证据链 ({theme.opportunity_count}) →
                   </Link>
                 </div>
-              </div>
+              </article>
             );
           })}
         </div>
       )}
     </div>
+  );
+}
+
+export default function ThemesPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="py-16 text-center text-sm text-slate-400">
+          正在加载需求主题...
+        </div>
+      }
+    >
+      <ThemesContent />
+    </Suspense>
   );
 }

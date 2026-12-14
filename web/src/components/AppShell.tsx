@@ -17,7 +17,9 @@ import {
 } from "lucide-react";
 import { fetchHealth, fetchScheduler } from "@/lib/api";
 import { formatCronHuman } from "@/lib/cron";
+import { clearPendingRestores } from "@/lib/navigation";
 import type { HealthResponse, LlmConfigStatus, SchedulerStatus } from "@/lib/types";
+import { APP_GIT_SHA, formatAppVersion } from "@/lib/version";
 
 type ToastTone = "info" | "success" | "error";
 
@@ -144,6 +146,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     }
   };
 
+  const displayVersion = formatAppVersion(health?.version);
+
   if (isPublicShowcase) {
     return (
       <ToastContext.Provider value={{ pushToast }}>
@@ -156,24 +160,30 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   return (
     <ToastContext.Provider value={{ pushToast }}>
-      <div className="min-h-screen lg:h-screen lg:overflow-hidden bg-[#090D16] text-slate-100 flex flex-col lg:flex-row">
+      <div className="min-h-screen bg-[#080C14] text-slate-100 flex flex-col lg:flex-row">
         {/* Sidebar */}
-        <aside className="w-full lg:w-64 lg:h-full lg:overflow-y-auto bg-[#0B111E] border-b lg:border-b-0 lg:border-r border-slate-800/80 flex flex-col justify-between shrink-0">
+        <aside className="w-full lg:w-64 lg:sticky lg:top-0 lg:h-screen lg:overflow-y-auto bg-[#0B111E] border-b lg:border-b-0 lg:border-r border-slate-800/80 flex flex-col justify-between shrink-0">
           <div>
-            <div className="px-5 py-5 border-b border-slate-800/80 flex items-center justify-between lg:justify-start gap-3">
-              <Link href="/" className="flex items-center gap-3 group">
-                <div className="w-9 h-9 rounded-xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400 shadow-inner">
+            <div className="px-5 py-4 lg:py-5 border-b border-slate-800/80 flex items-center justify-between gap-3">
+              <Link href="/" className="flex items-center gap-3 group min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400 shadow-inner shrink-0">
                   <Radar className="w-5 h-5" />
                 </div>
-                <div>
-                  <div className="text-sm font-semibold tracking-tight text-white group-hover:text-emerald-300 transition-colors">
+                <div className="min-w-0">
+                  <div className="text-[15px] font-semibold tracking-tight text-white group-hover:text-emerald-300 transition-colors truncate">
                     Opportunity Radar
                   </div>
-                  <div className="text-[11px] text-slate-400">
-                    微工具 · SaaS · 插件情报台
+                  <div className="text-[13px] text-slate-400 truncate">
+                    微工具 · SaaS 情报台
                   </div>
                 </div>
               </Link>
+              <span
+                className="lg:hidden text-[13px] tabular-nums text-slate-400 font-medium shrink-0"
+                title={APP_GIT_SHA ? `Commit ${APP_GIT_SHA}` : undefined}
+              >
+                {displayVersion}
+              </span>
             </div>
 
             <nav className="p-3 flex lg:flex-col gap-1.5 overflow-x-auto">
@@ -187,7 +197,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   <Link
                     key={item.href}
                     href={item.href}
-                    className={`flex items-center gap-2.5 px-3.5 py-2.5 rounded-lg text-sm font-medium transition-all whitespace-nowrap ${
+                    onClick={() => clearPendingRestores()}
+                    className={`flex items-center gap-2.5 px-3.5 py-2.5 rounded-lg text-sm font-medium transition-colors whitespace-nowrap ${
                       isActive
                         ? "bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 shadow-sm"
                         : "text-slate-400 hover:text-slate-100 hover:bg-slate-800/50 border border-transparent"
@@ -202,7 +213,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 href="/api/backend/docs"
                 target="_blank"
                 rel="noreferrer"
-                className="flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-lg text-sm font-medium text-slate-400 hover:text-slate-100 hover:bg-slate-800/50 transition-all whitespace-nowrap"
+                className="flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-lg text-sm font-medium text-slate-400 hover:text-slate-100 hover:bg-slate-800/50 transition-colors whitespace-nowrap"
               >
                 <span className="flex items-center gap-2.5">
                   <Database className="w-4 h-4 shrink-0" />
@@ -213,7 +224,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             </nav>
           </div>
 
-          <div className="hidden lg:block p-4 border-t border-slate-800/80 space-y-2.5 text-xs">
+          <div className="hidden lg:block p-4 border-t border-slate-800/80 space-y-2.5 text-[13px]">
             <div className="flex items-center justify-between">
               <span className="text-slate-400">后端 API</span>
               {healthError ? (
@@ -223,7 +234,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 </span>
               ) : health ? (
                 <span className="inline-flex items-center gap-1.5 text-emerald-400 font-medium">
-                  <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+                  <span className="w-2 h-2 rounded-full bg-emerald-400" />
                   在线
                 </span>
               ) : (
@@ -234,7 +245,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               <>
                 <div className="flex items-center justify-between text-slate-400">
                   <span>存储底座</span>
-                  <span className="font-mono text-[11px] text-slate-300">
+                  <span className="font-mono text-[13px] text-slate-300">
                     {health.repository_type.replace("Repository", "")}
                   </span>
                 </div>
@@ -262,7 +273,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                     <span>AI 引擎</span>
                     <Link
                       href="/sources"
-                      className="font-mono text-[11px] text-emerald-300 hover:underline truncate max-w-[130px]"
+                      className="font-mono text-[13px] text-emerald-300 hover:underline truncate max-w-[130px]"
                       title={`${health.llm.triage_model} / ${health.llm.scorer_model}`}
                     >
                       {health.llm.scorer_model}
@@ -271,6 +282,16 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 )}
               </>
             )}
+            <div className="flex items-center justify-between text-slate-400 pt-1 border-t border-slate-800/70">
+              <span>系统版本</span>
+              <span
+                className="tabular-nums text-slate-300 font-medium"
+                title={APP_GIT_SHA ? `Build ${APP_GIT_SHA}` : undefined}
+              >
+                {displayVersion}
+                {APP_GIT_SHA ? ` (${APP_GIT_SHA})` : ""}
+              </span>
+            </div>
             {authEnabled && (
               <button
                 type="button"
@@ -285,8 +306,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         </aside>
 
         {/* Main Content */}
-        <main className="flex-1 min-w-0 lg:h-full lg:overflow-y-auto">
-          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 lg:py-8">
+        <main className="flex-1 min-w-0">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pb-10">
             {children}
           </div>
         </main>

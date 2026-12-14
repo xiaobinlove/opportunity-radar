@@ -17,6 +17,7 @@ import {
   TrendingUp,
 } from "lucide-react";
 import { useToast } from "@/components/AppShell";
+import { StickyPageHeader } from "@/components/StickyPageHeader";
 import {
   fetchDigests,
   fetchOpportunities,
@@ -257,29 +258,21 @@ export default function ContentStudioPage() {
 
   return (
     <div className="space-y-6">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <div className="flex items-center gap-2.5">
-            <Newspaper className="w-6 h-6 text-emerald-400" />
-            <h1 className="text-2xl font-bold tracking-tight text-white">
-              情报出版工坊 (Content Studio)
-            </h1>
-          </div>
-          <p className="text-sm text-slate-400 mt-1">
-            基于向量语义聚类提炼本周 Top 3 商业趋势，一键生成 4 渠道草稿并在人工审核后发布。
-          </p>
-        </div>
-
-        <Link
-          href="/digest"
-          target="_blank"
-          className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-slate-900 border border-slate-700/80 text-xs font-medium text-slate-200 hover:border-emerald-500/40 hover:text-emerald-300 transition-colors self-start"
-        >
-          <ExternalLink className="w-3.5 h-3.5" />
-          <span>预览公开展示墙 (/digest)</span>
-        </Link>
-      </div>
+      <StickyPageHeader
+        title="情报出版工坊 (Content Studio)"
+        titleIcon={<Newspaper className="w-6 h-6 text-emerald-400 shrink-0" />}
+        subtitle="基于向量语义聚类提炼本周 Top 3 商业趋势，一键生成 4 渠道草稿并在人工审核后发布。"
+        actions={
+          <Link
+            href="/digest"
+            target="_blank"
+            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-[#0E1523] border border-slate-700/80 text-[13px] font-medium text-slate-200 hover:border-emerald-500/40 hover:text-emerald-300 transition-colors"
+          >
+            <ExternalLink className="w-3.5 h-3.5" />
+            <span>预览公开展示墙 (/digest)</span>
+          </Link>
+        }
+      />
 
       {/* Generator Card */}
       <section className="rounded-2xl bg-[#0D1424] border border-slate-800/90 p-5 space-y-4">

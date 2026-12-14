@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { Loader2, Star, ThumbsDown, X } from "lucide-react";
 
 export const STAR_REASON_PRESETS = [
@@ -44,6 +44,16 @@ export function FeedbackReasonModal({
   );
   const [notes, setNotes] = useState(initialNotes || "");
   const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    const onKeyDown = (evt: KeyboardEvent) => {
+      if (evt.key === "Escape" && !submitting) {
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onClose, submitting]);
 
   const toggleTag = (tag: string) => {
     setSelectedTags((prev) =>

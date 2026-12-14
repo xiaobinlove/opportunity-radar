@@ -7,7 +7,11 @@ FROM node:22-alpine AS builder
 WORKDIR /app
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
-ENV NEXT_TELEMETRY_DISABLED=1
+ARG APP_VERSION=2.2.1
+ARG GIT_SHA=
+ENV NEXT_TELEMETRY_DISABLED=1 \
+    NEXT_PUBLIC_APP_VERSION=${APP_VERSION} \
+    NEXT_PUBLIC_GIT_SHA=${GIT_SHA}
 RUN mkdir -p public && npm run build
 
 FROM node:22-alpine AS runner
