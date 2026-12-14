@@ -7,7 +7,16 @@ export type WorkflowStage =
   | "archived";
 export type OpportunityQuadrant = "priority" | "market_only" | "niche_fit" | "skip";
 export type OpportunityTrack = "early_bird" | "rising_wave" | "oss_workflow";
+export type OpportunityKind =
+  | "tool_product"
+  | "content_site"
+  | "productized_service"
+  | "digital_asset"
+  | "acquire_or_arbitrage";
 export type EvidenceTier =
+  | "verified_web_revenue"
+  | "self_reported_revenue"
+  | "app_store_revenue"
   | "verified_revenue"
   | "traffic_or_traction"
   | "inferred_hypothesis";
@@ -75,6 +84,14 @@ export interface OpportunityEnrichment {
   verified?: boolean;
 }
 
+export interface MoneyPlayV2 {
+  how_money_flows: string;
+  who_is_earning: string;
+  first_week_action: string;
+  revenue_ceiling: string;
+  biggest_risk: string;
+}
+
 export interface OpportunityCardV2 {
   positioning_contrast: string;
   workflow_steps: {
@@ -82,6 +99,7 @@ export interface OpportunityCardV2 {
     free_hook: string;
     paid_trigger: string;
   };
+  money_play?: MoneyPlayV2 | null;
   cost_billing_tier: CostBillingTier;
   unit_cost_estimate: string;
   evidence_tier: EvidenceTier;
@@ -98,7 +116,10 @@ export interface OpportunityCardV2 {
     | "unbundle_bloated"
     | "oss_to_web"
     | "vertical_niche"
-    | "multilingual_arb";
+    | "multilingual_arb"
+    | "content_affiliate"
+    | "ai_service_first"
+    | "acquire_optimize";
   entry_angle_detail: string;
   cold_start_pack: {
     search_keywords: string[];
@@ -117,6 +138,12 @@ export interface PersonalFitBreakdown {
 }
 
 export interface OpportunityScores {
+  // v2.3 赚钱思路 5 维评分
+  revenue_proof?: number;
+  launch_speed_cost?: number;
+  replicability?: number;
+  ceiling_sustainability?: number;
+  founder_alignment?: number;
   // v2.0 4 维评分
   cold_start_clarity?: number;
   monetization_margin?: number;
@@ -143,6 +170,7 @@ export interface EvidenceUrlItem {
 export interface Opportunity {
   id: string;
   title: string;
+  opportunity_kind?: OpportunityKind | null;
   category: string;
   opportunity_track?: OpportunityTrack | null;
   card_v2_json?: OpportunityCardV2 | null;
@@ -688,6 +716,7 @@ export interface DigestEdition {
 export interface PublicOpportunity {
   id: string;
   title: string;
+  opportunity_kind?: OpportunityKind | null;
   category: string;
   opportunity_track?: OpportunityTrack | null;
   card_v2_json?: OpportunityCardV2 | null;

@@ -25,7 +25,18 @@ TRACK_LABELS: dict[str, str] = {
     "oss_workflow": "⚡ 开源/工作流转网页",
 }
 
+OPPORTUNITY_KIND_LABELS: dict[str, str] = {
+    "tool_product": "🛠️ 工具产品",
+    "content_site": "📰 内容/目录站",
+    "productized_service": "🤖 AI产品化服务",
+    "digital_asset": "📦 数字资产",
+    "acquire_or_arbitrage": "♻️ 收购改造/信息差",
+}
+
 EVIDENCE_TIER_LABELS: dict[str, str] = {
+    "verified_web_revenue": "🟢 网页真收入核验",
+    "self_reported_revenue": "🔵 社区/X自述收入",
+    "app_store_revenue": "🟣 移动端畅销佐证",
     "verified_revenue": "🟢 真实收入披露",
     "traffic_or_traction": "🟡 流量热度佐证",
     "inferred_hypothesis": "🟠 纯推测假设",
@@ -56,6 +67,14 @@ def _format_fit_summary(opp: dict[str, Any]) -> str:
 
 
 def _format_score_breakdown(scores: dict[str, Any]) -> str:
+    if "revenue_proof" in scores or "launch_speed_cost" in scores:
+        return (
+            f"谁在赚 {scores.get('revenue_proof', 0)}/30 · "
+            f"启动速度 {scores.get('launch_speed_cost', 0)}/25 · "
+            f"可复制性 {scores.get('replicability', 0)}/20 · "
+            f"天花板 {scores.get('ceiling_sustainability', 0)}/15 · "
+            f"画像匹配 {scores.get('founder_alignment', 0)}/10"
+        )
     if "cold_start_clarity" in scores or "monetization_margin" in scores:
         return (
             f"冷启动 {scores.get('cold_start_clarity', 0)}/35 · "
@@ -122,6 +141,10 @@ def render_markdown_digest(opportunities: list[dict[str, Any]], run_stats: dict[
         rev_proof_summary = str(rev_proof.get("summary") or "").strip()
 
         if card_v2:
+            kind_key = str(opp.get("opportunity_kind") or "tool_product")
+            kind_label = OPPORTUNITY_KIND_LABELS.get(kind_key, "🛠️ 工具产品")
+            money_play = card_v2.get("money_play") if isinstance(card_v2.get("money_play"), dict) else None
+            is_money = kind_key != "tool_product" and bool(money_play and money_play.get("how_money_flows"))
             ev_tier = EVIDENCE_TIER_LABELS.get(
                 str(card_v2.get("evidence_tier") or ""), "🟠 纯推测假设"
             )
@@ -145,18 +168,30 @@ def render_markdown_digest(opportunities: list[dict[str, Any]], run_stats: dict[
             )
             lines.extend(
                 [
-                    f"## {idx}. {track_prefix}[{opp.get('total_score', 0)}分] {opp.get('title', '')}{resonance_tag}{explore_tag}",
+                    f"## {idx}. [{kind_label}] {track_prefix}[{opp.get('total_score', 0)}分] {opp.get('title', '')}{resonance_tag}{explore_tag}",
                     f"- **类型**：{opp.get('category', '')} | **证据等级**：{ev_tier}" + (f"（{ev_note}）" if ev_note else "") + f" | **来源**：{platforms}",
                     f"- **💰 竞品收入/付费核验**：{rev_proof_summary}" if rev_proof_summary else None,
                     f"- **评分拆解**：{_format_score_breakdown(scores)}",
                     f"- **个人适配**：{fit_summary}" + (f"（{fit_reason}）" if fit_reason else "") if fit_summary else None,
                     f"- **入选理由**：{rerank_reason}" if rerank_reason else None,
                     f"- **一句话人话定位**：{card_v2.get('positioning_contrast', '')}",
-                    f"- **网页 3 步画面**：输入={ws.get('input', '')} → 甜头={ws.get('free_hook', '')} → 收钱={ws.get('paid_trigger', '')}（{billing_tag}）",
-                    f"- **免费竞品天花板**：{free_verdict} · {cheapest_free}" if cheapest_free else None,
-                    f"- **对标与切口**：{bms or '待验证'} ｜ {card_v2.get('entry_angle_detail', '')}",
-                    f"- **首站英文搜索词**：{kws or '待补充'}" + (f" | Chrome钩子：{csp.get('chrome_hook')}" if csp.get("chrome_hook") else ""),
-                    f"- **诚实泼冷水**：算力 {card_v2.get('unit_cost_estimate', '未估算')} · {card_v2.get('honest_red_flag', '')}",
+                    *(
+                        [
+                            f"- **钱怎么来**：{money_play.get('how_money_flows', '')}",
+                            f"- **谁已经在赚**：{money_play.get('who_is_earning', '')}",
+                            f"- **第一周动作**：{money_play.get('first_week_action', '')}",
+                            f"- **收入天花板**：{money_play.get('revenue_ceiling', '')}",
+                            f"- **最大风险**：{money_play.get('biggest_risk', '') or card_v2.get('honest_red_flag', '')}",
+                        ]
+                        if is_money and money_play
+                        else [
+                            f"- **网页 3 步画面**：输入={ws.get('input', '')} → 甜头={ws.get('free_hook', '')} → 收钱={ws.get('paid_trigger', '')}（{billing_tag}）",
+                            f"- **免费竞品天花板**：{free_verdict} · {cheapest_free}" if cheapest_free else None,
+                            f"- **对标与切口**：{bms or '待验证'} ｜ {card_v2.get('entry_angle_detail', '')}",
+                            f"- **首站英文搜索词**：{kws or '待补充'}" + (f" | Chrome钩子：{csp.get('chrome_hook')}" if csp.get("chrome_hook") else ""),
+                            f"- **诚实泼冷水**：算力 {card_v2.get('unit_cost_estimate', '未估算')} · {card_v2.get('honest_red_flag', '')}",
+                        ]
+                    ),
                     f"- **标签**：{tags}" if tags else "",
                     f"- **溯源链接**：{first_url}" if first_url else "",
                     "",
@@ -342,15 +377,21 @@ def build_telegram_opportunity_card(opp: dict[str, Any], index: int | None = Non
         f"• 分类：{e(str(opp.get('category', '')))} | 来源：{platforms} (×{opp.get('mention_count', 1)})",
         f"• 拆解：{e(_format_score_breakdown(scores))}",
     ]
+    kind_key = str(opp.get("opportunity_kind") or "tool_product")
+    kind_label = OPPORTUNITY_KIND_LABELS.get(kind_key, "🛠️ 工具产品")
     track_label = TRACK_LABELS.get(str(opp.get("opportunity_track") or ""), "")
     card_v2 = opp.get("card_v2_json") if isinstance(opp.get("card_v2_json"), dict) else None
+    ev_label = (
+        EVIDENCE_TIER_LABELS.get(str(card_v2.get("evidence_tier") or ""), "")
+        if card_v2
+        else ""
+    )
+    meta_line_parts = [e(kind_label)]
     if track_label:
-        ev_label = (
-            EVIDENCE_TIER_LABELS.get(str(card_v2.get("evidence_tier") or ""), "")
-            if card_v2
-            else ""
-        )
-        lines.insert(1, f"• 轨道：{e(track_label)}" + (f" | {e(ev_label)}" if ev_label else ""))
+        meta_line_parts.append(e(track_label))
+    if ev_label:
+        meta_line_parts.append(e(ev_label))
+    lines.insert(1, "• 形态：" + " | ".join(meta_line_parts))
     fit_summary = _format_fit_summary(opp)
     if fit_summary:
         fit_reason = str(opp.get("personal_fit_reason") or "").strip()
@@ -366,21 +407,35 @@ def build_telegram_opportunity_card(opp: dict[str, Any], index: int | None = Non
         lines.append(f"• <b>💰 收入核验</b>：{e(rev_proof_summary)}")
 
     if card_v2:
-        ws = card_v2.get("workflow_steps") or {}
-        csp = card_v2.get("cold_start_pack") or {}
-        kws = ", ".join(str(k) for k in (csp.get("search_keywords") or [])[:4])
-        free_verdict = FREE_CEILING_LABELS.get(str(card_v2.get("free_ceiling_verdict") or ""), "")
-        cheapest_free = str(card_v2.get("cheapest_free_alternative") or "").strip()
-        lines.extend(
-            [
-                f"• <b>定位</b>：{e(str(card_v2.get('positioning_contrast', '')))}",
-                f"• <b>3步画面</b>：{e(str(ws.get('input', '')))} → {e(str(ws.get('free_hook', '')))} → {e(str(ws.get('paid_trigger', '')))}",
-                f"• <b>免费天花板</b>：{e(free_verdict)} {e(cheapest_free)}".strip(),
-                f"• <b>切口</b>：{e(str(card_v2.get('entry_angle_detail', '')))}",
-                f"• <b>英文首词</b>：{e(kws or '待补充')}",
-                f"• <b>泼冷水</b>：{e(str(card_v2.get('unit_cost_estimate', '')))} | {e(str(card_v2.get('honest_red_flag', '')))}",
-            ]
-        )
+        money_play = card_v2.get("money_play") if isinstance(card_v2.get("money_play"), dict) else None
+        is_money = kind_key != "tool_product" and bool(money_play and money_play.get("how_money_flows"))
+        if is_money and money_play:
+            lines.extend(
+                [
+                    f"• <b>定位</b>：{e(str(card_v2.get('positioning_contrast', '')))}",
+                    f"• <b>钱怎么来</b>：{e(str(money_play.get('how_money_flows', '')))}",
+                    f"• <b>谁已经在赚</b>：{e(str(money_play.get('who_is_earning', '')))}",
+                    f"• <b>第一周动作</b>：{e(str(money_play.get('first_week_action', '')))}",
+                    f"• <b>收入天花板</b>：{e(str(money_play.get('revenue_ceiling', '')))}",
+                    f"• <b>最大风险</b>：{e(str(money_play.get('biggest_risk', '') or card_v2.get('honest_red_flag', '')))}",
+                ]
+            )
+        else:
+            ws = card_v2.get("workflow_steps") or {}
+            csp = card_v2.get("cold_start_pack") or {}
+            kws = ", ".join(str(k) for k in (csp.get("search_keywords") or [])[:4])
+            free_verdict = FREE_CEILING_LABELS.get(str(card_v2.get("free_ceiling_verdict") or ""), "")
+            cheapest_free = str(card_v2.get("cheapest_free_alternative") or "").strip()
+            lines.extend(
+                [
+                    f"• <b>定位</b>：{e(str(card_v2.get('positioning_contrast', '')))}",
+                    f"• <b>3步画面</b>：{e(str(ws.get('input', '')))} → {e(str(ws.get('free_hook', '')))} → {e(str(ws.get('paid_trigger', '')))}",
+                    f"• <b>免费天花板</b>：{e(free_verdict)} {e(cheapest_free)}".strip(),
+                    f"• <b>切口</b>：{e(str(card_v2.get('entry_angle_detail', '')))}",
+                    f"• <b>英文首词</b>：{e(kws or '待补充')}",
+                    f"• <b>泼冷水</b>：{e(str(card_v2.get('unit_cost_estimate', '')))} | {e(str(card_v2.get('honest_red_flag', '')))}",
+                ]
+            )
     else:
         lines.extend(
             [

@@ -80,13 +80,18 @@ _STOPWORDS = {
 
 _META_LABEL_MAP: list[tuple[str, str]] = [
     ("evidence_level", "证据级"),
+    ("evidence_subtype", "证据细分"),
+    ("revenue_channel", "收入渠道"),
     ("mrr_usd", "月MRR($)"),
     ("revenue_30d_usd", "30天营收($)"),
     ("arr_usd", "年ARR($)"),
+    ("monthly_profit_usd", "月利润($)"),
     ("growth_30d_pct", "30天增速(%)"),
     ("customers", "付费客户数"),
     ("asking_price_usd", "挂牌价($)"),
+    ("monetization_type", "变现类型"),
     ("grossing_rank", "美区畅销榜#"),
+    ("revenue_hints", "自述收入"),
     ("rating", "评分"),
     ("rating_count", "评分数"),
     ("stars_today", "今日Star"),
@@ -541,9 +546,14 @@ def build_revenue_proof_summary(
     mrr_usd = meta.get("mrr_usd")
     arr_usd = meta.get("arr_usd")
     rev30_usd = meta.get("revenue_30d_usd")
+    monthly_profit_usd = meta.get("monthly_profit_usd")
     grossing_rank = meta.get("grossing_rank")
     customers = meta.get("customers")
     signal_prices = [str(p) for p in (meta.get("pricing_hints") or []) if p]
+    revenue_hints = [str(p) for p in (meta.get("revenue_hints") or []) if p]
+    evidence_level = str(meta.get("evidence_level") or "").strip().lower()
+    evidence_subtype = str(meta.get("evidence_subtype") or "").strip().lower()
+    source_platform = str(signal.get("source_platform") or "").strip().lower()
 
     paid_comps = [c for c in competitor_pricing if c.get("has_paid_tier") or c.get("prices")]
     paid_with_traffic = [c for c in paid_comps if c.get("crux_rank")]
@@ -556,31 +566,76 @@ def build_revenue_proof_summary(
             if p not in all_prices:
                 all_prices.append(p)
 
-    direct_parts: list[str] = []
+    # 1. 网页端直接核验收入（TrustMRR / Microns / Flippa 等）
+    web_direct_parts: list[str] = []
     if mrr_usd is not None:
-        direct_parts.append(f"MRR ${float(mrr_usd):,.0f}/月")
+        web_direct_parts.append(f"MRR ${float(mrr_usd):,.0f}/月")
     if rev30_usd is not None:
-        direct_parts.append(f"30天营收 ${float(rev30_usd):,.0f}")
+        web_direct_parts.append(f"30天营收 ${float(rev30_usd):,.0f}")
     if arr_usd is not None:
-        direct_parts.append(f"ARR ${float(arr_usd):,.0f}/年")
+        web_direct_parts.append(f"ARR ${float(arr_usd):,.0f}/年")
+    if monthly_profit_usd is not None:
+        web_direct_parts.append(f"月净利 ${float(monthly_profit_usd):,.0f}/月")
     if customers is not None:
-        direct_parts.append(f"{int(customers):,} 付费客户")
-    if grossing_rank is not None:
-        genre = str(meta.get("genre") or "工具类").split(" ")[0]
-        direct_parts.append(f"App Store 美区{genre}畅销榜 #{grossing_rank}")
+        web_direct_parts.append(f"{int(customers):,} 付费客户")
 
-    if direct_parts:
+    if web_direct_parts and source_platform != "appstore_grossing" and evidence_subtype != "app_store_revenue":
         price_note = f"；定价参考 {' / '.join(all_prices[:3])}" if all_prices else ""
         return {
             "level": "verified_direct",
+            "evidence_tier_suggested": "verified_web_revenue",
             "has_direct_revenue": True,
+            "has_web_paid_competitor": bool(paid_comps),
             "direct_mrr_usd": mrr_usd,
             "direct_arr_usd": arr_usd,
             "direct_revenue_30d_usd": rev30_usd,
+            "grossing_rank": None,
+            "paid_competitor_count": len(paid_comps),
+            "sample_prices": all_prices[:5],
+            "summary": f"网页端直接核验付费流水：{' · '.join(web_direct_parts)}{price_note}",
+        }
+
+    # 2. App Store 畅销榜（仅证明移动端品类付费，需区分是否已有网页付费竞品佐证）
+    if grossing_rank is not None or source_platform == "appstore_grossing" or evidence_subtype == "app_store_revenue":
+        genre = str(meta.get("genre") or "工具类").split(" ")[0]
+        rank_txt = f"App Store 美区{genre}畅销榜 #{grossing_rank}" if grossing_rank is not None else "App Store 畅销榜"
+        web_comp_note = (
+            f"；已核验存在网页付费竞品（{paid_comps[0]['domain']}）"
+            if paid_comps
+            else "；暂未核验到网页端付费竞品（迁移网页存在获客风险，盈利分封顶 24）"
+        )
+        return {
+            "level": "app_store_grossing",
+            "evidence_tier_suggested": "app_store_revenue",
+            "has_direct_revenue": True,
+            "has_web_paid_competitor": bool(paid_comps),
+            "direct_mrr_usd": None,
+            "direct_arr_usd": None,
+            "direct_revenue_30d_usd": None,
             "grossing_rank": grossing_rank,
             "paid_competitor_count": len(paid_comps),
             "sample_prices": all_prices[:5],
-            "summary": f"直接核验付费流水：{' · '.join(direct_parts)}{price_note}",
+            "summary": f"移动端畅销流水佐证：{rank_txt}{web_comp_note}",
+        }
+
+    # 3. 社区/X 自述收入（Reddit / HN / X）：结合官网定价页与 CrUX 流量交叉验证
+    if evidence_level == "self_reported_revenue" or evidence_subtype == "self_reported_revenue":
+        hint_str = " / ".join(revenue_hints[:3]) if revenue_hints else "自述有稳定收入"
+        has_cross = bool(paid_comps or (isinstance(crux_info, dict) and crux_info.get("in_crux")))
+        cross_parts: list[str] = []
+        if isinstance(crux_info, dict) and crux_info.get("in_crux"):
+            cross_parts.append(f"CrUX {crux_info.get('bucket_label')}")
+        if paid_comps:
+            cross_parts.append(f"定价页实测 {paid_comps[0]['domain']} ({'/'.join((paid_comps[0].get('prices') or ['有付费墙'])[:2])})")
+        cross_note = f"；交叉核验通过：{' + '.join(cross_parts)}" if cross_parts else "；尚未核验到独立流量或定价页"
+        return {
+            "level": "self_reported_verified" if has_cross else "self_reported_unverified",
+            "evidence_tier_suggested": "self_reported_revenue",
+            "has_direct_revenue": False,
+            "has_web_paid_competitor": bool(paid_comps),
+            "paid_competitor_count": len(paid_comps),
+            "sample_prices": all_prices[:5],
+            "summary": f"开发者/运营者自述收入（{hint_str}）{cross_note}",
         }
 
     if paid_with_traffic or (paid_comps and isinstance(crux_info, dict) and crux_info.get("in_crux")):
@@ -650,8 +705,9 @@ async def enrich_candidate_signal(
     target_domain = _extract_product_domain(signal) if enable_crux else ""
     meta = signal.get("engagement_meta") if isinstance(signal.get("engagement_meta"), dict) else {}
     has_direct_meta = any(
-        meta.get(k) is not None for k in ("mrr_usd", "arr_usd", "revenue_30d_usd", "grossing_rank")
-    )
+        meta.get(k) is not None
+        for k in ("mrr_usd", "arr_usd", "revenue_30d_usd", "monthly_profit_usd", "grossing_rank")
+    ) or str(meta.get("evidence_level") or "") == "self_reported_revenue"
 
     if not query and not target_domain and not has_direct_meta:
         return {

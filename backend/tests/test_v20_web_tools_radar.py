@@ -368,5 +368,7 @@ def test_prompts_contain_v2_five_veto_and_credit_rules() -> None:
     assert "预充值购买 AI 点数包" in TRIAGE_SYSTEM_PROMPT_TEMPLATE
     assert "medium_high_ai_credits" in SCORER_SYSTEM_PROMPT_TEMPLATE
     assert "free_good_enough_kill" in SCORER_SYSTEM_PROMPT_TEMPLATE
-    assert "verified_revenue" in SCORER_SYSTEM_PROMPT_TEMPLATE
+    assert "verified_web_revenue" in SCORER_SYSTEM_PROMPT_TEMPLATE
+    assert "self_reported_revenue" in SCORER_SYSTEM_PROMPT_TEMPLATE
+    assert "app_store_revenue" in SCORER_SYSTEM_PROMPT_TEMPLATE
     assert "首站只跑通英文" in SCORER_SYSTEM_PROMPT_TEMPLATE

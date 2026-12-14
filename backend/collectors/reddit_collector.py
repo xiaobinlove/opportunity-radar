@@ -19,6 +19,62 @@ IGNORED_COMMENT_AUTHORS = {"automoderator", "[deleted]"}
 HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
 HTML_TAG_RE = re.compile(r"<[^>]+>")
 MARKDOWN_BADGE_RE = re.compile(r"\[!\[[^\]]*\]\([^)]+\)\]\([^)]+\)|!\[[^\]]*\]\([^)]+\)")
+EXTERNAL_URL_RE = re.compile(r"https?://[^\s\)\]>\"']+", re.IGNORECASE)
+REVENUE_HINT_RE = re.compile(
+    r"(?:\$\s?[0-9][0-9,]*(?:\.[0-9]+)?(?:\s*[kKmM](?![a-zA-Z]))?(?:\s*(?:/\s*(?:mo|month|yr|year|wk|week)|per\s+(?:month|year)|mrr|arr|revenue|profit))?|\b[0-9]+(?:\.[0-9]+)?\s*[kKmM]\s*(?:mrr|arr)\b)",
+    re.IGNORECASE,
+)
+IGNORED_PRODUCT_DOMAINS = (
+    "reddit.com",
+    "redd.it",
+    "imgur.com",
+    "i.redd.it",
+    "v.redd.it",
+    "youtube.com",
+    "youtu.be",
+    "x.com",
+    "twitter.com",
+    "t.co",
+    "wikipedia.org",
+    "github.com",
+    "medium.com",
+    "linkedin.com",
+)
+
+
+def _extract_product_urls(text: str, extra_url: str = "") -> list[str]:
+    candidates: list[str] = []
+    if extra_url and extra_url.startswith(("http://", "https://")):
+        candidates.append(extra_url.strip())
+    for m in EXTERNAL_URL_RE.findall(text or ""):
+        candidates.append(m.rstrip(".,;:!?)\"'"))
+    found: list[str] = []
+    seen: set[str] = set()
+    for raw in candidates:
+        low = raw.lower()
+        if any(dom in low for dom in IGNORED_PRODUCT_DOMAINS):
+            continue
+        if raw not in seen:
+            seen.add(raw)
+            found.append(raw)
+            if len(found) >= 3:
+                break
+    return found
+
+
+def _extract_revenue_hints(text: str) -> list[str]:
+    found: list[str] = []
+    seen: set[str] = set()
+    for m in REVENUE_HINT_RE.findall(text or ""):
+        cleaned = re.sub(r"\s+", " ", m).strip()
+        low = cleaned.lower()
+        if not cleaned or low in seen:
+            continue
+        seen.add(low)
+        found.append(cleaned)
+        if len(found) >= 5:
+            break
+    return found
 
 
 class RedditCollector(BaseCollector):
@@ -196,21 +252,50 @@ class RedditCollector(BaseCollector):
         if not url or not url.startswith(("http://", "https://")):
             return None
 
-        content = f"Title: {title}\nSubreddit: r/{subreddit}\n\n{selftext or '(no body text)'}"
+        evidence_level = str(self.params.get("evidence_level") or "").strip()
+        require_revenue_hint = bool(self.params.get("require_revenue_hint", False))
+        revenue_hints = _extract_revenue_hints(combined_text)
+        if require_revenue_hint and not revenue_hints:
+            return None
+
+        post_ext_url = str(post.get("url") or "").strip()
+        product_urls = _extract_product_urls(combined_text, extra_url=post_ext_url)
+
+        header_lines = [f"Title: {title}", f"Subreddit: r/{subreddit}"]
+        if evidence_level == "self_reported_revenue":
+            header_lines.append(
+                "证据等级: self_reported_revenue（Reddit 社区自述收入/变现复盘帖，盈利维度上限 26 分，建议结合官网/定价页与 CrUX 流量交叉验证）"
+            )
+        if revenue_hints:
+            header_lines.append(f"自述收入线索: {' | '.join(revenue_hints)}")
+        if product_urls:
+            header_lines.append(f"文中外链产品/站点: {' | '.join(product_urls)}")
+
+        content = "\n".join(header_lines) + f"\n\n{selftext or '(no body text)'}"
+        meta: dict[str, Any] = {
+            "subreddit": subreddit,
+            "post_id": post_id,
+            "score_snapshot": int(post.get("score") or 0),
+            "comments_snapshot": int(post.get("num_comments") or 0),
+            "provider": "arctic_shift",
+        }
+        if evidence_level:
+            meta["evidence_level"] = evidence_level
+            meta["evidence_subtype"] = evidence_level
+        if revenue_hints:
+            meta["revenue_hints"] = revenue_hints
+        if product_urls:
+            meta["website"] = product_urls[0]
+            meta["extracted_urls"] = product_urls
+
         return RawSignal(
-            source_platform="reddit",
+            source_platform=self.platform or "reddit",
             source_name=self.source_name,
             url=url,
             title=title,
             raw_content=truncate_text(content, self.global_config.max_content_chars),
             author=post.get("author"),
-            engagement_meta={
-                "subreddit": subreddit,
-                "post_id": post_id,
-                "score_snapshot": int(post.get("score") or 0),
-                "comments_snapshot": int(post.get("num_comments") or 0),
-                "provider": "arctic_shift",
-            },
+            engagement_meta=meta,
             published_at=published_at,
         )
 
@@ -254,9 +339,10 @@ class RedditCollector(BaseCollector):
         fetch_comments: bool = bool(self.params.get("fetch_comments", True))
         top_comments_limit: int = int(self.params.get("top_comments_limit", 10))
         max_comment_posts: int = int(self.params.get("max_comment_posts", 20))
-        max_items: int = self.global_config.max_items_per_source
+        max_items: int = int(self.params.get("max_items") or self.global_config.max_items_per_source)
+        lookback_hours = int(self.params.get("lookback_hours") or self.global_config.lookback_hours)
 
-        cutoff = datetime.now(timezone.utc) - timedelta(hours=self.global_config.lookback_hours)
+        cutoff = datetime.now(timezone.utc) - timedelta(hours=lookback_hours)
         after_ts = int(cutoff.timestamp())
 
         signals: list[RawSignal] = []

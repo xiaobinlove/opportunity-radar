@@ -1,6 +1,6 @@
-# Opportunity Radar v2.0 数据源配置文件
-# 策略：75% Top-Down 盯海外刚起量/已验证新 Web & AI 工具 + 25% 开源工具转网页与明确「输入A→输出B」单点工作流
-# 彻底退役 Shopify、传统重 B2B、G2、Upwork 等高售后脏活源
+# Opportunity Radar v2.3 数据源配置文件
+# 策略：网页端真收入源优先（TrustMRR深翻 + Microns + Flippa + Reddit/HN/X 收入复盘）+ App Store 降量做网页化筛选 + 开源/单点痛点补位
+# 支持「工具产品」与「赚钱思路（内容站/目录站/AI产品化服务/数字资产/收购改造）」双轨发现
 
 global:
   lookback_hours: 24
@@ -9,20 +9,26 @@ global:
 
 sources:
   # =========================================================
-  # 1. Top-Down 主力引擎：海外已验证 / 刚起量独立新工具 (75% 权重)
+  # 1. 网页端真收入 & 交易市场主力源 (Web Verified Revenue)
   # =========================================================
   - name: trustmrr_verified_tools
     platform: trustmrr
     collector: api_rss
     role: demand
     enabled: true
-    description: "TrustMRR 真实收入验证的海外独立 Web / AI 工具站（修正真实 USD 单位、过滤匿名与非工具类目、自动抓取 .md 档案与官网/定价页）"
+    description: "TrustMRR 真实收入验证的海外独立 Web / AI 工具站（支持多页深翻、排序模式轮换、排除移动端与匿名站、自动抓取 .md 与官网定价页）"
     params:
       min_mrr_usd: 1000
       max_mrr_usd: 80000
       min_growth: 0.0
       sort: "growth-desc"
+      sort_modes:
+        - "growth-desc"
+        - "revenue-desc"
+        - "newest"
       per_page: 10
+      max_page_depth: 5
+      pages_per_category: 1
       max_items: 24
       rate_limit_seconds: 6.2
       exclude_anonymous: true
@@ -76,21 +82,148 @@ sources:
     collector: api_rss
     role: demand
     enabled: true
-    description: "Microns.io 盈利微 SaaS / AI 工具挂牌营收池（零反爬直出 ARR/MRR、付费客户数、变现模式、直接竞品与技术栈）"
+    description: "Microns.io 盈利微 SaaS / 内容站 / 目录站挂牌营收池（直出 ARR/MRR、付费客户数、变现模式、竞品与技术栈，兼顾工具产品与赚钱思路）"
     params:
       target_pages:
         - "https://www.microns.io/online-businesses-and-startups-for-sale"
         - "https://www.microns.io/categories/saas"
-      max_listings: 12
+      max_listings: 14
       min_arr_usd: 500
       exclude_sold: false
+      allow_money_plays: true
 
+  - name: flippa_verified_sites
+    platform: flippa
+    collector: api_rss
+    role: demand
+    enabled: true
+    description: "Flippa 盈利网站/内容联盟站/SaaS 挂牌池（披露月净利润、流量与变现模式，赚钱思路与网页生意主力源；支持可选 Apify Actor 或免费 Jina 公开列表）"
+    params:
+      prefer_jina: true
+      max_items: 12
+      min_monthly_profit_usd: 200
+      min_interval_hours: 24
+      adaptive_cooldown: true
+      max_interval_hours: 72
+      target_pages:
+        - "https://flippa.com/search?filter%5Bproperty_type%5D=website,saas,starter_site&filter%5Bstatus%5D=open&sort_alias=most_active"
+
+  # =========================================================
+  # 2. 网页端自述收入 & 赚钱复盘源 (Self-Reported Revenue: Reddit / HN / X)
+  # =========================================================
+  - name: reddit_income_cases
+    platform: reddit_income
+    collector: api_rss
+    role: demand
+    enabled: true
+    description: "Reddit 海外独立站/Micro-SaaS/联盟内容站收入复盘板块（r/SaaS、r/microsaas、r/juststart 等，免费 Arctic Shift，提取外链与自述 MRR 供交叉核验）"
+    params:
+      subreddits:
+        - SaaS
+        - microsaas
+        - EntrepreneurRideAlong
+        - juststart
+        - Affiliatemarketing
+        - sidehustle
+        - Entrepreneur
+      lookback_hours: 72
+      per_subreddit_limit: 60
+      max_items: 20
+      fetch_comments: true
+      top_comments_limit: 8
+      max_comment_posts: 12
+      evidence_level: "self_reported_revenue"
+      require_revenue_hint: true
+      query_keywords:
+        - "mrr"
+        - "arr"
+        - "/mo"
+        - "per month"
+        - "/month"
+        - "income report"
+        - "revenue"
+        - "paying customer"
+        - "first dollar"
+        - "monetize"
+        - "affiliate"
+        - "directory"
+        - "sold my"
+        - "profit"
+        - "$1k"
+        - "$2k"
+        - "$5k"
+        - "$10k"
+      min_content_chars: 100
+
+  - name: hackernews_revenue_threads
+    platform: hackernews_revenue
+    collector: api_rss
+    role: demand
+    enabled: true
+    description: "Hacker News 收入汇总大帖（Ask HN side project revenue 等，免费 Algolia API 逐条拆解带收入数字与产品外链的顶层评论）"
+    params:
+      lookback_days: 365
+      max_queries_per_run: 2
+      max_stories: 3
+      min_story_comments: 20
+      min_comment_chars: 90
+      require_product_url: false
+      max_items: 14
+      min_interval_hours: 24
+      queries:
+        - "Ask HN side project revenue"
+        - "Ask HN making money side project"
+        - "Ask HN profitable side project"
+        - "Ask HN MRR"
+
+  - name: x_buildinpublic_revenue
+    platform: x_buildinpublic
+    collector: apify
+    role: demand
+    enabled: true
+    description: "X / Twitter #buildinpublic 网页收入与新站上线流（默认走 Apify Tweet Scraper 约 $3/月，自动提取外链回查官网定价页与 CrUX 交叉验证）"
+    params:
+      provider: "apify"
+      apify_actor: "apidojo/tweet-scraper"
+      hard_max_items: 24
+      min_likes: 15
+      min_text_chars: 50
+      url_enrich_limit: 10
+      rotation_batch_size: 2
+      adaptive_cooldown: true
+      min_interval_hours: 24
+      max_interval_hours: 96
+      active_insert_threshold: 3
+      sort: "Top"
+      language: "en"
+      search_queries:
+        - '"MRR" (stripe OR revenue) min_faves:30 -is:retweet lang:en'
+        - '"$1k MRR" OR "$5k MRR" OR "$10k MRR" min_faves:20 -is:retweet lang:en'
+        - '"first paying customer" (launched OR built OR SaaS OR site) min_faves:20 -is:retweet lang:en'
+        - '"my side project" ("per month" OR "/mo" OR "MRR") min_faves:20 -is:retweet lang:en'
+        - '#buildinpublic (revenue OR MRR OR Stripe OR "paying customers") min_faves:25 -is:retweet lang:en'
+        - '("directory site" OR "niche site" OR "micro saas") ("/mo" OR "MRR" OR "revenue") min_faves:15 -is:retweet lang:en'
+      watched_handles:
+        - "levelsio"
+        - "marc_louvion"
+        - "dannypostmaa"
+        - "tibo_maker"
+        - "tdinh_me"
+        - "johnrushx"
+        - "arvidkahl"
+        - "yongfook"
+        - "damengchen"
+        - "dinkydani21"
+
+  # =========================================================
+  # 3. 辅助参考源：移动端畅销（严格限流）+ 新品站（严格下钻）+ CrUX 验证源
+  # =========================================================
   - name: appstore_grossing_tools
     platform: appstore_grossing
     collector: api_rss
     role: demand
     enabled: true
-    description: "Apple App Store 美区工具/效率/图形/音视频畅销榜 Top Grossing（官方免费 JSON，真实内购流水排名，反推 Web 网页/插件平替机会）"
+    description: "Apple App Store 美区工具/效率/图形/音视频畅销榜（v2.3 严格降量至 4 条，仅作可网页化品类参考，深评配额严控 ≤2）"
     params:
       country: "us"
       genre_ids:
@@ -98,16 +231,16 @@ sources:
         - 6002
         - 6027
         - 6008
-      limit_per_genre: 35
-      max_items: 16
-      min_rating_count: 100
+      limit_per_genre: 25
+      max_items: 4
+      min_rating_count: 150
 
   - name: crux_monthly_breakouts
     platform: crux_breakouts
     collector: api_rss
-    role: demand
+    role: validation
     enabled: true
-    description: "Google CrUX 官方全球月度黑马工具站发现（对比相邻两月真实 Chrome 访客榜单跃升/新晋域名，零反爬替代 Toolify）"
+    description: "[验证源] Google CrUX 官方全球月度流量榜（v2.3 降级为 validation 验证源，不再进入需求初筛漏斗，仅在 Enricher 阶段为其他候选核验自然流量）"
     params:
       min_interval_hours: 168
       max_curr_rank: 500000
@@ -120,7 +253,7 @@ sources:
     collector: firecrawl
     role: demand
     enabled: true
-    description: "Uneed 每日上线的海外独立 Web & AI 小工具（捕捉早鸟新秀与细分长尾工具）"
+    description: "Uneed 每日上线的海外独立 Web & AI 小工具（v2.3 强制下钻站内 /tool/ 详情页并剔除空壳卡片）"
     params:
       target_pages:
         - "https://www.uneed.best/"
@@ -128,7 +261,10 @@ sources:
       prefer_jina: true
       max_pages: 1
       drill_down: true
-      max_detail_pages: 10
+      require_detail_success: true
+      skip_blocked_pages: true
+      min_detail_chars: 140
+      max_detail_pages: 12
       detail_url_keywords:
         - "/tool/"
 
@@ -137,7 +273,7 @@ sources:
     collector: firecrawl
     role: demand
     enabled: true
-    description: "Microlaunch 近期发布起量的海外独立轻量产品与 AI 工具"
+    description: "Microlaunch 近期发布起量的海外独立轻量产品与 AI 工具（v2.3 强制下钻且自动跳过 Cloudflare 验证页与空壳卡片）"
     params:
       target_pages:
         - "https://microlaunch.net/"
@@ -145,7 +281,10 @@ sources:
       prefer_jina: true
       max_pages: 1
       drill_down: true
-      max_detail_pages: 8
+      require_detail_success: true
+      skip_blocked_pages: true
+      min_detail_chars: 140
+      max_detail_pages: 10
       external_links_only: true
       detail_url_keywords:
         - "ref=microlaunch"

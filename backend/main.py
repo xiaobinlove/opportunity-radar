@@ -85,22 +85,30 @@ def compute_adaptive_source_update(
         batch_size = int(params.get("rotation_batch_size") or 0)
     except (TypeError, ValueError):
         batch_size = 0
+    try:
+        max_page_depth = int(params.get("max_page_depth") or 0)
+    except (TypeError, ValueError):
+        max_page_depth = 0
+    sort_modes = params.get("sort_modes") if isinstance(params.get("sort_modes"), list) else []
+    has_deep_cursor = max_page_depth > 1 or len(sort_modes) > 1
 
-    if not adaptive_enabled and batch_size <= 0:
+    if not adaptive_enabled and batch_size <= 0 and not has_deep_cursor:
         return None
 
     ref_now = now or datetime.now(timezone.utc)
     prev_adaptive = dict(params.get("_adaptive") or {}) if isinstance(params.get("_adaptive"), dict) else {}
     new_adaptive = dict(prev_adaptive)
 
-    # 1. 有状态游标推进（只要开启 rotation_batch_size 且标的池长度大于 batch_size）
+    # 1. 有状态游标推进（支持 Apify 标的池轮换 + TrustMRR/X 多页/多关键词/多排序深翻）
     actor_input = params.get("actor_input") if isinstance(params.get("actor_input"), dict) else {}
     total_targets = 0
-    for key in ("appSlugs", "startUrls"):
-        val = actor_input.get(key)
+    for key in ("appSlugs", "startUrls", "searchTerms", "twitterHandles"):
+        val = actor_input.get(key) if key in actor_input else params.get(key)
         if isinstance(val, list) and len(val) > 0:
             total_targets = len(val)
             break
+    if total_targets == 0 and isinstance(params.get("search_queries"), list) and params["search_queries"]:
+        total_targets = len(params["search_queries"])
 
     if total_targets > batch_size > 0:
         try:
@@ -109,6 +117,54 @@ def compute_adaptive_source_update(
             prev_cursor = 0
         new_adaptive["rotation_cursor"] = (prev_cursor + batch_size) % total_targets
         new_adaptive["total_targets"] = total_targets
+
+    if has_deep_cursor:
+        cats = params.get("categories") if isinstance(params.get("categories"), list) else []
+        try:
+            cat_step = max(1, int(params.get("max_categories_per_run") or 3))
+        except (TypeError, ValueError):
+            cat_step = 3
+        try:
+            prev_cat = int(prev_adaptive.get("category_cursor") or 0)
+        except (TypeError, ValueError):
+            prev_cat = 0
+        try:
+            prev_page = max(1, int(prev_adaptive.get("page_cursor") or 1))
+        except (TypeError, ValueError):
+            prev_page = 1
+        try:
+            prev_sort = int(prev_adaptive.get("sort_cursor") or 0)
+        except (TypeError, ValueError):
+            prev_sort = 0
+
+        if cats:
+            next_cat = prev_cat + cat_step
+            if next_cat >= len(cats):
+                next_cat = next_cat % len(cats)
+                # 跑完一轮全部类目后，推进分页深度；翻完 max_page_depth 后切换排序模式
+                next_page = prev_page + 1
+                if max_page_depth > 1 and next_page > max_page_depth:
+                    next_page = 1
+                    next_sort = (prev_sort + 1) % max(1, len(sort_modes)) if sort_modes else prev_sort
+                else:
+                    next_sort = prev_sort
+            else:
+                next_page = prev_page
+                next_sort = prev_sort
+            new_adaptive["category_cursor"] = next_cat
+            new_adaptive["page_cursor"] = next_page
+            if sort_modes:
+                new_adaptive["sort_cursor"] = next_sort
+        else:
+            next_page = prev_page + 1
+            if max_page_depth > 1 and next_page > max_page_depth:
+                next_page = 1
+                next_sort = (prev_sort + 1) % max(1, len(sort_modes)) if sort_modes else prev_sort
+            else:
+                next_sort = prev_sort
+            new_adaptive["page_cursor"] = next_page
+            if sort_modes:
+                new_adaptive["sort_cursor"] = next_sort
 
     # 2. 自适应冷却退避 / 活跃回弹
     if adaptive_enabled:
@@ -423,6 +479,8 @@ def _build_outcome_diagnosis(
     pending = int(stats.get("pending_processed") or 0)
     triage_passed = int(stats.get("triage_passed") or 0)
     triage_rejected = int(stats.get("triage_rejected") or 0)
+    triage_errors = int(stats.get("triage_errors") or 0)
+    triage_error_sample = str(stats.get("triage_error_sample") or "").strip()
     merged_total = int(stats.get("merged") or 0) + int(stats.get("batch_merged") or 0)
     scored = int(stats.get("scored") or 0)
     pushed = int(stats.get("pushed") or 0)
@@ -459,12 +517,21 @@ def _build_outcome_diagnosis(
         outcome = "merged_only"
         label = f"归并 {merged_total} 条热度"
         detail = f"用时 {duration_seconds}s · 新增 {inserted} 条，{triage_passed} 条通过初筛并全部合并进已有相似机会（热度 +1）。"
+    elif pending > 0 and triage_passed == 0 and triage_errors > 0 and triage_rejected == 0:
+        outcome = "failed"
+        label = f"AI 初筛调用异常 ({triage_errors} 条报错)"
+        err_hint = f"：{triage_error_sample[:140]}" if triage_error_sample else ""
+        detail = (
+            f"用时 {duration_seconds}s · 模型接口异常导致初筛失败（{triage_errors} 条报错、未正常淘汰）"
+            f"{err_hint}。请检查 /sources 中的大模型连通性或切换引擎后重跑。"
+        )
     elif pending > 0 and triage_passed == 0:
         outcome = "all_rejected"
         label = "全部初筛淘汰"
         dup_cnt = max(0, collected - inserted)
         prefix = f"抓到 {collected} 条（其中 {dup_cnt} 条已见过），" if collected > 0 else ""
-        detail = f"用时 {duration_seconds}s · {prefix}本轮处理 {pending} 条信号，全部 {triage_rejected} 条未通过初筛。"
+        err_suffix = f"（另 {triage_errors} 条模型调用异常）" if triage_errors > 0 else ""
+        detail = f"用时 {duration_seconds}s · {prefix}本轮处理 {pending} 条信号，全部 {triage_rejected} 条未通过初筛{err_suffix}。"
     else:
         outcome = "no_new_signals"
         label = "无新增信号"
@@ -535,6 +602,7 @@ async def run_pipeline(
         "pending_processed": 0,
         "triage_passed": 0,
         "triage_rejected": 0,
+        "triage_errors": 0,
         "merged": 0,
         "batch_merged": 0,
         "scored": 0,
@@ -676,15 +744,20 @@ async def run_pipeline(
                     }
                 )
 
-            triaged_list, rejected_count, _ = await run_triage(
+            triage_error_samples: list[str] = []
+            triaged_list, rejected_count, triage_err_count = await run_triage(
                 pending_signals,
                 repository,
                 llm_client,
                 settings,
                 progress_callback=_on_triage_progress,
+                error_samples_out=triage_error_samples,
             )
             stats["triage_passed"] = len(triaged_list)
             stats["triage_rejected"] = rejected_count
+            stats["triage_errors"] = triage_err_count
+            if triage_error_samples:
+                stats["triage_error_sample"] = triage_error_samples[0]
             source_stats = compute_source_triage_stats(
                 pending_signals, triaged_list, source_stats
             )

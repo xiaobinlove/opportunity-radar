@@ -1,4 +1,4 @@
-export const APP_VERSION = process.env.NEXT_PUBLIC_APP_VERSION || "2.2.1";
+export const APP_VERSION = process.env.NEXT_PUBLIC_APP_VERSION || "2.3.0";
 export const APP_GIT_SHA = process.env.NEXT_PUBLIC_GIT_SHA || "";
 
 export function formatAppVersion(apiVersion?: string | null): string {

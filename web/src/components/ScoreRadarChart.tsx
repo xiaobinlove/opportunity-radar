@@ -9,6 +9,50 @@ interface AxisItem {
 }
 
 function buildAxes(scores: OpportunityScores): AxisItem[] {
+  const isMoneyPlay =
+    scores.revenue_proof !== undefined ||
+    scores.launch_speed_cost !== undefined;
+
+  if (isMoneyPlay) {
+    return [
+      {
+        key: "revenue_proof",
+        label: "谁已经在赚（收入证据）",
+        shortLabel: "谁在赚",
+        value: Number(scores.revenue_proof || 0),
+        max: 30,
+      },
+      {
+        key: "launch_speed_cost",
+        label: "启动成本与首笔收入速度",
+        shortLabel: "启动速度",
+        value: Number(scores.launch_speed_cost || 0),
+        max: 25,
+      },
+      {
+        key: "replicability",
+        label: "可复制性（不靠大V/人脉）",
+        shortLabel: "可复制性",
+        value: Number(scores.replicability || 0),
+        max: 20,
+      },
+      {
+        key: "ceiling_sustainability",
+        label: "天花板与可持续性",
+        shortLabel: "天花板",
+        value: Number(scores.ceiling_sustainability || 0),
+        max: 15,
+      },
+      {
+        key: "founder_alignment",
+        label: "与你画像的匹配度",
+        shortLabel: "画像匹配",
+        value: Number(scores.founder_alignment || 0),
+        max: 10,
+      },
+    ];
+  }
+
   const isV20 =
     scores.cold_start_clarity !== undefined ||
     scores.monetization_margin !== undefined;

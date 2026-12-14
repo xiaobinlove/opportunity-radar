@@ -9,12 +9,12 @@ from pipeline.llm_client import LLMClient
 logger = logging.getLogger(__name__)
 
 RERANK_SYSTEM_PROMPT = """# Role
-你是一位专注于海外 Web / AI 工具站的独立产品投资人。你需要对今日候选机会池做**横向相对比较（Pairwise / 小组排序）**，挑出最值得创业者立刻下场做出网页并拿到第一笔美金的 Top 序列。
+你是一位专注于海外独立网页变现与轻资产赚钱机会的顾问（覆盖「工具产品」以及「内容/目录站、AI产品化服务、数字资产、收购改造/信息差」等赚钱思路）。你需要对今日候选机会池做**横向相对比较（Pairwise / 小组排序）**，挑出最值得立刻行动并拿到第一笔美金的 Top 序列。
 
 # 排序铁律（按优先级依次权衡）
-1. **已通过免费竞品天花板检验 + 商业证据更硬优先**：优先排「真实收入披露 / 流量热度佐证」且不存在免费无水印够用竞品的机会；纯推测假设与撞免费天花板的必须往后排。
-2. **零预算英文搜索词 / Chrome 钩子冷启动清晰度优先**：明确给出老外真正在搜的英文任务长尾词或 Chrome 钩子形态的机会，排在只靠发帖碰运气或拿多语种翻译凑数的机会前面。
-3. **最短 0 → 首笔美金闭环 & 轻运维优先**：交付清爽、不擦屁股、点数毛利算得平的机会优先；同质化时保留证据更实的那条。
+1. **网页端真收入证据最优先**：`verified_web_revenue`（TrustMRR/Microns/Flippa 网页真流水）> `self_reported_revenue`（Reddit/HN/X 自述收入且经官网/CrUX交叉核验）> `app_store_revenue`（仅移动端畅销，迁移网页有风险）> `traffic_or_traction` > `inferred_hypothesis`。
+2. **免费竞品天花板与可复制性**：工具产品需通过免费竞品天花板检验且英文搜索词/Chrome 钩子清晰；赚钱思路需不依赖个人大 V 粉丝/露脸、启动快、收入逻辑闭环。
+3. **产品与赚钱思路兼顾**：同质化时保留证据更实的那条，并注意保留优质的赚钱思路案例，不要让单一类型或 App Store 霸榜。
 
 # Output Format
 仅输出合法 JSON，列出全部输入候选的 ID 排序及一句 15 字以内的相对胜出/排名理由：
@@ -26,20 +26,92 @@ RERANK_SYSTEM_PROMPT = """# Role
 
 
 def _evidence_boost(opp: dict[str, Any]) -> float:
-    """商业付费证据硬加权：真实竞品收入优先于竞品付费墙+流量，纯推测降权。"""
+    """商业付费证据硬加权：网页端真收入 > 自述收入 > 竞品付费墙+流量 > 移动端畅销 > 纯推测降权。"""
     card_v2 = opp.get("card_v2_json") if isinstance(opp.get("card_v2_json"), dict) else {}
     ev_tier = str(card_v2.get("evidence_tier") or "")
     enrichment = opp.get("enrichment_json") if isinstance(opp.get("enrichment_json"), dict) else {}
     rev_proof = enrichment.get("revenue_proof") if isinstance(enrichment.get("revenue_proof"), dict) else {}
     rev_level = str(rev_proof.get("level") or "")
+    has_web_paid_comp = bool(rev_proof.get("has_web_paid_competitor"))
 
-    if ev_tier == "verified_revenue" or rev_level == "verified_direct":
+    if ev_tier == "verified_web_revenue" or rev_level == "verified_direct":
+        return 9.5
+    if ev_tier == "verified_revenue":
         return 8.0
+    if ev_tier == "self_reported_revenue":
+        return 7.5 if rev_level == "self_reported_verified" else 6.0
+    if ev_tier == "app_store_revenue" or rev_level == "app_store_grossing":
+        return 5.5 if has_web_paid_comp else 2.5
     if rev_level == "pricing_plus_traffic":
         return 3.5
     if ev_tier == "inferred_hypothesis" and rev_level in ("", "unverified_or_free"):
         return -4.0
     return 0.0
+
+
+def _is_money_play(opp: dict[str, Any]) -> bool:
+    kind = str(opp.get("opportunity_kind") or "tool_product").strip().lower()
+    return kind != "" and kind != "tool_product"
+
+
+def _is_app_store_opportunity(opp: dict[str, Any]) -> bool:
+    platforms = {str(p).lower() for p in (opp.get("source_platforms") or []) if p}
+    return platforms == {"appstore_grossing"}
+
+
+def _apply_kind_push_quota(
+    ordered: list[dict[str, Any]],
+    limit: int,
+    min_score: int,
+) -> list[dict[str, Any]]:
+    """v2.3 每日推送配额：工具产品与赚钱思路按约 3:2 搭配（如 limit=5 -> 3产品+2思路），并限制纯 App Store 最多占 1 位。"""
+    if limit <= 1 or len(ordered) <= 1:
+        return ordered
+
+    # 先控制纯 App Store 在前排最多占 1 位（若非 App 合格机会充足）
+    non_app_qualified = [
+        o for o in ordered if not _is_app_store_opportunity(o) and int(o.get("total_score") or 0) >= min_score
+    ]
+    if len(non_app_qualified) >= max(1, limit - 1):
+        capped: list[dict[str, Any]] = []
+        deferred_app: list[dict[str, Any]] = []
+        app_taken = 0
+        for item in ordered:
+            if _is_app_store_opportunity(item):
+                if app_taken < 1:
+                    capped.append(item)
+                    app_taken += 1
+                else:
+                    deferred_app.append(item)
+            else:
+                capped.append(item)
+        ordered = [*capped, *deferred_app]
+
+    if limit < 3:
+        return ordered
+
+    products = [o for o in ordered if not _is_money_play(o)]
+    money_plays = [o for o in ordered if _is_money_play(o)]
+    qualified_money = [o for o in money_plays if int(o.get("total_score") or 0) >= min_score]
+    qualified_products = [o for o in products if int(o.get("total_score") or 0) >= min_score]
+
+    if not qualified_money or not qualified_products:
+        return ordered
+
+    money_quota = min(2, max(1, limit // 2))
+    product_quota = max(1, limit - money_quota)
+
+    picked_products = qualified_products[:product_quota]
+    picked_money = qualified_money[:money_quota]
+    picked_ids = {str(o.get("id")) for o in (*picked_products, *picked_money)}
+
+    # 保持组内相对顺序，将精选产品与赚钱思路排在最前，其余顺延补位
+    top_combined = sorted(
+        [*picked_products, *picked_money],
+        key=lambda x: ordered.index(x),
+    )
+    rest = [o for o in ordered if str(o.get("id")) not in picked_ids]
+    return [*top_combined, *rest]
 
 
 def _is_pure_oss_opportunity(opp: dict[str, Any]) -> bool:
@@ -234,6 +306,7 @@ async def rerank_candidates_for_push(
             logger.warning("推送前 Pairwise 排序失败（降级为综合分顺序）: %s", exc)
 
     ordered = _enforce_source_diversity_cap(ordered, limit, settings.min_push_score)
+    ordered = _apply_kind_push_quota(ordered, limit, settings.min_push_score)
     if settings.enable_exploration_slot:
         return _apply_exploration_slot(ordered, limit, settings.min_push_score)
     return ordered[:limit]

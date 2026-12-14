@@ -50,6 +50,11 @@ TRUSTMRR_DEFAULT_EXCLUDE_CATEGORIES: frozenset[str] = frozenset(
         "health-fitness",
         "gambling",
         "betting",
+        "mobile-apps",
+        "mobile apps",
+        "mobile",
+        "ios",
+        "android",
     }
 )
 
@@ -210,10 +215,10 @@ def _parse_usd(value: Any) -> float | None:
 
 
 def _parse_dollar_amount_text(raw: str) -> float | None:
-    """从文本如 `$12,500`、`$4.5k`、`$1.2M` 解析美元数值。"""
+    """从文本如 `$12,500`、`$4.5k`、`$1.2M` 解析美元数值（严格要求 k/M 单位边界，避免误匹配 `$348 Monthly`）。"""
     if not raw:
         return None
-    m = re.search(r"\$\s*([0-9][0-9,]*(?:\.[0-9]+)?)\s*([kKmM])?", raw)
+    m = re.search(r"\$\s*([0-9][0-9,]*(?:\.[0-9]+)?)\s*([kKmM](?![a-zA-Z]))?", raw)
     if not m:
         return None
     try:
@@ -434,8 +439,15 @@ class TrustMRRCollector(BaseCollector):
         min_mrr_usd, max_mrr_usd = self._resolve_mrr_bounds_usd()
         min_growth = self.params.get("min_growth")
         sort_by = str(self.params.get("sort", "growth-desc")).strip() or "growth-desc"
+        sort_modes_raw = [
+            str(s).strip()
+            for s in (self.params.get("sort_modes") or [])
+            if str(s).strip()
+        ]
         per_page = min(10, max(1, int(self.params.get("per_page", 10))))
         max_pages = max(1, int(self.params.get("max_api_pages", 2)))
+        max_page_depth = max(1, int(self.params.get("max_page_depth", 5)))
+        pages_per_category = max(1, min(3, int(self.params.get("pages_per_category", 1))))
         max_items = max(1, int(self.params.get("max_items", 25)))
         min_interval = max(0.0, float(self.params.get("rate_limit_seconds", 6.2)))
         categories_raw = [str(c).strip() for c in (self.params.get("categories") or []) if str(c).strip()]
@@ -443,26 +455,56 @@ class TrustMRRCollector(BaseCollector):
         include_for_sale = bool(self.params.get("include_for_sale", False))
         detail_enrich_limit = max(0, int(self.params.get("detail_enrich_limit", 12)))
 
-        # 构造本次 API 查询计划：支持按类目按天轮换，避免天天抓同一页
+        # 读取有状态游标（由 main.py 每次运行后推进），实现多页深翻 + 排序模式轮换 + 类目轮换
+        adaptive_state = (
+            self.params.get("_adaptive") if isinstance(self.params.get("_adaptive"), dict) else {}
+        )
+        try:
+            page_cursor = max(1, int(adaptive_state.get("page_cursor") or 1))
+        except (TypeError, ValueError):
+            page_cursor = 1
+        if page_cursor > max_page_depth:
+            page_cursor = ((page_cursor - 1) % max_page_depth) + 1
+
+        try:
+            sort_cursor = int(adaptive_state.get("sort_cursor") or 0)
+        except (TypeError, ValueError):
+            sort_cursor = 0
+        active_sort = (
+            sort_modes_raw[sort_cursor % len(sort_modes_raw)]
+            if sort_modes_raw
+            else sort_by
+        )
+
+        # 构造本次 API 查询计划：支持按类目游标轮换 + 逐日深翻分页 + 排序模式切换，避免反复只扫第 1 页
         query_plan: list[dict[str, Any]] = []
         if categories_raw:
-            day_offset = datetime.now(timezone.utc).timetuple().tm_yday
+            try:
+                cat_cursor = int(
+                    adaptive_state.get("category_cursor")
+                    if adaptive_state.get("category_cursor") is not None
+                    else datetime.now(timezone.utc).timetuple().tm_yday
+                )
+            except (TypeError, ValueError):
+                cat_cursor = datetime.now(timezone.utc).timetuple().tm_yday
             rotated_cats = [
-                categories_raw[(day_offset + i) % len(categories_raw)]
+                categories_raw[(cat_cursor + i) % len(categories_raw)]
                 for i in range(min(max_cats_per_run, len(categories_raw)))
             ]
             for cat in rotated_cats:
-                q: dict[str, Any] = {
-                    "minMrr": min_mrr_usd,
-                    "maxMrr": max_mrr_usd,
-                    "category": cat,
-                    "sort": sort_by,
-                    "limit": per_page,
-                    "page": 1,
-                }
-                if min_growth is not None:
-                    q["minGrowth"] = float(min_growth)
-                query_plan.append(q)
+                for p_off in range(pages_per_category):
+                    page_num = ((page_cursor - 1 + p_off) % max_page_depth) + 1
+                    q: dict[str, Any] = {
+                        "minMrr": min_mrr_usd,
+                        "maxMrr": max_mrr_usd,
+                        "category": cat,
+                        "sort": active_sort,
+                        "limit": per_page,
+                        "page": page_num,
+                    }
+                    if min_growth is not None and active_sort != "newest":
+                        q["minGrowth"] = float(min_growth)
+                    query_plan.append(q)
             if include_for_sale:
                 query_plan.append(
                     {
@@ -471,19 +513,20 @@ class TrustMRRCollector(BaseCollector):
                         "onSale": "true",
                         "sort": "listed-desc",
                         "limit": per_page,
-                        "page": 1,
+                        "page": ((page_cursor - 1) % min(3, max_page_depth)) + 1,
                     }
                 )
         else:
-            for page in range(1, max_pages + 1):
+            for p_off in range(max_pages):
+                page_num = ((page_cursor - 1 + p_off) % max_page_depth) + 1 if adaptive_state.get("page_cursor") else (p_off + 1)
                 q = {
                     "minMrr": min_mrr_usd,
                     "maxMrr": max_mrr_usd,
-                    "sort": sort_by,
+                    "sort": active_sort,
                     "limit": per_page,
-                    "page": page,
+                    "page": page_num,
                 }
-                if min_growth is not None:
+                if min_growth is not None and active_sort != "newest":
                     q["minGrowth"] = float(min_growth)
                 query_plan.append(q)
 
@@ -592,7 +635,7 @@ class TrustMRRCollector(BaseCollector):
                 f"产品名称: {name}",
                 f"官网: {target_url}",
                 f"TrustMRR 验证页: {trustmrr_url}",
-                "证据等级: verified_revenue（第三方支付 API 直连验证流水，确认该赛道已有真实付费客户；请重点评估能否切分单点高频功能或垂直场景做轻量化英文网页平替）",
+                "证据等级: verified_web_revenue（第三方支付 API 直连验证的网页端真实流水，确认该网页赛道已有真实付费客户；请重点评估能否切分单点高频功能、垂直场景平替或收购改造/信息差切口）",
             ]
             if mrr_usd is not None:
                 lines.append(f"月经常性收入 (MRR): ${mrr_usd:,.2f}/月")
@@ -637,6 +680,8 @@ class TrustMRRCollector(BaseCollector):
                     author=payment_provider or None,
                     engagement_meta={
                         "evidence_level": "verified_revenue",
+                        "evidence_subtype": "verified_web_revenue",
+                        "revenue_channel": "web",
                         "api_verified": True,
                         "mrr_usd": mrr_usd,
                         "revenue_30d_usd": rev30_usd,
@@ -865,12 +910,19 @@ class MicronsCollector(BaseCollector):
 
             parsed_list = await asyncio.gather(*(_fetch_one(u) for u in fresh_urls))
 
+        allow_money_plays = bool(self.params.get("allow_money_plays", False))
+        blocked_types = (
+            {"newsletter", "youtube channel", "podcast", "dropshipping"}
+            if allow_money_plays
+            else _MICRONS_NON_TOOL_TYPES
+        )
+
         signals: list[RawSignal] = []
         for item in parsed_list:
             if not item:
                 continue
             listing_type_low = str(item.get("listing_type") or "").strip().lower()
-            if listing_type_low in _MICRONS_NON_TOOL_TYPES:
+            if listing_type_low in blocked_types:
                 continue
             if exclude_sold and item.get("already_sold"):
                 continue
@@ -886,7 +938,7 @@ class MicronsCollector(BaseCollector):
             lines = [
                 f"挂牌微项目: {title} ({item.get('listing_type') or 'Micro-SaaS'})",
                 f"Microns 详情页: {item['url']}",
-                "证据等级: verified_revenue（Microns 盈利微项目真实挂牌披露营收、客群与竞品清单，直接验证细分需求有人愿意付费）",
+                "证据等级: verified_web_revenue（Microns 盈利网页微项目真实挂牌披露营收、客群与竞品清单，直接验证细分需求有人愿意付费，适合评估网页工具复制或收购改造/内容变现思路）",
                 f"年经常性/TTM 营收 (ARR): ${arr_usd:,.0f}/年（折合月均约 ${mrr_usd:,.0f}/月）",
             ]
             if asking_usd is not None:
@@ -922,6 +974,8 @@ class MicronsCollector(BaseCollector):
                     author="Microns.io",
                     engagement_meta={
                         "evidence_level": "verified_revenue",
+                        "evidence_subtype": "verified_web_revenue",
+                        "revenue_channel": "web",
                         "arr_usd": arr_usd,
                         "mrr_usd": mrr_usd,
                         "asking_price_usd": asking_usd,
@@ -1070,7 +1124,7 @@ class AppStoreGrossingCollector(BaseCollector):
                 f"畅销榜工具 App: {entry['name']}",
                 f"App Store 链接: {canonical_url}",
                 f"美区畅销榜排名: #{entry['grossing_rank']} ({entry['genre_label']})",
-                "证据等级: verified_revenue（Apple App Store 美国区 Top Grossing 畅销榜按真实内购/订阅流水排序，铁证该垂直刚需有大量海外用户愿意持续付费；请评估将核心高频功能做成免安装 Web 工具站 / Chrome 插件的轻量化平替机会）",
+                "证据等级: app_store_revenue（Apple App Store 美国区 Top Grossing 畅销榜按移动端内购/订阅流水排序，仅证明品类在移动端有人付费，迁移到 Web 网页端存在获客与场景差异；盈利分默认封顶 24，除非外部核验确认已有网页竞品付费墙；请严格审查是否真的可网页化，剔除强依赖手机硬件/系统权限/通讯录/相册常驻的应用）",
                 f"开发商: {seller or '未知'} | 下载标价: {formatted_price}（含应用内订阅/购买）",
             ]
             if rating_count:
@@ -1093,6 +1147,8 @@ class AppStoreGrossingCollector(BaseCollector):
                     author=seller or None,
                     engagement_meta={
                         "evidence_level": "verified_revenue",
+                        "evidence_subtype": "app_store_revenue",
+                        "revenue_channel": "app_store",
                         "grossing_rank": entry["grossing_rank"],
                         "genre_id": entry["genre_id"],
                         "genre": entry["genre_label"],
@@ -1392,3 +1448,279 @@ class CruxBreakoutCollector(BaseCollector):
                     )
                 )
         return signals
+
+
+_FLIPPA_LISTING_URL_RE = re.compile(r"https?://(?:www\.)?flippa\.com/(\d{6,10})(?:-[^\s\)\]>\"']*)?", re.IGNORECASE)
+
+
+class FlippaCollector(BaseCollector):
+    """P2 (v2.3) Flippa 盈利站点与在线生意挂牌采集器（支持 Apify Actor 与免费 Jina 公开列表降级）。
+    重点挖掘有真实月利润、流量与明确变现模式（Content/Affiliate/Directory/SaaS）的网站，覆盖「工具产品」与「赚钱思路（内容站/收购改造）」。
+    """
+
+    DEFAULT_SEARCH_URLS = (
+        "https://flippa.com/search?filter%5Bproperty_type%5D=website,saas,starter_site&filter%5Bstatus%5D=open&sort_alias=most_active",
+    )
+
+    @staticmethod
+    def _parse_money_field(item: dict[str, Any], *keys: str) -> float | None:
+        for k in keys:
+            val = item.get(k)
+            if val is None or val == "":
+                continue
+            if isinstance(val, (int, float)) and not isinstance(val, bool):
+                return round(float(val), 2)
+            parsed = _parse_dollar_amount_text(str(val))
+            if parsed is not None:
+                return parsed
+            parsed_raw = _parse_usd(val)
+            if parsed_raw is not None:
+                return parsed_raw
+        return None
+
+    def _normalize_apify_item(self, item: dict[str, Any], min_monthly_profit: float) -> RawSignal | None:
+        url = str(item.get("url") or item.get("listingUrl") or item.get("listing_url") or "").strip()
+        if not url.startswith(("http://", "https://")):
+            lid = str(item.get("id") or item.get("listing_id") or "").strip()
+            if lid:
+                url = f"https://flippa.com/{lid}"
+            else:
+                return None
+
+        title = str(item.get("title") or item.get("property_name") or item.get("name") or "").strip()
+        if not title:
+            return None
+
+        monthly_profit = self._parse_money_field(
+            item, "profit_per_month", "monthlyProfit", "monthly_profit", "net_profit", "avg_profit"
+        )
+        monthly_revenue = self._parse_money_field(
+            item, "revenue_per_month", "monthlyRevenue", "monthly_revenue", "avg_revenue"
+        )
+        asking_price = self._parse_money_field(
+            item, "price", "askingPrice", "asking_price", "current_price", "buy_it_now_price"
+        )
+
+        best_monthly = monthly_profit if monthly_profit is not None else monthly_revenue
+        if min_monthly_profit > 0 and best_monthly is not None and best_monthly < min_monthly_profit:
+            return None
+
+        prop_type = str(item.get("property_type") or item.get("type") or item.get("category") or "Website").strip()
+        monetization = item.get("monetization") or item.get("monetizationMethods") or item.get("monetization_type")
+        if isinstance(monetization, list):
+            monetization_str = ", ".join(str(m).strip() for m in monetization if str(m).strip())
+        else:
+            monetization_str = str(monetization or "").strip()
+        summary = str(item.get("summary") or item.get("description") or "").strip()
+        page_views = item.get("page_views_per_month") or item.get("monthlyPageViews") or item.get("pageviews")
+        site_age = item.get("site_age") or item.get("ageMonths") or item.get("age")
+
+        lines = [
+            f"Flippa 盈利站点挂牌: {title} ({prop_type})",
+            f"挂牌链接: {url}",
+            "证据等级: verified_web_revenue（Flippa 在线网站交易市场公开挂牌，披露月利润/月营收、变现模式与流量，既可作为网页工具立项参考，也适合评估内容站/目录站/收购改造等赚钱思路）",
+        ]
+        if monthly_profit is not None:
+            lines.append(f"月净利润 (Net Profit): ${monthly_profit:,.0f}/月")
+        if monthly_revenue is not None:
+            lines.append(f"月营收 (Revenue): ${monthly_revenue:,.0f}/月")
+        if asking_price is not None:
+            lines.append(f"挂牌/当前价: ${asking_price:,.0f}")
+        if monetization_str:
+            lines.append(f"变现方式: {monetization_str}")
+        if page_views:
+            lines.append(f"月浏览量 (Page Views): {page_views}")
+        if site_age:
+            lines.append(f"站点年龄: {site_age}")
+        if summary:
+            lines.append(f"\n挂牌简介:\n{truncate_text(summary, 2000)}")
+
+        rev_label = (
+            f"Profit ${monthly_profit:,.0f}/mo"
+            if monthly_profit is not None
+            else (f"Rev ${monthly_revenue:,.0f}/mo" if monthly_revenue is not None else prop_type)
+        )
+        return RawSignal(
+            source_platform="flippa",
+            source_name=self.source_name,
+            url=url,
+            title=f"[Flippa · {rev_label}] {title}"[:500],
+            raw_content=truncate_text("\n".join(lines), 4000),
+            author="Flippa",
+            engagement_meta={
+                "evidence_level": "verified_revenue",
+                "evidence_subtype": "verified_web_revenue",
+                "revenue_channel": "web",
+                "monthly_profit_usd": monthly_profit,
+                "mrr_usd": monthly_revenue if monthly_revenue is not None else monthly_profit,
+                "asking_price_usd": asking_price,
+                "monetization_type": monetization_str or prop_type,
+                "listing_type": prop_type,
+                "page_views": page_views,
+            },
+            published_at=datetime.now(timezone.utc),
+        )
+
+    def _parse_jina_markdown(self, markdown: str, max_items: int, min_monthly_profit: float) -> list[RawSignal]:
+        if not markdown or not markdown.strip():
+            return []
+        lines = markdown.splitlines()
+        seen_ids: set[str] = set()
+        signals: list[RawSignal] = []
+
+        for idx, line in enumerate(lines):
+            for match in _FLIPPA_LISTING_URL_RE.finditer(line):
+                lid = match.group(1)
+                if lid in seen_ids:
+                    continue
+                seen_ids.add(lid)
+                url = match.group(0).rstrip(".,;:!?)\"'")
+                ctx_lines = [ln.strip() for ln in lines[max(0, idx - 2) : min(len(lines), idx + 18)] if ln.strip()]
+                ctx_text = "\n".join(ctx_lines)
+
+                profit_m = re.search(
+                    r"(?:net\s+profit|monthly\s+profit|profit)[\s:·\-a-zA-Z]{0,28}(\$\s?[0-9][0-9,]*(?:\.[0-9]+)?(?:\s*[kKmM](?![a-zA-Z]))?)",
+                    ctx_text,
+                    re.IGNORECASE,
+                )
+                rev_m = re.search(
+                    r"(?:monthly\s+revenue|revenue|mrr)[\s:·\-a-zA-Z]{0,28}(\$\s?[0-9][0-9,]*(?:\.[0-9]+)?(?:\s*[kKmM](?![a-zA-Z]))?)",
+                    ctx_text,
+                    re.IGNORECASE,
+                )
+                price_m = re.search(
+                    r"(?:asking\s+price|buy\s+now|price)[\s:·\-a-zA-Z]{0,24}(\$\s?[0-9][0-9,]*(?:\.[0-9]+)?(?:\s*[kKmM](?![a-zA-Z]))?)",
+                    ctx_text,
+                    re.IGNORECASE,
+                )
+                monthly_profit = _parse_dollar_amount_text(profit_m.group(1)) if profit_m else None
+                monthly_rev = _parse_dollar_amount_text(rev_m.group(1)) if rev_m else None
+                asking_price = _parse_dollar_amount_text(price_m.group(1)) if price_m else None
+
+                best_monthly = monthly_profit if monthly_profit is not None else monthly_rev
+                if min_monthly_profit > 0 and best_monthly is not None and best_monthly < min_monthly_profit:
+                    continue
+                if monthly_profit is None and monthly_rev is None and asking_price is None:
+                    continue
+
+                # 从锚文本或周边文本提炼标题
+                title_clean = re.sub(r"!\[[^\]]*\]\([^)]+\)", " ", line)
+                title_clean = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", title_clean)
+                title_clean = re.sub(r"https?://\S+", " ", title_clean)
+                title_clean = re.sub(r"[#*_>|`]+", " ", title_clean)
+                title_clean = re.sub(r"\s+", " ", title_clean).strip(" -·:")
+                if len(title_clean) < 6:
+                    title_clean = f"Flippa Listing #{lid}"
+
+                monetization_hits = [
+                    m
+                    for m in ("SaaS", "Affiliate", "Content", "AdSense", "Display Ads", "Directory", "Subscription", "Lead Gen")
+                    if m.lower() in ctx_text.lower()
+                ]
+                monetization_str = ", ".join(monetization_hits) if monetization_hits else "Website"
+
+                body_lines = [
+                    f"Flippa 盈利站点挂牌: {title_clean}",
+                    f"挂牌链接: {url}",
+                    "证据等级: verified_web_revenue（Flippa 在线网站交易市场公开挂牌，披露月利润/月营收与变现方式）",
+                ]
+                if monthly_profit is not None:
+                    body_lines.append(f"月净利润 (Net Profit): ${monthly_profit:,.0f}/月")
+                if monthly_rev is not None:
+                    body_lines.append(f"月营收 (Revenue): ${monthly_rev:,.0f}/月")
+                if asking_price is not None:
+                    body_lines.append(f"挂牌价: ${asking_price:,.0f}")
+                body_lines.append(f"变现线索: {monetization_str}")
+                body_lines.append(f"\n挂牌上下文摘录:\n{truncate_text(ctx_text, 1800)}")
+
+                rev_tag = (
+                    f"Profit ${monthly_profit:,.0f}/mo"
+                    if monthly_profit is not None
+                    else (f"Rev ${monthly_rev:,.0f}/mo" if monthly_rev is not None else f"Ask ${asking_price:,.0f}")
+                )
+                signals.append(
+                    RawSignal(
+                        source_platform="flippa",
+                        source_name=self.source_name,
+                        url=url,
+                        title=f"[Flippa · {rev_tag}] {title_clean}"[:500],
+                        raw_content=truncate_text("\n".join(body_lines), 4000),
+                        author="Flippa",
+                        engagement_meta={
+                            "evidence_level": "verified_revenue",
+                            "evidence_subtype": "verified_web_revenue",
+                            "revenue_channel": "web",
+                            "monthly_profit_usd": monthly_profit,
+                            "mrr_usd": monthly_rev if monthly_rev is not None else monthly_profit,
+                            "asking_price_usd": asking_price,
+                            "monetization_type": monetization_str,
+                        },
+                        published_at=datetime.now(timezone.utc),
+                    )
+                )
+                if len(signals) >= max_items:
+                    return signals
+        return signals
+
+    async def collect(self) -> list[RawSignal]:
+        max_items = max(1, int(self.params.get("max_items", 12)))
+        min_monthly_profit = float(self.params.get("min_monthly_profit_usd", 200))
+        actor_id = str(self.params.get("apify_actor") or "").strip()
+        prefer_jina = bool(self.params.get("prefer_jina", False))
+
+        async with httpx.AsyncClient(follow_redirects=True) as client:
+            if actor_id and self.settings.apify_api_token.strip() and not prefer_jina:
+                try:
+                    normalized_actor = actor_id.replace("/", "~")
+                    actor_input = dict(self.params.get("actor_input") or {})
+                    actor_input.setdefault("maxItems", max_items)
+                    resp = await client.post(
+                        f"https://api.apify.com/v2/acts/{normalized_actor}/run-sync-get-dataset-items",
+                        params={"limit": max_items},
+                        headers={"Authorization": f"Bearer {self.settings.apify_api_token}"},
+                        json=actor_input,
+                        timeout=120.0,
+                    )
+                    resp.raise_for_status()
+                    data = resp.json()
+                    if isinstance(data, list) and data:
+                        out: list[RawSignal] = []
+                        for item in data:
+                            if not isinstance(item, dict):
+                                continue
+                            sig = self._normalize_apify_item(item, min_monthly_profit)
+                            if sig:
+                                out.append(sig)
+                            if len(out) >= max_items:
+                                break
+                        if out:
+                            return out
+                except Exception as exc:
+                    logger.warning("Flippa Apify 采集失败，自动降级 Jina 公开列表抓取: %s", exc)
+
+            # 免费降级：Jina Reader 抓取 Flippa 公开检索页
+            target_pages = list(self.params.get("target_pages") or self.DEFAULT_SEARCH_URLS)
+            all_signals: list[RawSignal] = []
+            seen_urls: set[str] = set()
+            for page_url in target_pages:
+                try:
+                    resp = await client.get(
+                        f"https://r.jina.ai/{page_url}",
+                        headers={"User-Agent": "OpportunityRadar/2.3"},
+                        timeout=35.0,
+                    )
+                    if resp.status_code != 200:
+                        continue
+                    parsed = self._parse_jina_markdown(resp.text, max_items, min_monthly_profit)
+                    for sig in parsed:
+                        u = str(sig.url)
+                        if u not in seen_urls:
+                            seen_urls.add(u)
+                            all_signals.append(sig)
+                        if len(all_signals) >= max_items:
+                            break
+                except Exception as exc:
+                    logger.warning("Flippa 列表页抓取失败 (%s): %s", page_url, exc)
+                if len(all_signals) >= max_items:
+                    break
+            return all_signals

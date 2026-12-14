@@ -23,6 +23,7 @@ import {
   FeedbackBadge,
   FreeCeilingBadge,
   isResonance,
+  OpportunityKindBadge,
   PersonalFitBadge,
   QuadrantBadge,
   ResonanceBadge,
@@ -311,6 +312,7 @@ export default function OpportunityDetailPage() {
         <div className="flex flex-wrap items-center gap-2">
           <ScoreBadge score={opp.total_score} size="lg" />
           <PersonalFitBadge score={opp.personal_fit_score} size="lg" />
+          <OpportunityKindBadge kind={opp.opportunity_kind} />
           <TrackBadge track={opp.opportunity_track} />
           {opp.card_v2_json?.evidence_tier && (
             <EvidenceTierBadge tier={opp.card_v2_json.evidence_tier} />
@@ -433,10 +435,14 @@ export default function OpportunityDetailPage() {
             <div className="rounded-2xl bg-white border border-slate-200 p-5 space-y-5 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
               <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-200">
                 <h2 className="text-sm font-semibold text-slate-900">
-                  v2.0 实战选品决策卡（30 秒看懂可干否）
+                  {opp.opportunity_kind && opp.opportunity_kind !== "tool_product"
+                    ? "v2.3 赚钱思路拆解卡（30 秒看懂钱怎么赚）"
+                    : "v2.3 实战选品决策卡（30 秒看懂可干否）"}
                 </h2>
                 <span className="px-2.5 py-0.5 rounded-md text-[13px] font-medium bg-emerald-50 text-emerald-800 border border-emerald-200">
-                  {opp.card_v2_json.cost_billing_tier === "medium_high_ai_credits"
+                  {opp.opportunity_kind && opp.opportunity_kind !== "tool_product"
+                    ? "💰 赚钱思路评估模式"
+                    : opp.card_v2_json.cost_billing_tier === "medium_high_ai_credits"
                     ? "🪙 预充值 AI 点数包按次扣费"
                     : "⚡ 免费体验 + $5-$19 点数包/买断"}
                 </span>
@@ -451,31 +457,73 @@ export default function OpportunityDetailPage() {
                 </p>
               </div>
 
-              <div className="space-y-2">
-                <div className="text-[13px] font-medium text-slate-600">
-                  2. 网页 3 步画面与收钱卡点
+              {opp.opportunity_kind &&
+              opp.opportunity_kind !== "tool_product" &&
+              opp.card_v2_json.money_play?.how_money_flows ? (
+                <div className="space-y-2.5">
+                  <div className="text-[13px] font-medium text-slate-600">
+                    2. 赚钱闭环 5 要素
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-[13px]">
+                    <div className="p-3 rounded-xl bg-emerald-50/60 border border-emerald-200 space-y-1">
+                      <div className="text-emerald-800 font-semibold">钱怎么来</div>
+                      <div className="text-slate-800 leading-relaxed">
+                        {opp.card_v2_json.money_play.how_money_flows}
+                      </div>
+                    </div>
+                    <div className="p-3 rounded-xl bg-blue-50/60 border border-blue-200 space-y-1">
+                      <div className="text-blue-800 font-semibold">谁已经在赚（收入证据）</div>
+                      <div className="text-slate-800 leading-relaxed">
+                        {opp.card_v2_json.money_play.who_is_earning}
+                      </div>
+                    </div>
+                    <div className="p-3 rounded-xl bg-[#F8FAFC] border border-slate-200 space-y-1">
+                      <div className="text-slate-700 font-semibold">第一周动作</div>
+                      <div className="text-slate-800 leading-relaxed">
+                        {opp.card_v2_json.money_play.first_week_action}
+                      </div>
+                    </div>
+                    <div className="p-3 rounded-xl bg-amber-50/60 border border-amber-200 space-y-1">
+                      <div className="text-amber-900 font-semibold">收入天花板</div>
+                      <div className="text-slate-800 leading-relaxed">
+                        {opp.card_v2_json.money_play.revenue_ceiling}
+                      </div>
+                    </div>
+                  </div>
+                  {opp.card_v2_json.money_play.biggest_risk && (
+                    <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-[13px] text-rose-900 leading-relaxed">
+                      <span className="font-semibold text-rose-800">最大风险：</span>
+                      {opp.card_v2_json.money_play.biggest_risk}
+                    </div>
+                  )}
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-[13px]">
-                  <div className="p-3 rounded-xl bg-[#F8FAFC] border border-slate-200 space-y-1">
-                    <div className="text-slate-600 font-semibold">输入 Input</div>
-                    <div className="text-slate-800 leading-relaxed">
-                      {opp.card_v2_json.workflow_steps.input}
-                    </div>
+              ) : (
+                <div className="space-y-2">
+                  <div className="text-[13px] font-medium text-slate-600">
+                    2. 网页 3 步画面与收钱卡点
                   </div>
-                  <div className="p-3 rounded-xl bg-blue-50/60 border border-blue-200 space-y-1">
-                    <div className="text-blue-800 font-semibold">免费甜头 Hook</div>
-                    <div className="text-slate-800 leading-relaxed">
-                      {opp.card_v2_json.workflow_steps.free_hook}
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-[13px]">
+                    <div className="p-3 rounded-xl bg-[#F8FAFC] border border-slate-200 space-y-1">
+                      <div className="text-slate-600 font-semibold">输入 Input</div>
+                      <div className="text-slate-800 leading-relaxed">
+                        {opp.card_v2_json.workflow_steps.input}
+                      </div>
                     </div>
-                  </div>
-                  <div className="p-3 rounded-xl bg-emerald-50/60 border border-emerald-200 space-y-1">
-                    <div className="text-emerald-800 font-semibold">收钱卡点 Trigger</div>
-                    <div className="text-slate-800 leading-relaxed">
-                      {opp.card_v2_json.workflow_steps.paid_trigger}
+                    <div className="p-3 rounded-xl bg-blue-50/60 border border-blue-200 space-y-1">
+                      <div className="text-blue-800 font-semibold">免费甜头 Hook</div>
+                      <div className="text-slate-800 leading-relaxed">
+                        {opp.card_v2_json.workflow_steps.free_hook}
+                      </div>
+                    </div>
+                    <div className="p-3 rounded-xl bg-emerald-50/60 border border-emerald-200 space-y-1">
+                      <div className="text-emerald-800 font-semibold">收钱卡点 Trigger</div>
+                      <div className="text-slate-800 leading-relaxed">
+                        {opp.card_v2_json.workflow_steps.paid_trigger}
+                      </div>
                     </div>
                   </div>
                 </div>
-              </div>
+              )}
 
               <div className="space-y-2.5">
                 <div className="text-[13px] font-medium text-slate-600">

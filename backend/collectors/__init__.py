@@ -4,7 +4,11 @@ from collections.abc import Callable
 
 from collectors.apify_collector import ApifyCollector
 from collectors.base import BaseCollector, RawSignal
-from collectors.community_collector import HackerNewsCollector, ProductHuntCollector
+from collectors.community_collector import (
+    HackerNewsCollector,
+    HackerNewsRevenueCollector,
+    ProductHuntCollector,
+)
 from collectors.demand_collectors import (
     DiscourseCollector,
     StackExchangeCollector,
@@ -14,11 +18,13 @@ from collectors.reddit_collector import GitHubTrendingCollector, RedditCollector
 from collectors.v2_collectors import (
     AppStoreGrossingCollector,
     CruxBreakoutCollector,
+    FlippaCollector,
     GitHubSearchCollector,
     MicronsCollector,
     TrustMRRCollector,
 )
 from collectors.web_collector import WebCollector
+from collectors.x_collector import XBuildInPublicCollector
 from config.settings import GlobalSourceConfig, Settings, SourceConfig
 
 
@@ -32,8 +38,13 @@ def build_collector(
     collector_type = source_config.collector.lower()
     platform = source_config.platform.lower()
 
+    if platform == "x_buildinpublic":
+        return XBuildInPublicCollector(source_config, global_config, settings, existing_hash_lookup)
+    if platform == "flippa":
+        return FlippaCollector(source_config, global_config, settings, existing_hash_lookup)
+
     if collector_type == "api_rss":
-        if platform == "reddit":
+        if platform in ("reddit", "reddit_income"):
             return RedditCollector(source_config, global_config, settings, existing_hash_lookup)
         if platform == "github":
             return GitHubTrendingCollector(source_config, global_config, settings, existing_hash_lookup)
@@ -49,6 +60,8 @@ def build_collector(
             return CruxBreakoutCollector(source_config, global_config, settings, existing_hash_lookup)
         if platform == "hackernews":
             return HackerNewsCollector(source_config, global_config, settings, existing_hash_lookup)
+        if platform == "hackernews_revenue":
+            return HackerNewsRevenueCollector(source_config, global_config, settings, existing_hash_lookup)
         if platform == "producthunt":
             return ProductHuntCollector(source_config, global_config, settings, existing_hash_lookup)
         if platform == "stackexchange":
@@ -74,9 +87,11 @@ __all__ = [
     "BaseCollector",
     "CruxBreakoutCollector",
     "DiscourseCollector",
+    "FlippaCollector",
     "GitHubSearchCollector",
     "GitHubTrendingCollector",
     "HackerNewsCollector",
+    "HackerNewsRevenueCollector",
     "MicronsCollector",
     "ProductHuntCollector",
     "RawSignal",
@@ -85,5 +100,6 @@ __all__ = [
     "TrustMRRCollector",
     "WebCollector",
     "WordPressSupportCollector",
+    "XBuildInPublicCollector",
     "build_collector",
 ]

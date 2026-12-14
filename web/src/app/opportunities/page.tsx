@@ -19,6 +19,7 @@ import { FeedbackReasonModal } from "@/components/FeedbackReasonModal";
 import {
   FeedbackBadge,
   isResonance,
+  OpportunityKindBadge,
   PersonalFitBadge,
   QuadrantBadge,
   ResonanceBadge,
@@ -41,6 +42,7 @@ import type {
   EvidenceTier,
   FreeCeilingVerdict,
   Opportunity,
+  OpportunityKind,
   OpportunityTrack,
   UserFeedback,
   WorkflowStage,
@@ -52,11 +54,27 @@ const CATEGORIES = [
   "开源/工作流转网页",
   "贵价单点剥离",
   "细分场景工具",
+  "内容/目录变现",
+  "AI产品化服务",
+  "数字资产变现",
+  "收购改造/信息差",
   "微工具/垂直SaaS",
   "浏览器/电商插件",
   "竞品差评平替",
   "开源托管封装",
   "跨市场产品化",
+];
+
+type KindFilterValue = "" | OpportunityKind | "money_plays";
+
+const KIND_TABS: Array<{ value: KindFilterValue; label: string }> = [
+  { value: "", label: "全部形态" },
+  { value: "tool_product", label: "🛠️ 工具产品" },
+  { value: "money_plays", label: "💰 全部赚钱思路" },
+  { value: "content_site", label: "📰 内容/目录站" },
+  { value: "productized_service", label: "🤖 AI产品化服务" },
+  { value: "digital_asset", label: "📦 数字资产" },
+  { value: "acquire_or_arbitrage", label: "♻️ 收购改造" },
 ];
 
 const TRACK_TABS: Array<{ value: "" | OpportunityTrack; label: string }> = [
@@ -73,6 +91,9 @@ const TRACK_TEXT: Record<OpportunityTrack, string> = {
 };
 
 const EVIDENCE_TEXT: Record<EvidenceTier, string> = {
+  verified_web_revenue: "网页真收入",
+  self_reported_revenue: "社区/X自述收入",
+  app_store_revenue: "移动端畅销",
   verified_revenue: "真实收入披露",
   traffic_or_traction: "流量热度佐证",
   inferred_hypothesis: "痛点推理假说",
@@ -111,6 +132,23 @@ function OpportunitiesContent() {
     }
     return "";
   });
+  const [kind, setKind] = useState<KindFilterValue>(() => {
+    const raw = searchParams.get("kind");
+    if (
+      raw === "tool_product" ||
+      raw === "money_plays" ||
+      raw === "content_site" ||
+      raw === "productized_service" ||
+      raw === "digital_asset" ||
+      raw === "acquire_or_arbitrage"
+    ) {
+      return raw;
+    }
+    return "";
+  });
+  const [evidenceTier, setEvidenceTier] = useState(
+    () => searchParams.get("evidence_tier") || ""
+  );
   const [category, setCategory] = useState(() => searchParams.get("category") || "");
   const [feedback, setFeedback] = useState(() => searchParams.get("feedback") || "");
   const [workflowStage, setWorkflowStage] = useState(
@@ -145,6 +183,8 @@ function OpportunitiesContent() {
     if (minScore) qs.set("min_score", minScore);
     if (quadrant) qs.set("quadrant", quadrant);
     if (track) qs.set("track", track);
+    if (kind) qs.set("kind", kind);
+    if (evidenceTier) qs.set("evidence_tier", evidenceTier);
     if (category) qs.set("category", category);
     if (feedback) qs.set("feedback", feedback);
     if (workflowStage) qs.set("stage", workflowStage);
@@ -160,6 +200,8 @@ function OpportunitiesContent() {
     minScore,
     quadrant,
     track,
+    kind,
+    evidenceTier,
     category,
     feedback,
     workflowStage,
@@ -187,6 +229,8 @@ function OpportunitiesContent() {
     if (minScore) count += 1;
     if (quadrant) count += 1;
     if (track) count += 1;
+    if (kind) count += 1;
+    if (evidenceTier) count += 1;
     if (category) count += 1;
     if (feedback) count += 1;
     if (workflowStage) count += 1;
@@ -199,6 +243,8 @@ function OpportunitiesContent() {
     minScore,
     quadrant,
     track,
+    kind,
+    evidenceTier,
     category,
     feedback,
     workflowStage,
@@ -213,6 +259,8 @@ function OpportunitiesContent() {
     setMinScore("");
     setQuadrant("");
     setTrack("");
+    setKind("");
+    setEvidenceTier("");
     setCategory("");
     setFeedback("");
     setWorkflowStage("");
@@ -234,6 +282,8 @@ function OpportunitiesContent() {
           min_score: minScore ? Number(minScore) : undefined,
           quadrant: quadrant || undefined,
           track: track || undefined,
+          kind: kind || undefined,
+          evidence_tier: evidenceTier || undefined,
           category: category || undefined,
           feedback: feedback || undefined,
           workflow_stage: workflowStage || undefined,
@@ -257,6 +307,8 @@ function OpportunitiesContent() {
     minScore,
     quadrant,
     track,
+    kind,
+    evidenceTier,
     category,
     feedback,
     workflowStage,
@@ -395,6 +447,30 @@ function OpportunitiesContent() {
 
       {filtersExpanded && (
         <div className="space-y-3">
+          {/* Opportunity Kind Tabs (v2.3) */}
+          <div className="flex flex-wrap items-center gap-2">
+            {KIND_TABS.map((tab) => {
+              const active = kind === tab.value;
+              return (
+                <button
+                  key={tab.value || "all-kind"}
+                  type="button"
+                  onClick={() => {
+                    setKind(tab.value);
+                    setPage(0);
+                  }}
+                  className={`px-3.5 py-1.5 rounded-xl text-[13px] font-medium border transition-colors ${
+                    active
+                      ? "bg-emerald-50 text-emerald-800 border-emerald-300 font-semibold"
+                      : "bg-white text-slate-600 border-slate-200 hover:text-slate-900 hover:border-slate-300"
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
+          </div>
+
           {/* Track Tabs */}
           <div className="flex flex-wrap items-center gap-2">
             {TRACK_TABS.map((tab) => {
@@ -490,6 +566,22 @@ function OpportunitiesContent() {
                   <option value="market_only">📈 市场好·适配弱</option>
                   <option value="niche_fit">🧩 贴合我·偏小众</option>
                   <option value="skip">⏸️ 双低观望</option>
+                </select>
+
+                <select
+                  value={evidenceTier}
+                  onChange={(e) => {
+                    setEvidenceTier(e.target.value);
+                    setPage(0);
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-[#F8FAFC] border border-slate-200 text-[13px] text-slate-800"
+                >
+                  <option value="">全部证据等级</option>
+                  <option value="verified_web_revenue">🟢 网页真收入核验</option>
+                  <option value="self_reported_revenue">🔵 社区/X自述收入</option>
+                  <option value="app_store_revenue">🟣 移动端畅销佐证</option>
+                  <option value="traffic_or_traction">🟡 流量热度佐证</option>
+                  <option value="inferred_hypothesis">🟠 纯推测假设</option>
                 </select>
 
                 <select
@@ -638,6 +730,9 @@ function OpportunitiesContent() {
                       )}
                     </div>
                     <div className="flex flex-wrap justify-end gap-1.5">
+                      {opp.opportunity_kind && opp.opportunity_kind !== "tool_product" && (
+                        <OpportunityKindBadge kind={opp.opportunity_kind} />
+                      )}
                       <QuadrantBadge quadrant={opp.quadrant} />
                       {isResonance(opp.mention_count, opp.source_platforms) && (
                         <ResonanceBadge />

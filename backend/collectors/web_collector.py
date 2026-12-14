@@ -57,6 +57,46 @@ DEFAULT_SKIP_URL_PATTERNS = (
     "mailto:",
 )
 
+BLOCKED_DETAIL_MARKERS = (
+    "just a moment...",
+    "performing security verification",
+    "enable javascript and cookies to continue",
+    "checking your browser before accessing",
+    "verify you are human",
+    "warning: this page maybe requiring captcha",
+    "attention required! | cloudflare",
+    "access denied",
+    "403 forbidden",
+)
+
+
+def _is_blocked_detail_markdown(markdown: str) -> bool:
+    """检测详情页是否命中 Cloudflare/CAPTCHA/404 拦截页，避免把垃圾验证页写入信号库。"""
+    cleaned = (markdown or "").strip()
+    if not cleaned:
+        return True
+    low = cleaned.lower()
+    if any(marker in low for marker in BLOCKED_DETAIL_MARKERS):
+        return True
+    # 短小 404/错误页
+    if len(cleaned) < 500 and any(
+        tok in low for tok in ("404 not found", "page not found", "error 404", "this page could not be found")
+    ):
+        return True
+    return False
+
+
+def _meaningful_markdown_length(markdown: str) -> int:
+    """去除图片、纯链接与模板头后估算有效正文长度，防止只有 Logo+名称的空壳信号。"""
+    if not markdown:
+        return 0
+    text = INLINE_IMG_RE.sub(" ", markdown)
+    text = re.sub(r"https?://\S+", " ", text)
+    text = re.sub(r"^(?:Title|URL|URL Source|Source Page|Markdown Content)\s*:.*$", " ", text, flags=re.I | re.M)
+    text = re.sub(r"[\[\]\(\)#*_>`|~-]+", " ", text)
+    text = re.sub(r"\s+", " ", text).strip()
+    return len(text)
+
 
 class WebCollector(BaseCollector):
     """Tier B：网页正文提取采集器（支持去重后二级详情下钻；优先 Firecrawl，未配 Key 自动降级 Jina Reader）。"""
@@ -284,23 +324,48 @@ class WebCollector(BaseCollector):
 
             signals: list[RawSignal] = []
             drilled_count = 0
+            detail_attempts = 0
+            require_detail_success = bool(self.params.get("require_detail_success", False))
+            skip_blocked_pages = bool(self.params.get("skip_blocked_pages", True))
+            min_detail_chars = int(self.params.get("min_detail_chars", 0))
+            max_detail_attempts = max(max_detail_pages, int(self.params.get("max_detail_attempts", max_detail_pages * 2)))
 
             for entry in raw_entries[:max_items]:
                 content = entry["content"]
                 drilled_down = False
                 extractor = entry.get("extractor", "unknown")
 
-                if (
+                should_attempt_drill = (
                     drill_down
                     and not entry.get("is_digest_fallback")
                     and drilled_count < max_detail_pages
-                ):
-                    if drilled_count > 0:
+                    and detail_attempts < max_detail_attempts
+                )
+
+                if should_attempt_drill:
+                    if detail_attempts > 0:
                         await asyncio.sleep(0.3)
+                    detail_attempts += 1
                     try:
                         detail_md, detail_provider = await self._scrape_markdown(
                             client, entry["url"], disable_firecrawl=firecrawl_tripped
                         )
+                        if skip_blocked_pages and _is_blocked_detail_markdown(detail_md):
+                            logger.info(
+                                "WebCollector %s 跳过反爬/验证/空详情页: %s",
+                                self.source_name,
+                                entry["url"],
+                            )
+                            continue
+                        if min_detail_chars > 0 and _meaningful_markdown_length(detail_md) < min_detail_chars:
+                            logger.info(
+                                "WebCollector %s 跳过正文过短详情页 (%d < %d): %s",
+                                self.source_name,
+                                _meaningful_markdown_length(detail_md),
+                                min_detail_chars,
+                                entry["url"],
+                            )
+                            continue
                         if detail_md and detail_md.strip():
                             content = (
                                 f"Title: {entry['title']}\n"
@@ -310,14 +375,22 @@ class WebCollector(BaseCollector):
                             )
                             extractor = detail_provider
                             drilled_down = True
-                        drilled_count += 1
+                            drilled_count += 1
+                        elif require_detail_success:
+                            continue
                     except Exception as exc:
                         logger.warning(
-                            "详情页 %s 二级下钻失败（降级保留列表上下文）: %s",
+                            "详情页 %s 二级下钻失败%s: %s",
                             entry["url"],
+                            "（按配置跳过）" if require_detail_success else "（降级保留列表上下文）",
                             exc,
                         )
+                        if require_detail_success:
+                            continue
                         drilled_count += 1
+                elif require_detail_success and drill_down and not entry.get("is_digest_fallback"):
+                    # 超过详情页配额后不再把仅含名称/Logo 的列表碎片入库
+                    break
 
                 signals.append(
                     RawSignal(

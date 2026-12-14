@@ -189,6 +189,10 @@ def test_load_sources_config() -> None:
     assert enabled == {
         "trustmrr_verified_tools",
         "microns_profitable_microsaas",
+        "flippa_verified_sites",
+        "reddit_income_cases",
+        "hackernews_revenue_threads",
+        "x_buildinpublic_revenue",
         "appstore_grossing_tools",
         "crux_monthly_breakouts",
         "uneed_daily_tools",
@@ -205,6 +209,7 @@ def test_load_sources_config() -> None:
     assert roles["producthunt_daily_launches"] == "demand"
     assert roles["trustmrr_verified_tools"] == "demand"
     assert roles["stackexchange_software_recs"] == "demand"
+    assert roles["crux_monthly_breakouts"] == "validation"
 
 
 def test_reddit_arctic_shift_post_parsing() -> None:

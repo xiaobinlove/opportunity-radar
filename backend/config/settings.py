@@ -72,6 +72,7 @@ class Settings(BaseSettings):
     trustmrr_token: str = ""
     producthunt_token: str = ""
     github_token: str = ""
+    x_bearer_token: str = ""
     serper_api_key: str = ""
     crux_cache_dir: str = ""
     enable_crux_lookup: bool = True

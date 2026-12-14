@@ -1,6 +1,7 @@
 import type {
   EvidenceTier,
   FreeCeilingVerdict,
+  OpportunityKind,
   OpportunityQuadrant,
   OpportunityTrack,
   UserFeedback,
@@ -139,7 +140,60 @@ export function TrackBadge({
   );
 }
 
+const KIND_META: Record<OpportunityKind, { label: string; cls: string }> = {
+  tool_product: {
+    label: "🛠️ 工具产品",
+    cls: "bg-blue-50 text-blue-800 border-blue-200",
+  },
+  content_site: {
+    label: "📰 内容/目录站",
+    cls: "bg-amber-50 text-amber-800 border-amber-200",
+  },
+  productized_service: {
+    label: "🤖 AI产品化服务",
+    cls: "bg-violet-50 text-violet-800 border-violet-200",
+  },
+  digital_asset: {
+    label: "📦 数字资产",
+    cls: "bg-teal-50 text-teal-800 border-teal-200",
+  },
+  acquire_or_arbitrage: {
+    label: "♻️ 收购改造/信息差",
+    cls: "bg-emerald-50 text-emerald-800 border-emerald-200",
+  },
+};
+
+export function OpportunityKindBadge({
+  kind,
+}: {
+  kind: OpportunityKind | null | undefined;
+}) {
+  if (!kind) return null;
+  const meta = KIND_META[kind];
+  if (!meta) return null;
+  return (
+    <span
+      className={`inline-flex items-center px-2 py-0.5 rounded-md text-[13px] font-medium border ${meta.cls}`}
+      title="机会商业形态"
+    >
+      {meta.label}
+    </span>
+  );
+}
+
 const EVIDENCE_TIER_META: Record<EvidenceTier, { label: string; cls: string }> = {
+  verified_web_revenue: {
+    label: "🟢 网页真收入核验",
+    cls: "bg-emerald-50 text-emerald-800 border-emerald-200",
+  },
+  self_reported_revenue: {
+    label: "🔵 社区/X自述收入",
+    cls: "bg-sky-50 text-sky-800 border-sky-200",
+  },
+  app_store_revenue: {
+    label: "🟣 移动端畅销佐证",
+    cls: "bg-purple-50 text-purple-800 border-purple-200",
+  },
   verified_revenue: {
     label: "🟢 真实收入披露",
     cls: "bg-emerald-50 text-emerald-800 border-emerald-200",
