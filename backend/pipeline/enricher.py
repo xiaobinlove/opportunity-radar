@@ -339,7 +339,100 @@ def extract_candidate_keywords(
     return picked
 
 
-async def fetch_dataforseo_search_volumes(
+DATAFORSEO_BATCH_COST_ESTIMATE_USD = 0.09
+DATAFORSEO_MIN_BALANCE_USD = 0.10
+DATAFORSEO_LOW_BALANCE_WARN_USD = 0.50
+
+
+async def fetch_dataforseo_balance(
+    *,
+    login: str,
+    password: str,
+    client: httpx.AsyncClient | None = None,
+    timeout: float = 6.0,
+) -> dict[str, Any]:
+    """
+    调用 DataForSEO 免费的 /v3/appendix/user_data 接口（cost = $0）查询实时账户余额与预计剩余轮数。
+    返回 {ok, balance_usd, estimated_runs_left, balance_status, error}。
+    """
+    clean_login = (login or "").strip()
+    clean_password = (password or "").strip()
+    if not clean_login or not clean_password:
+        return {
+            "ok": False,
+            "balance_usd": None,
+            "estimated_runs_left": None,
+            "balance_status": "unconfigured",
+            "error": "未配置凭证",
+        }
+
+    owns_client = client is None
+    http_client = client or httpx.AsyncClient(timeout=timeout)
+    try:
+        resp = await http_client.get(
+            "https://api.dataforseo.com/v3/appendix/user_data",
+            auth=(clean_login, clean_password),
+            timeout=timeout,
+        )
+        if resp.status_code != 200:
+            return {
+                "ok": False,
+                "balance_usd": None,
+                "estimated_runs_left": None,
+                "balance_status": "unknown",
+                "error": f"HTTP {resp.status_code}",
+            }
+        payload = resp.json()
+        if int(payload.get("status_code") or 0) != 20000:
+            return {
+                "ok": False,
+                "balance_usd": None,
+                "estimated_runs_left": None,
+                "balance_status": "unknown",
+                "error": str(payload.get("status_message") or "API 状态异常"),
+            }
+        tasks = payload.get("tasks") or []
+        result = ((tasks[0].get("result") or [{}])[0] if tasks and isinstance(tasks[0], dict) else {}) or {}
+        money = result.get("money") if isinstance(result.get("money"), dict) else {}
+        raw_bal = money.get("balance")
+        if raw_bal is None:
+            return {
+                "ok": False,
+                "balance_usd": None,
+                "estimated_runs_left": None,
+                "balance_status": "unknown",
+                "error": "响应未包含余额字段",
+            }
+        balance = round(float(raw_bal), 4)
+        runs_left = max(0, int(balance // DATAFORSEO_BATCH_COST_ESTIMATE_USD))
+        if balance < DATAFORSEO_MIN_BALANCE_USD:
+            bal_status = "exhausted"
+        elif balance < DATAFORSEO_LOW_BALANCE_WARN_USD:
+            bal_status = "low"
+        else:
+            bal_status = "ok"
+        return {
+            "ok": True,
+            "balance_usd": balance,
+            "estimated_runs_left": runs_left,
+            "balance_status": bal_status,
+            "error": None,
+        }
+    except Exception as exc:
+        logger.warning("查询 DataForSEO 余额异常: %s", exc)
+        return {
+            "ok": False,
+            "balance_usd": None,
+            "estimated_runs_left": None,
+            "balance_status": "unknown",
+            "error": str(exc)[:160],
+        }
+    finally:
+        if owns_client:
+            await http_client.aclose()
+
+
+async def fetch_dataforseo_search_volumes_detailed(
     keywords: list[str],
     *,
     login: str,
@@ -347,15 +440,22 @@ async def fetch_dataforseo_search_volumes(
     location_code: int = 2840,
     language_code: str = "en",
     client: httpx.AsyncClient | None = None,
-) -> tuple[dict[str, dict[str, Any]], float]:
+) -> dict[str, Any]:
     """
-    批量调用 DataForSEO Google Ads Search Volume Live API（整批候选合并为 1 次 HTTP 请求，~$0.09/轮）。
-    返回 (lowercase_keyword -> {keyword, search_volume, competition, competition_index, cpc}, api_cost_usd)。
+    批量调用 DataForSEO Google Ads Search Volume Live API（带完整 fail-visible 错误归因）。
+    返回 {ok, results, cost_usd, error_reason, error_detail, status_code}。
     """
     clean_login = (login or "").strip()
     clean_password = (password or "").strip()
     if not clean_login or not clean_password:
-        return {}, 0.0
+        return {
+            "ok": False,
+            "results": {},
+            "cost_usd": 0.0,
+            "error_reason": "unconfigured",
+            "error_detail": "未配置 DATAFORSEO_LOGIN / DATAFORSEO_PASSWORD",
+            "status_code": None,
+        }
 
     deduped: list[str] = []
     seen: set[str] = set()
@@ -371,7 +471,14 @@ async def fetch_dataforseo_search_volumes(
             break
 
     if not deduped:
-        return {}, 0.0
+        return {
+            "ok": True,
+            "results": {},
+            "cost_usd": 0.0,
+            "error_reason": None,
+            "error_detail": None,
+            "status_code": 20000,
+        }
 
     owns_client = client is None
     http_client = client or httpx.AsyncClient(timeout=25.0)
@@ -388,24 +495,92 @@ async def fetch_dataforseo_search_volumes(
             ],
             timeout=25.0,
         )
+        if resp.status_code == 402:
+            detail = f"HTTP 402 Payment Required: {resp.text[:180]}"
+            logger.warning("DataForSEO 余额不足 (%s)", detail)
+            return {
+                "ok": False,
+                "results": {},
+                "cost_usd": 0.0,
+                "error_reason": "insufficient_balance",
+                "error_detail": detail,
+                "status_code": 402,
+            }
+        if resp.status_code in (401, 403):
+            detail = f"HTTP {resp.status_code} 鉴权失败: {resp.text[:180]}"
+            logger.warning("DataForSEO 鉴权失败 (%s)", detail)
+            return {
+                "ok": False,
+                "results": {},
+                "cost_usd": 0.0,
+                "error_reason": "auth_failed",
+                "error_detail": detail,
+                "status_code": resp.status_code,
+            }
         if resp.status_code != 200:
-            logger.warning("DataForSEO 查量返回 HTTP %s: %s", resp.status_code, resp.text[:200])
-            return {}, 0.0
+            detail = f"HTTP {resp.status_code}: {resp.text[:180]}"
+            logger.warning("DataForSEO 查量返回异常: %s", detail)
+            return {
+                "ok": False,
+                "results": {},
+                "cost_usd": 0.0,
+                "error_reason": "api_error",
+                "error_detail": detail,
+                "status_code": resp.status_code,
+            }
+
         payload = resp.json()
-        cost = float(payload.get("cost") or 0.0)
-        if int(payload.get("status_code") or 0) != 20000:
-            logger.warning(
-                "DataForSEO 查量业务状态异常 (%s): %s",
-                payload.get("status_code"),
-                payload.get("status_message"),
-            )
-            return {}, cost
+        cost = round(float(payload.get("cost") or 0.0), 4)
+        top_status = int(payload.get("status_code") or 0)
+        top_msg = str(payload.get("status_message") or "")
+        if top_status in (40200, 40201, 40202) or "payment required" in top_msg.lower() or "insufficient" in top_msg.lower():
+            logger.warning("DataForSEO 业务状态余额不足 (%s): %s", top_status, top_msg)
+            return {
+                "ok": False,
+                "results": {},
+                "cost_usd": cost,
+                "error_reason": "insufficient_balance",
+                "error_detail": f"DataForSEO {top_status}: {top_msg}",
+                "status_code": top_status,
+            }
+        if top_status != 20000:
+            logger.warning("DataForSEO 查量业务状态异常 (%s): %s", top_status, top_msg)
+            return {
+                "ok": False,
+                "results": {},
+                "cost_usd": cost,
+                "error_reason": "api_error",
+                "error_detail": f"DataForSEO {top_status}: {top_msg}",
+                "status_code": top_status,
+            }
 
         result_map: dict[str, dict[str, Any]] = {}
         tasks = payload.get("tasks") or []
         for task in tasks:
             if not isinstance(task, dict):
                 continue
+            t_status = int(task.get("status_code") or 20000)
+            t_msg = str(task.get("status_message") or "")
+            if t_status in (40200, 40201, 40202) or "payment required" in t_msg.lower():
+                logger.warning("DataForSEO Task 余额不足 (%s): %s", t_status, t_msg)
+                return {
+                    "ok": False,
+                    "results": {},
+                    "cost_usd": cost,
+                    "error_reason": "insufficient_balance",
+                    "error_detail": f"DataForSEO task {t_status}: {t_msg}",
+                    "status_code": t_status,
+                }
+            if t_status != 20000:
+                logger.warning("DataForSEO Task 异常 (%s): %s", t_status, t_msg)
+                return {
+                    "ok": False,
+                    "results": {},
+                    "cost_usd": cost,
+                    "error_reason": "api_error",
+                    "error_detail": f"DataForSEO task {t_status}: {t_msg}",
+                    "status_code": t_status,
+                }
             for item in task.get("result") or []:
                 if not isinstance(item, dict):
                     continue
@@ -430,13 +605,48 @@ async def fetch_dataforseo_search_volumes(
             sum(1 for v in result_map.values() if (v.get("search_volume") or 0) > 0),
             cost,
         )
-        return result_map, round(cost, 4)
+        return {
+            "ok": True,
+            "results": result_map,
+            "cost_usd": cost,
+            "error_reason": None,
+            "error_detail": None,
+            "status_code": 20000,
+        }
     except Exception as exc:
-        logger.warning("DataForSEO 批量查量异常（已降级跳过）: %s", exc)
-        return {}, 0.0
+        logger.warning("DataForSEO 批量查量网络/解析异常（触发 fail-closed 保守封顶）: %s", exc)
+        return {
+            "ok": False,
+            "results": {},
+            "cost_usd": 0.0,
+            "error_reason": "network_error",
+            "error_detail": str(exc)[:200],
+            "status_code": None,
+        }
     finally:
         if owns_client:
             await http_client.aclose()
+
+
+async def fetch_dataforseo_search_volumes(
+    keywords: list[str],
+    *,
+    login: str,
+    password: str,
+    location_code: int = 2840,
+    language_code: str = "en",
+    client: httpx.AsyncClient | None = None,
+) -> tuple[dict[str, dict[str, Any]], float]:
+    """向后兼容封装：返回 (result_map, cost_usd)。"""
+    res = await fetch_dataforseo_search_volumes_detailed(
+        keywords,
+        login=login,
+        password=password,
+        location_code=location_code,
+        language_code=language_code,
+        client=client,
+    )
+    return dict(res.get("results") or {}), float(res.get("cost_usd") or 0.0)
 
 
 def build_search_volume_summary(
@@ -444,8 +654,22 @@ def build_search_volume_summary(
     search_volume_lookup: dict[str, dict[str, Any]] | None,
     *,
     dataforseo_enabled: bool = False,
+    dataforseo_error: str | None = None,
+    dataforseo_error_detail: str | None = None,
 ) -> dict[str, Any]:
-    """将 DataForSEO 批量查量结果映射到单个候选信号，并产出确定性量级判定。"""
+    """将 DataForSEO 批量查量结果映射到单个候选信号，并产出确定性量级判定（失败时 fail-closed 标为 unverified_degraded）。"""
+    if dataforseo_enabled and dataforseo_error:
+        return {
+            "provider": "dataforseo_error",
+            "queried_keywords": list(candidate_keywords),
+            "items": [],
+            "max_monthly_volume": None,
+            "total_monthly_volume": 0,
+            "any_volume_found": False,
+            "verdict": "unverified_degraded",
+            "error_reason": dataforseo_error,
+            "error_detail": dataforseo_error_detail or "",
+        }
     if not dataforseo_enabled or search_volume_lookup is None:
         return {
             "provider": "disabled",
@@ -1093,6 +1317,44 @@ def _extract_product_domain(signal: dict[str, Any]) -> str:
     return ""
 
 
+def build_failed_enrichment_payload(
+    signal: dict[str, Any],
+    error_message: str,
+    *,
+    triage_keywords: list[str] | None = None,
+    dataforseo_enabled: bool = False,
+    dataforseo_error: str | None = None,
+    dataforseo_error_detail: str | None = None,
+) -> dict[str, Any]:
+    """当 Pre-score Enrichment 异常失败时构造显式 fail-visible 负载（绝不静默存 None）。"""
+    candidate_keywords = extract_candidate_keywords(
+        signal, "", triage_keywords=triage_keywords, max_keywords=3
+    )
+    sv = build_search_volume_summary(
+        candidate_keywords,
+        None,
+        dataforseo_enabled=dataforseo_enabled,
+        dataforseo_error=dataforseo_error or ("enrichment_exception" if dataforseo_enabled else None),
+        dataforseo_error_detail=dataforseo_error_detail or error_message,
+    )
+    return {
+        "enrichment_status": "failed",
+        "enrichment_error": str(error_message or "unknown_error")[:240],
+        "query": candidate_keywords[0] if candidate_keywords else "",
+        "candidate_keywords": candidate_keywords,
+        "search_volume": sv,
+        "autocomplete_suggestions": [],
+        "github_repos": [],
+        "market_competitors": [],
+        "free_alternatives": [],
+        "free_alternatives_probed": [],
+        "competitor_pricing": [],
+        "revenue_proof": build_revenue_proof_summary(signal, [], None),
+        "crux_traffic": None,
+        "verified": False,
+    }
+
+
 async def enrich_candidate_signal(
     signal: dict[str, Any],
     core_evidence: str = "",
@@ -1106,6 +1368,8 @@ async def enrich_candidate_signal(
     triage_keywords: list[str] | None = None,
     search_volume_lookup: dict[str, dict[str, Any]] | None = None,
     dataforseo_enabled: bool = False,
+    dataforseo_error: str | None = None,
+    dataforseo_error_detail: str | None = None,
 ) -> dict[str, Any]:
     """打分前轻量外部事实检索（搜索联想 + DataForSEO 真实搜索量 + GitHub 开源替代 + Serper/DDG 市场竞品 + 免费替代品页面实测 + CrUX 流量 + 竞品定价墙与收入核验）。"""
     query = extract_search_query(signal, core_evidence, triage_keywords=triage_keywords)
@@ -1116,6 +1380,8 @@ async def enrich_candidate_signal(
         candidate_keywords,
         search_volume_lookup,
         dataforseo_enabled=dataforseo_enabled,
+        dataforseo_error=dataforseo_error,
+        dataforseo_error_detail=dataforseo_error_detail,
     )
     target_domain = _extract_product_domain(signal) if enable_crux else ""
     meta = signal.get("engagement_meta") if isinstance(signal.get("engagement_meta"), dict) else {}
@@ -1126,6 +1392,8 @@ async def enrich_candidate_signal(
 
     if not query and not target_domain and not has_direct_meta:
         return {
+            "enrichment_status": "degraded" if dataforseo_error else "ok",
+            "enrichment_error": dataforseo_error_detail if dataforseo_error else None,
             "query": "",
             "candidate_keywords": candidate_keywords,
             "search_volume": search_volume_summary,
@@ -1214,7 +1482,20 @@ async def enrich_candidate_signal(
         comp_pricing, free_probed = await asyncio.gather(_probe_pricing(), _probe_free())
 
         revenue_proof = build_revenue_proof_summary(signal, comp_pricing, crux_info)
+        verified_flag = bool(
+            ac
+            or gh
+            or comp
+            or free_alt
+            or crux_info
+            or comp_pricing
+            or has_direct_meta
+            or search_volume_summary.get("any_volume_found")
+        )
+        enrichment_status = "degraded" if dataforseo_error else "ok"
         return {
+            "enrichment_status": enrichment_status,
+            "enrichment_error": dataforseo_error_detail if dataforseo_error else None,
             "query": query,
             "candidate_keywords": candidate_keywords,
             "search_volume": search_volume_summary,
@@ -1227,16 +1508,7 @@ async def enrich_candidate_signal(
             "revenue_proof": revenue_proof,
             "crux_traffic": crux_info,
             "search_provider": "serper" if serper_api_key.strip() else "duckduckgo",
-            "verified": bool(
-                ac
-                or gh
-                or comp
-                or free_alt
-                or crux_info
-                or comp_pricing
-                or has_direct_meta
-                or search_volume_summary.get("any_volume_found")
-            ),
+            "verified": verified_flag,
         }
     finally:
         if owns_client:
@@ -1245,7 +1517,18 @@ async def enrich_candidate_signal(
 
 def format_enrichment_for_scorer(enrichment: dict[str, Any] | None) -> str:
     """将打分前外部检索事实格式化为注入 Scorer Prompt 的参考区块。"""
-    if not isinstance(enrichment, dict) or not enrichment.get("verified"):
+    if isinstance(enrichment, dict) and enrichment.get("enrichment_status") == "failed":
+        err_txt = str(enrichment.get("enrichment_error") or "外部核验异常")
+        return (
+            "\n# 打分前外部事实参考（Pre-score Enrichment · ⚠️ 核验失败降级）\n"
+            f"- ⚠️ 本条外部事实检索异常失败（{err_txt}），未获取到免费竞品、真实月搜索量与定价墙数据；"
+            "系统已启用 fail-closed 保守封顶护栏（`cold_start_clarity ≤ 18` 且总分 `≤ 69`），禁止在缺失外部核验时给出虚高评分。\n"
+        )
+
+    if not isinstance(enrichment, dict) or (
+        not enrichment.get("verified")
+        and (enrichment.get("search_volume") or {}).get("provider") != "dataforseo_error"
+    ):
         return (
             "\n# 打分前外部事实参考（Pre-score Enrichment）\n"
             "- 当前外部轻量检索未返回直接竞品收入、定价墙、CrUX 流量或搜索联想词；填写 `benchmarks` 与 `cold_start_pack.search_keywords` 时，"
@@ -1261,7 +1544,17 @@ def format_enrichment_for_scorer(enrichment: dict[str, Any] | None) -> str:
         lines.append(f"- 💰 竞品收入与付费墙核验结论（{rev_proof.get('level', 'unknown')}）：{rev_proof['summary']}")
 
     sv = enrichment.get("search_volume")
-    if isinstance(sv, dict) and sv.get("provider") == "dataforseo":
+    if isinstance(sv, dict) and sv.get("provider") == "dataforseo_error":
+        reason_label = (
+            "账户余额不足"
+            if sv.get("error_reason") == "insufficient_balance"
+            else str(sv.get("error_reason") or "接口异常")
+        )
+        lines.append(
+            f"- ⚠️ DataForSEO 真实搜索量核验降级（{reason_label}：{sv.get('error_detail', '')}）——"
+            "系统已启用 fail-closed 护栏，强制将 `cold_start_clarity` 封顶 ≤18/35，禁止无锚点脑补高冷启动分！"
+        )
+    elif isinstance(sv, dict) and sv.get("provider") == "dataforseo":
         sv_items = sv.get("items") or []
         sv_parts: list[str] = []
         for item in sv_items[:4]:

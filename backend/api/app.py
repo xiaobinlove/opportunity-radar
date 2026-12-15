@@ -65,6 +65,7 @@ from config.settings import (
     load_sources_config,
 )
 from db.repository import BaseRepository, create_repository
+from pipeline.enricher import fetch_dataforseo_balance
 from pipeline.llm_client import LLMClient, normalize_openai_base_url
 
 logger = logging.getLogger("opportunity_radar.api")
@@ -887,17 +888,35 @@ def create_app(
         repo.upsert_app_setting("scheduler", scheduler.export_config())
         return updated
 
-    def _build_enrichment_status_payload(cfg: Settings) -> dict[str, Any]:
+    async def _build_enrichment_status_payload(
+        cfg: Settings, *, include_balance: bool = False
+    ) -> dict[str, Any]:
         login = cfg.dataforseo_login.strip()
         masked_login = (
             f"{login[:4]}***{login[-3:]}" if len(login) >= 8 else ("***" if login else "")
         )
+        bal_info: dict[str, Any] = {
+            "balance_usd": None,
+            "estimated_runs_left": None,
+            "balance_status": "unconfigured" if not cfg.has_dataforseo else "unknown",
+            "error": None,
+        }
+        if include_balance and cfg.has_dataforseo:
+            bal_info = await fetch_dataforseo_balance(
+                login=cfg.dataforseo_login,
+                password=cfg.dataforseo_password,
+                timeout=4.0,
+            )
         return {
             "enable_dataforseo": bool(cfg.enable_dataforseo),
             "dataforseo_configured": cfg.has_dataforseo,
             "dataforseo_login_masked": masked_login,
             "dataforseo_location_code": int(cfg.dataforseo_location_code),
             "dataforseo_language_code": str(cfg.dataforseo_language_code),
+            "dataforseo_balance_usd": bal_info.get("balance_usd"),
+            "dataforseo_estimated_runs_left": bal_info.get("estimated_runs_left"),
+            "dataforseo_balance_status": bal_info.get("balance_status", "unknown"),
+            "dataforseo_balance_error": bal_info.get("error"),
             "enable_pre_score_enrichment": bool(cfg.enable_pre_score_enrichment),
             "enrichment_max_candidates": int(cfg.enrichment_max_candidates),
             "serper_configured": bool(cfg.serper_api_key.strip()),
@@ -905,13 +924,13 @@ def create_app(
         }
 
     @application.get("/api/enrichment", dependencies=[Depends(verify_api_token)])
-    def get_enrichment_config(
+    async def get_enrichment_config(
         cfg: Settings = Depends(get_app_settings),
     ) -> dict[str, Any]:
-        return _build_enrichment_status_payload(cfg)
+        return await _build_enrichment_status_payload(cfg, include_balance=True)
 
     @application.patch("/api/enrichment", dependencies=[Depends(verify_api_token)])
-    def update_enrichment_config(
+    async def update_enrichment_config(
         payload: EnrichmentConfigUpdateRequest,
         repo: BaseRepository = Depends(get_repository),
         cfg: Settings = Depends(get_app_settings),
@@ -936,7 +955,7 @@ def create_app(
                 "dataforseo_language_code": cfg.dataforseo_language_code,
             },
         )
-        return _build_enrichment_status_payload(cfg)
+        return await _build_enrichment_status_payload(cfg, include_balance=True)
 
     @application.get("/api/llm", dependencies=[Depends(verify_api_token)])
     def get_llm_config(

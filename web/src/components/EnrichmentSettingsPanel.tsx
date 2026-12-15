@@ -97,11 +97,28 @@ export function EnrichmentSettingsPanel({
             >
               {config.enable_dataforseo ? "已开启" : "已关闭"}
             </span>
+            {config.dataforseo_configured &&
+              typeof config.dataforseo_balance_usd === "number" && (
+                <span
+                  className={`px-2 py-0.5 rounded-full text-xs font-medium border tabular-nums ${
+                    config.dataforseo_balance_status === "exhausted"
+                      ? "bg-rose-50 text-rose-700 border-rose-200"
+                      : config.dataforseo_balance_status === "low"
+                      ? "bg-amber-50 text-amber-800 border-amber-200"
+                      : "bg-blue-50 text-blue-700 border-blue-200"
+                  }`}
+                >
+                  余额 ${config.dataforseo_balance_usd.toFixed(2)} · 约剩{" "}
+                  {config.dataforseo_estimated_runs_left ?? 0} 轮
+                </span>
+              )}
           </div>
           <p className="text-[13px] text-slate-500">
             开启后，阶段 2 深评前会把整批候选的英文任务词合并为{" "}
             <span className="font-medium text-slate-700">1 次批量请求</span>
-            查询美国 Google 月搜索量与 CPC（约 $0.09/轮）；若核心词全无量（null/0），系统自动把冷启动分封顶 ≤18/35，杜绝脑补高分。
+            查询美国 Google 月搜索量与 CPC（约 $0.09/轮）；若核心词全无量（null/0）或余额耗尽/接口异常，系统启用{" "}
+            <span className="font-medium text-slate-700">fail-closed 保守封顶</span>
+            （冷启动 ≤18/35），绝不悄悄退回无锚点脑补打分。
           </p>
         </div>
 
@@ -140,10 +157,13 @@ export function EnrichmentSettingsPanel({
             <ShieldAlert className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
           )}
           <div className="space-y-0.5">
-            <div className="font-medium text-slate-800">DataForSEO 凭证</div>
+            <div className="font-medium text-slate-800">DataForSEO 凭证与余额</div>
             <div className="text-xs text-slate-500">
               {config.dataforseo_configured
-                ? `已配置 (${config.dataforseo_login_masked}) · 区域 ${config.dataforseo_location_code}/${config.dataforseo_language_code}`
+                ? `已配置 (${config.dataforseo_login_masked}) · 区域 ${config.dataforseo_location_code}/${config.dataforseo_language_code}` +
+                  (typeof config.dataforseo_balance_usd === "number"
+                    ? ` · 余额 $${config.dataforseo_balance_usd.toFixed(2)}`
+                    : "")
                 : "未配置 DATAFORSEO_LOGIN / PASSWORD"}
             </div>
           </div>

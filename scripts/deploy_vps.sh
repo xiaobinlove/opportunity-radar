@@ -80,7 +80,7 @@ if [[ "$SERVICE" != "all" && "$SERVICE" != "web" && "$SERVICE" != "api" && "$SER
   exit 1
 fi
 
-APP_VERSION="2.4.0"
+APP_VERSION="2.4.1"
 if [[ -f "$ROOT_DIR/VERSION" ]]; then
   APP_VERSION="$(tr -d '[:space:]' < "$ROOT_DIR/VERSION")"
 fi

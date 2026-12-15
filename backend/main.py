@@ -804,6 +804,7 @@ async def run_pipeline(
                 )
             opp_embeddings: dict[str, list[float]] = {}
             enrichment_costs: list[float] = []
+            enrichment_telemetry: dict[str, Any] = {}
             created_opps, _ = await run_deep_scoring(
                 novel_candidates,
                 repository,
@@ -811,10 +812,36 @@ async def run_pipeline(
                 settings,
                 embeddings_out=opp_embeddings,
                 enrichment_cost_out=enrichment_costs,
+                enrichment_telemetry_out=enrichment_telemetry,
             )
             stats["scored"] = len(created_opps)
             enrichment_cost_usd = round(sum(enrichment_costs), 4)
             llm_cost_usd = float(llm_client.usage_stats.get("estimated_cost_usd") or 0.0)
+            if enrichment_telemetry:
+                stats["enrichment_failed_count"] = int(
+                    enrichment_telemetry.get("enrichment_failed_count") or 0
+                )
+                if enrichment_telemetry.get("dataforseo_balance_usd") is not None:
+                    stats["dataforseo_balance_usd"] = enrichment_telemetry["dataforseo_balance_usd"]
+                if enrichment_telemetry.get("dataforseo_error"):
+                    stats["dataforseo_error"] = enrichment_telemetry["dataforseo_error"]
+                    stats["dataforseo_error_detail"] = enrichment_telemetry.get(
+                        "dataforseo_error_detail", ""
+                    )
+                    if not args.dry_run:
+                        await notifier.send_alert(
+                            "DataForSEO 查量降级（已启用 fail-closed 封顶）",
+                            f"原因：{enrichment_telemetry.get('dataforseo_error_detail') or enrichment_telemetry['dataforseo_error']}。"
+                            "本轮所有工具候选已保守封顶 cold_start_clarity ≤ 18/35，请尽快充值或在 /sources 页面手动关闭 DataForSEO 开关。",
+                        )
+                elif enrichment_telemetry.get("dataforseo_low_balance") and not args.dry_run:
+                    bal_val = enrichment_telemetry.get("dataforseo_balance_usd")
+                    runs_left = int((float(bal_val or 0.0)) // 0.09)
+                    await notifier.send_alert(
+                        "DataForSEO 余额低预警",
+                        f"当前 DataForSEO 剩余余额约 ${float(bal_val or 0.0):.2f}（按 $0.09/轮 预计仅剩约 {runs_left} 轮）。"
+                        "余额耗尽后系统会自动触发 fail-closed 保守封顶（冷启动 ≤ 18/35），请提前充值或按需在 /sources 关闭开关。",
+                    )
 
             # 阶段 2.5：需求主题聚类挂载与加速/首现提醒计算
             if created_opps or merged_opp_ids:

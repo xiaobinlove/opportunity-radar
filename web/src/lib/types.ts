@@ -34,7 +34,9 @@ export type SearchVolumeVerdict =
   | "verified_mid"
   | "verified_low"
   | "unverified_null"
+  | "unverified_degraded"
   | "disabled";
+export type EnrichmentStatus = "ok" | "degraded" | "failed";
 export type CostBillingTier = "zero_low_cost" | "medium_high_ai_credits";
 export type SourceRole = "demand" | "supply" | "validation";
 export type ValidationOutcome =
@@ -53,16 +55,20 @@ export interface SearchVolumeItem {
 }
 
 export interface SearchVolumeSummary {
-  provider: "dataforseo" | "disabled" | string;
+  provider: "dataforseo" | "dataforseo_error" | "disabled" | string;
   queried_keywords?: string[];
   items?: SearchVolumeItem[];
   max_monthly_volume?: number | null;
   total_monthly_volume?: number;
   any_volume_found?: boolean;
   verdict?: SearchVolumeVerdict;
+  error_reason?: string | null;
+  error_detail?: string | null;
 }
 
 export interface OpportunityEnrichment {
+  enrichment_status?: EnrichmentStatus;
+  enrichment_error?: string | null;
   query?: string;
   candidate_keywords?: string[];
   search_volume?: SearchVolumeSummary | null;
@@ -162,6 +168,7 @@ export interface OpportunityCardV2 {
   free_ceiling_verdict: FreeCeilingVerdict;
   ai_zero_click_risk?: AiZeroClickRisk;
   search_volume_verdict?: SearchVolumeVerdict;
+  enrichment_status?: EnrichmentStatus;
   founder_gate?: FounderGateCheck | null;
   practice_readiness?: PracticeReadinessV2 | null;
   benchmarks: Array<{
@@ -484,6 +491,10 @@ export interface EnrichmentConfigStatus {
   dataforseo_login_masked: string;
   dataforseo_location_code: number;
   dataforseo_language_code: string;
+  dataforseo_balance_usd?: number | null;
+  dataforseo_estimated_runs_left?: number | null;
+  dataforseo_balance_status?: "ok" | "low" | "exhausted" | "unconfigured" | "unknown" | string;
+  dataforseo_balance_error?: string | null;
   enable_pre_score_enrichment: boolean;
   enrichment_max_candidates: number;
   serper_configured: boolean;

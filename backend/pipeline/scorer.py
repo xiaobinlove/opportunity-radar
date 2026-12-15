@@ -12,9 +12,13 @@ from config.settings import Settings
 from db.repository import BaseRepository
 from pipeline.dedup import DedupCandidate
 from pipeline.enricher import (
+    DATAFORSEO_LOW_BALANCE_WARN_USD,
+    DATAFORSEO_MIN_BALANCE_USD,
+    build_failed_enrichment_payload,
     enrich_candidate_signal,
     extract_candidate_keywords,
-    fetch_dataforseo_search_volumes,
+    fetch_dataforseo_balance,
+    fetch_dataforseo_search_volumes_detailed,
     format_enrichment_for_scorer,
     format_structured_signal_meta,
 )
@@ -282,8 +286,10 @@ class CardV2(BaseModel):
         "verified_mid",
         "verified_low",
         "unverified_null",
+        "unverified_degraded",
         "disabled",
     ] = "disabled"
+    enrichment_status: Literal["ok", "degraded", "failed"] = "ok"
     founder_gate: FounderGateCheck | None = None
     practice_readiness: PracticeReadinessV2 | None = None
     benchmarks: list[BenchmarkItemV2] = Field(default_factory=list)
@@ -465,22 +471,26 @@ def _apply_deterministic_card_caps(
     *,
     has_web_paid_competitor: bool = False,
     search_volume_verdict: str | None = None,
+    enrichment_status: str | None = None,
 ) -> None:
-    """集中执行所有确定性评分封顶与创始人硬门护栏（Validator 与 Enricher 二次核验共用）。"""
+    """集中执行所有确定性评分封顶与创始人硬门护栏（Validator 与 Enricher 二次核验共用，遵循 fail-closed 原则）。"""
     if card.card_v2 is not None:
         if search_volume_verdict in (
             "verified_high",
             "verified_mid",
             "verified_low",
             "unverified_null",
+            "unverified_degraded",
             "disabled",
         ):
             card.card_v2.search_volume_verdict = search_volume_verdict  # type: ignore[assignment]
+        if enrichment_status in ("ok", "degraded", "failed"):
+            card.card_v2.enrichment_status = enrichment_status  # type: ignore[assignment]
 
-        # 1. DataForSEO 真实搜索量冷启动封顶（仅针对工具产品）
+        # 1. DataForSEO 真实搜索量冷启动封顶（fail-closed：余额不足/接口异常时 unverified_degraded 同样封顶 <=18）
         sv_verdict = card.card_v2.search_volume_verdict
         if card.scores.is_v2 and card.scores.cold_start_clarity is not None:
-            if sv_verdict == "unverified_null":
+            if sv_verdict in ("unverified_null", "unverified_degraded") or card.card_v2.enrichment_status == "failed":
                 card.scores.cold_start_clarity = min(card.scores.cold_start_clarity, 18)
             elif sv_verdict == "verified_low":
                 card.scores.cold_start_clarity = min(card.scores.cold_start_clarity, 24)
@@ -526,6 +536,10 @@ def _apply_deterministic_card_caps(
             card.total_score = min(card.total_score, 49)
         elif card.card_v2.ai_zero_click_risk == "chatgpt_replaceable":
             card.total_score = min(card.total_score, 58)
+
+        # 7. Enrichment 失败 fail-closed 保守封顶：严禁缺失外部核验的裸分项混入 ≥70 赚钱档
+        if card.card_v2.enrichment_status == "failed":
+            card.total_score = min(card.total_score, 69)
 
     if card.personal_fit_breakdown is not None:
         card.personal_fit_score = card.personal_fit_breakdown.computed_total
@@ -969,6 +983,7 @@ async def run_deep_scoring(
     embeddings_out: dict[str, list[float]] | None = None,
     enable_enrichment: bool | None = None,
     enrichment_cost_out: list[float] | None = None,
+    enrichment_telemetry_out: dict[str, Any] | None = None,
 ) -> tuple[list[dict[str, Any]], int]:
     """
     阶段 2：强模型深度评分与持久化（支持 v2.0 4 维与历史 5 维）。
@@ -1028,44 +1043,87 @@ async def run_deep_scoring(
         # 保障默认 15 条深评 100% 覆盖，不再因旧默认值 12 出现尾项裸分
         enrich_limit = max(enrich_limit, len(candidates))
 
-    # v2.4: 整批候选合并为 1 次 DataForSEO 批量查量请求（~$0.09/轮，比逐条调用省 15×）
+    # v2.4.1: DataForSEO 免费余额预检 + 整批 1 次批量查量 + fail-closed 护栏（余额见底/失败绝不静默放行无锚点打分）
     dataforseo_active = bool(
         should_enrich and settings.enable_dataforseo and settings.has_dataforseo
     )
     df_volume_lookup: dict[str, dict[str, Any]] | None = None
+    df_error_reason: str | None = None
+    df_error_detail: str | None = None
+    enrichment_failed_count = 0
+
     if dataforseo_active:
-        batch_keywords: list[str] = []
-        for idx, cand in enumerate(candidates):
-            if idx >= enrich_limit:
-                break
-            batch_keywords.extend(
-                extract_candidate_keywords(
-                    cand.triaged.raw_signal,
-                    str(cand.triaged.triage.core_evidence or ""),
-                    triage_keywords=list(cand.triaged.triage.search_keywords or []),
-                    max_keywords=3,
+        # 1. 先调免费 /v3/appendix/user_data（$0）检查余额护栏
+        bal_info = await fetch_dataforseo_balance(
+            login=settings.dataforseo_login,
+            password=settings.dataforseo_password,
+        )
+        bal_usd = bal_info.get("balance_usd")
+        if enrichment_telemetry_out is not None:
+            if bal_usd is not None:
+                enrichment_telemetry_out["dataforseo_balance_usd"] = bal_usd
+                enrichment_telemetry_out["dataforseo_estimated_runs_left"] = bal_info.get(
+                    "estimated_runs_left"
                 )
+            enrichment_telemetry_out["dataforseo_balance_status"] = bal_info.get(
+                "balance_status"
             )
-        if batch_keywords:
-            df_volume_lookup, df_cost = await fetch_dataforseo_search_volumes(
-                batch_keywords,
-                login=settings.dataforseo_login,
-                password=settings.dataforseo_password,
-                location_code=settings.dataforseo_location_code,
-                language_code=settings.dataforseo_language_code,
+            if bal_usd is not None and bal_usd < DATAFORSEO_LOW_BALANCE_WARN_USD:
+                enrichment_telemetry_out["dataforseo_low_balance"] = True
+
+        if bal_usd is not None and bal_usd < DATAFORSEO_MIN_BALANCE_USD:
+            df_error_reason = "insufficient_balance"
+            df_error_detail = (
+                f"DataForSEO 余额不足（当前 ${bal_usd:.2f} < 单轮最低需求 ${DATAFORSEO_MIN_BALANCE_USD:.2f}），已触发 fail-closed 保守封顶"
             )
-            if enrichment_cost_out is not None and df_cost > 0:
-                enrichment_cost_out.append(df_cost)
-            if not df_volume_lookup and df_cost == 0.0:
-                # API 不可用或请求失败时降级为未启用，避免误把所有候选强行封顶到 18
-                dataforseo_active = False
+            logger.warning(df_error_detail)
+        else:
+            batch_keywords: list[str] = []
+            for idx, cand in enumerate(candidates):
+                if idx >= enrich_limit:
+                    break
+                batch_keywords.extend(
+                    extract_candidate_keywords(
+                        cand.triaged.raw_signal,
+                        str(cand.triaged.triage.core_evidence or ""),
+                        triage_keywords=list(cand.triaged.triage.search_keywords or []),
+                        max_keywords=3,
+                    )
+                )
+            if batch_keywords:
+                df_res = await fetch_dataforseo_search_volumes_detailed(
+                    batch_keywords,
+                    login=settings.dataforseo_login,
+                    password=settings.dataforseo_password,
+                    location_code=settings.dataforseo_location_code,
+                    language_code=settings.dataforseo_language_code,
+                )
+                df_cost = float(df_res.get("cost_usd") or 0.0)
+                if enrichment_cost_out is not None and df_cost > 0:
+                    enrichment_cost_out.append(df_cost)
+                    if enrichment_telemetry_out is not None and bal_usd is not None:
+                        after_bal = round(max(0.0, bal_usd - df_cost), 4)
+                        enrichment_telemetry_out["dataforseo_balance_usd"] = after_bal
+                        enrichment_telemetry_out["dataforseo_low_balance"] = (
+                            after_bal < DATAFORSEO_LOW_BALANCE_WARN_USD
+                        )
+                if df_res.get("ok"):
+                    df_volume_lookup = dict(df_res.get("results") or {})
+                else:
+                    # 关键护栏：保持 dataforseo_active=True，传入 df_error_reason，强制 fail-closed（cold_start <= 18）并显式告警
+                    df_error_reason = str(df_res.get("error_reason") or "api_error")
+                    df_error_detail = str(df_res.get("error_detail") or "DataForSEO 查量失败")
+
+        if df_error_reason and enrichment_telemetry_out is not None:
+            enrichment_telemetry_out["dataforseo_error"] = df_error_reason
+            enrichment_telemetry_out["dataforseo_error_detail"] = df_error_detail
 
     semaphore = asyncio.Semaphore(max(1, settings.scorer_concurrency))
     created_opportunities: list[dict[str, Any]] = []
     error_count = 0
 
     async def _worker(idx: int, cand: DedupCandidate) -> None:
-        nonlocal error_count
+        nonlocal error_count, enrichment_failed_count
         sig = cand.triaged.raw_signal
         async with semaphore:
             try:
@@ -1081,9 +1139,24 @@ async def run_deep_scoring(
                             triage_keywords=list(cand.triaged.triage.search_keywords or []),
                             search_volume_lookup=df_volume_lookup,
                             dataforseo_enabled=dataforseo_active,
+                            dataforseo_error=df_error_reason,
+                            dataforseo_error_detail=df_error_detail,
                         )
                     except Exception as exc:
-                        logger.debug("Pre-score Enrichment 跳过: %s", exc)
+                        enrichment_failed_count += 1
+                        logger.warning(
+                            "Pre-score Enrichment 异常失败（fail-visible 标记并触发保守封顶，signal_id=%s）: %s",
+                            sig.get("id"),
+                            exc,
+                        )
+                        enrichment_data = build_failed_enrichment_payload(
+                            sig,
+                            str(exc),
+                            triage_keywords=list(cand.triaged.triage.search_keywords or []),
+                            dataforseo_enabled=dataforseo_active,
+                            dataforseo_error=df_error_reason,
+                            dataforseo_error_detail=df_error_detail,
+                        )
                 enrichment_text = format_enrichment_for_scorer(enrichment_data)
 
                 pos_matches: list[dict[str, Any]] = []
@@ -1133,9 +1206,15 @@ async def run_deep_scoring(
                         if isinstance(enrichment_data, dict)
                         else None
                     )
+                    sv_provider = str(sv_data.get("provider") or "") if isinstance(sv_data, dict) else ""
                     sv_verdict = (
                         str(sv_data.get("verdict") or "disabled")
-                        if isinstance(sv_data, dict) and sv_data.get("provider") == "dataforseo"
+                        if isinstance(sv_data, dict) and sv_provider in ("dataforseo", "dataforseo_error")
+                        else None
+                    )
+                    enrich_status = (
+                        str(enrichment_data.get("enrichment_status") or "ok")
+                        if isinstance(enrichment_data, dict)
                         else None
                     )
                     platform_low = str(sig.get("source_platform") or "").strip().lower()
@@ -1148,6 +1227,7 @@ async def run_deep_scoring(
                         card,
                         has_web_paid_competitor=has_web_paid_comp,
                         search_volume_verdict=sv_verdict,
+                        enrichment_status=enrich_status,
                     )
 
                 now_iso = datetime.now(timezone.utc).isoformat()
@@ -1216,10 +1296,13 @@ async def run_deep_scoring(
                 error_count += 1
 
     await asyncio.gather(*(_worker(idx, cand) for idx, cand in enumerate(candidates)))
+    if enrichment_telemetry_out is not None:
+        enrichment_telemetry_out["enrichment_failed_count"] = enrichment_failed_count
     logger.info(
-        "阶段 2 深度评分完成：输入 %d 条 -> 新入库机会 %d 条，异常 %d 条",
+        "阶段 2 深度评分完成：输入 %d 条 -> 新入库机会 %d 条，异常 %d 条，核验失败降级 %d 条",
         len(candidates),
         len(created_opportunities),
         error_count,
+        enrichment_failed_count,
     )
     return created_opportunities, error_count

@@ -51,8 +51,16 @@ FREE_CEILING_LABELS: dict[str, str] = {
 
 
 def _format_search_volume_brief(enrichment: dict[str, Any]) -> str:
+    if enrichment.get("enrichment_status") == "failed":
+        err = str(enrichment.get("enrichment_error") or "外部核验异常")[:80]
+        return f"⚠️ 外部核验失败（已保守封顶 ≤69分 · {err}）"
     sv = enrichment.get("search_volume") if isinstance(enrichment.get("search_volume"), dict) else None
-    if not sv or sv.get("provider") != "dataforseo":
+    if not sv:
+        return ""
+    if sv.get("provider") == "dataforseo_error":
+        reason = "余额不足" if sv.get("error_reason") == "insufficient_balance" else "接口异常"
+        return f"⚠️ DataForSEO {reason}（已 fail-closed 封顶冷启动 ≤18）"
+    if sv.get("provider") != "dataforseo":
         return ""
     if not sv.get("any_volume_found"):
         return "⚠️ DataForSEO 核心词月量 null/0（已封顶冷启动 ≤18）"

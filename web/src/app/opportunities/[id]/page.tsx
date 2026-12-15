@@ -592,6 +592,27 @@ export default function OpportunityDetailPage() {
                         )}
                     </div>
                   )}
+                  {(opp.enrichment_json?.enrichment_status === "failed" ||
+                    opp.card_v2_json.enrichment_status === "failed") && (
+                    <div className="pt-1.5 border-t border-slate-200">
+                      <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-800">
+                        ⚠️ 外部事实核验异常失败（
+                        {opp.enrichment_json?.enrichment_error || "网络或检索错误"}
+                        ），已触发 fail-closed 保守封顶（冷启动 ≤18/35，总分 ≤69，不进入赚钱档）。
+                      </div>
+                    </div>
+                  )}
+                  {opp.enrichment_json?.search_volume?.provider === "dataforseo_error" && (
+                    <div className="pt-1.5 border-t border-slate-200">
+                      <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900">
+                        ⚠️ DataForSEO 真实搜索量核验降级（
+                        {opp.enrichment_json.search_volume.error_reason === "insufficient_balance"
+                          ? "账户余额不足"
+                          : opp.enrichment_json.search_volume.error_reason || "接口异常"}
+                        ），已触发 fail-closed 护栏将冷启动分封顶 ≤18/35。
+                      </div>
+                    </div>
+                  )}
                   {opp.enrichment_json?.search_volume?.provider === "dataforseo" && (
                     <div className="pt-1.5 border-t border-slate-200 space-y-1.5">
                       <div className="flex flex-wrap items-center gap-2">

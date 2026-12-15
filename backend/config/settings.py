@@ -16,7 +16,7 @@ logger = logging.getLogger("opportunity_radar.settings")
 BACKEND_DIR = Path(__file__).resolve().parent.parent
 ROOT_DIR = BACKEND_DIR.parent
 BASE_DIR = BACKEND_DIR
-_DEFAULT_APP_VERSION = "2.4.0"
+_DEFAULT_APP_VERSION = "2.4.1"
 
 
 def get_app_version() -> str:

@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
+import httpx
 from fastapi.testclient import TestClient
 
 from api.app import create_app
@@ -10,9 +11,13 @@ from config.settings import Settings, get_app_version
 from db.repository import InMemoryRepository
 from pipeline.dedup import DedupCandidate
 from pipeline.enricher import (
+    build_failed_enrichment_payload,
     build_search_volume_summary,
     extract_candidate_keywords,
     extract_search_query,
+    fetch_dataforseo_balance,
+    fetch_dataforseo_search_volumes_detailed,
+    format_enrichment_for_scorer,
 )
 from pipeline.notifier import render_markdown_digest
 from pipeline.reranker import rerank_candidates_for_push, select_practice_candidates
@@ -363,3 +368,68 @@ def test_enrichment_toggle_api_and_dynamic_health_version() -> None:
         assert res_patch.json()["enable_dataforseo"] is True
         saved = repo.get_app_setting("enrichment")
         assert saved is not None and saved["value_json"]["enable_dataforseo"] is True
+
+
+def test_dataforseo_balance_guard_and_fail_closed_degraded_cap() -> None:
+    async def _handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "/appendix/user_data" in url:
+            return httpx.Response(
+                200,
+                json={"status_code": 20000, "cost": 0, "tasks": [{"result": [{"money": {"balance": 0.05}}]}]},
+            )
+        return httpx.Response(
+            200,
+            json={"status_code": 40200, "status_message": "Payment Required.", "cost": 0},
+        )
+
+    async def _run():
+        transport = httpx.MockTransport(_handler)
+        async with httpx.AsyncClient(transport=transport) as client:
+            bal = await fetch_dataforseo_balance(login="demo", password="pw", client=client)
+            det = await fetch_dataforseo_search_volumes_detailed(
+                ["kdp cover resizer"], login="demo", password="pw", client=client
+            )
+            return bal, det
+
+    bal, det = asyncio.run(_run())
+    assert bal["ok"] is True
+    assert bal["balance_usd"] == 0.05
+    assert bal["balance_status"] == "exhausted"
+    assert det["ok"] is False
+    assert det["error_reason"] == "insufficient_balance"
+
+    # Build fail-closed search volume summary and verify cold_start <= 18 cap still fires!
+    sv_err = build_search_volume_summary(
+        ["kdp cover resizer"],
+        None,
+        dataforseo_enabled=True,
+        dataforseo_error="insufficient_balance",
+        dataforseo_error_detail="余额仅剩 $0.05",
+    )
+    assert sv_err["provider"] == "dataforseo_error"
+    assert sv_err["verdict"] == "unverified_degraded"
+
+    card = OpportunityCard.model_validate(_base_card_payload())
+    _apply_deterministic_card_caps(card, search_volume_verdict="unverified_degraded")
+    assert card.scores.cold_start_clarity == 18
+    assert card.card_v2 is not None and card.card_v2.search_volume_verdict == "unverified_degraded"
+
+
+def test_enrichment_failure_is_fail_visible_and_capped_below_money_tier() -> None:
+    failed_payload = build_failed_enrichment_payload(
+        {"source_platform": "trustmrr", "title": "Demo Tool"},
+        "ConnectTimeout: serper unreachable",
+        triage_keywords=["demo tool"],
+        dataforseo_enabled=True,
+    )
+    assert failed_payload["enrichment_status"] == "failed"
+    assert "ConnectTimeout" in failed_payload["enrichment_error"]
+    prompt_block = format_enrichment_for_scorer(failed_payload)
+    assert "fail-closed" in prompt_block
+
+    card = OpportunityCard.model_validate(_base_card_payload())
+    _apply_deterministic_card_caps(card, enrichment_status="failed")
+    assert card.scores.cold_start_clarity == 18
+    assert card.total_score <= 69  # Blocked from entering >=70 Money Tier!
+    assert card.card_v2 is not None and card.card_v2.enrichment_status == "failed"

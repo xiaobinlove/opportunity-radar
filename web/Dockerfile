@@ -7,7 +7,7 @@ FROM node:22-alpine AS builder
 WORKDIR /app
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
-ARG APP_VERSION=2.4.0
+ARG APP_VERSION=2.4.1
 ARG GIT_SHA=
 ENV NEXT_TELEMETRY_DISABLED=1 \
     NEXT_PUBLIC_APP_VERSION=${APP_VERSION} \
