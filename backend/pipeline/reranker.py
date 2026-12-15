@@ -216,6 +216,68 @@ def _apply_exploration_slot(
     return [*top_slice[: limit - 1], exploration_pick]
 
 
+def _passes_founder_fit_gate(opp: dict[str, Any], min_fit_score: int) -> bool:
+    """v2.4 推送硬门：personal_fit_score 低于门槛或命中硬排斥项则不进呈报位。"""
+    fit = opp.get("personal_fit_score")
+    if fit is not None and int(fit) < min_fit_score:
+        return False
+    card_v2 = opp.get("card_v2_json") if isinstance(opp.get("card_v2_json"), dict) else {}
+    fg = card_v2.get("founder_gate") if isinstance(card_v2.get("founder_gate"), dict) else None
+    if fg:
+        violated = [r for r in (fg.get("violated_rules") or []) if str(r).strip()]
+        if violated or fg.get("zero_cash_acquisition") is False or fg.get("lightweight_ops") is False or fg.get("creem_friendly") is False:
+            return False
+    return True
+
+
+def select_practice_candidates(
+    candidates: list[dict[str, Any]],
+    *,
+    limit: int = 3,
+    min_fit_score: int = 55,
+    exclude_ids: set[str] | None = None,
+) -> list[dict[str, Any]]:
+    """
+    v2.4 练手档精选（50–69 分 Top 3）：
+    必须通过创始人硬门（personal_fit >= 55、非重运维、零现金可测），优先 1 周可上线微工具。
+    """
+    if not candidates or limit <= 0:
+        return []
+    excl = exclude_ids or set()
+    eligible: list[dict[str, Any]] = []
+    for cand in candidates:
+        cid = str(cand.get("id") or "")
+        if cid and cid in excl:
+            continue
+        if not _passes_founder_fit_gate(cand, min_fit_score):
+            continue
+        card_v2 = cand.get("card_v2_json") if isinstance(cand.get("card_v2_json"), dict) else {}
+        if card_v2.get("ai_zero_click_risk") in ("zero_click_or_adsense_only", "chatgpt_replaceable"):
+            continue
+        eligible.append(cand)
+
+    def _practice_rank_key(opp: dict[str, Any]) -> tuple[int, float, int]:
+        card_v2 = opp.get("card_v2_json") if isinstance(opp.get("card_v2_json"), dict) else {}
+        fg = card_v2.get("founder_gate") if isinstance(card_v2.get("founder_gate"), dict) else {}
+        one_week = 1 if fg.get("mvp_within_1_week", True) else 0
+        fit = int(opp.get("personal_fit_score") or 60)
+        total = int(opp.get("total_score") or 0)
+        # 练手档更看重个人适配 + 1 周可上线 + 免费竞品不过度拥挤
+        free_bonus = 4.0 if card_v2.get("free_ceiling_verdict") in ("no_good_free", "free_has_clear_gap") else 0.0
+        comp = round(total * 0.45 + fit * 0.55 + free_bonus, 2)
+        return (one_week, comp, total)
+
+    eligible.sort(key=_practice_rank_key, reverse=True)
+    picked: list[dict[str, Any]] = []
+    for item in eligible[:limit]:
+        copy_item = dict(item)
+        copy_item["push_tier"] = "practice"
+        if not copy_item.get("rerank_reason"):
+            copy_item["rerank_reason"] = "🛠️ 练手档精选：1周可上线 · 零现金可测 · 高适配"
+        picked.append(copy_item)
+    return picked
+
+
 async def rerank_candidates_for_push(
     candidates: list[dict[str, Any]],
     llm_client: LLMClient | None,
@@ -224,13 +286,18 @@ async def rerank_candidates_for_push(
     limit: int = 5,
 ) -> list[dict[str, Any]]:
     """
-    推送前小组相对比较排序（Pairwise / Listwise Rerank）+ 探索位保留。
+    推送前小组相对比较排序（Pairwise / Listwise Rerank）+ 探索位保留 + 创始人硬门过滤。
     遇到异常或未启用时优雅降级为综合分排序。
     """
     if not candidates:
         return []
 
-    pool = sorted(candidates, key=_composite_priority_key, reverse=True)[
+    min_fit = max(0, int(getattr(settings, "min_push_personal_fit", 50)))
+    filtered = [c for c in candidates if _passes_founder_fit_gate(c, min_fit)]
+    if not filtered:
+        return []
+
+    pool = sorted(filtered, key=_composite_priority_key, reverse=True)[
         : max(limit * 2, 10)
     ]
 

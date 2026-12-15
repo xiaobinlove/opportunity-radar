@@ -332,6 +332,7 @@ def _filter_and_sort_opportunities(
     rows: list[dict[str, Any]],
     *,
     min_score: int | None = None,
+    max_score: int | None = None,
     min_fit_score: int | None = None,
     quadrant: str | None = None,
     track: str | None = None,
@@ -352,6 +353,8 @@ def _filter_and_sort_opportunities(
 
     for opp in rows:
         if min_score is not None and int(opp.get("total_score") or 0) < min_score:
+            continue
+        if max_score is not None and int(opp.get("total_score") or 0) > max_score:
             continue
         if min_fit_score is not None:
             fit_val = opp.get("personal_fit_score")
@@ -647,7 +650,12 @@ class BaseRepository(ABC):
 
     @abstractmethod
     def get_opportunities_to_push(
-        self, min_score: int = 75, limit: int = 5
+        self,
+        min_score: int = 70,
+        limit: int = 5,
+        *,
+        max_score: int | None = None,
+        min_fit_score: int | None = None,
     ) -> list[dict[str, Any]]: ...
 
     @abstractmethod
@@ -683,6 +691,7 @@ class BaseRepository(ABC):
         self,
         *,
         min_score: int | None = None,
+        max_score: int | None = None,
         min_fit_score: int | None = None,
         quadrant: str | None = None,
         track: str | None = None,
@@ -1646,19 +1655,35 @@ class PostgresRepository(BaseRepository):
         reraise=True,
     )
     def get_opportunities_to_push(
-        self, min_score: int = 75, limit: int = 5
+        self,
+        min_score: int = 70,
+        limit: int = 5,
+        *,
+        max_score: int | None = None,
+        min_fit_score: int | None = None,
     ) -> list[dict[str, Any]]:
-        sql = """
+        conditions = [
+            "total_score >= %s",
+            "last_seen_at >= now() - interval '24 hours'",
+            "user_feedback <> 'dismissed'",
+        ]
+        params: list[Any] = [min_score]
+        if max_score is not None:
+            conditions.append("total_score <= %s")
+            params.append(max_score)
+        if min_fit_score is not None:
+            conditions.append("(personal_fit_score IS NULL OR personal_fit_score >= %s)")
+            params.append(min_fit_score)
+        params.append(limit * 4)
+        sql = f"""
             SELECT *
             FROM public.opportunities
-            WHERE total_score >= %s
-              AND last_seen_at >= now() - interval '24 hours'
-              AND user_feedback <> 'dismissed'
-            ORDER BY total_score DESC
+            WHERE {' AND '.join(conditions)}
+            ORDER BY total_score DESC, personal_fit_score DESC NULLS LAST
             LIMIT %s
         """
         with self.pool.connection() as conn:
-            rows = conn.execute(sql, (min_score, limit * 4)).fetchall()
+            rows = conn.execute(sql, tuple(params)).fetchall()
         candidates = [_normalize_pg_row(r) for r in rows]
         return _select_opportunities_for_push(candidates, limit)
 
@@ -1781,6 +1806,7 @@ class PostgresRepository(BaseRepository):
         self,
         *,
         min_score: int | None = None,
+        max_score: int | None = None,
         min_fit_score: int | None = None,
         quadrant: str | None = None,
         track: str | None = None,
@@ -1802,6 +1828,9 @@ class PostgresRepository(BaseRepository):
         if min_score is not None:
             conditions.append("total_score >= %s")
             params.append(min_score)
+        if max_score is not None:
+            conditions.append("total_score <= %s")
+            params.append(max_score)
         if min_fit_score is not None:
             conditions.append("personal_fit_score >= %s")
             params.append(min_fit_score)
@@ -3899,20 +3928,33 @@ class SupabaseRepository(BaseRepository):
         reraise=True,
     )
     def get_opportunities_to_push(
-        self, min_score: int = 75, limit: int = 5
+        self,
+        min_score: int = 70,
+        limit: int = 5,
+        *,
+        max_score: int | None = None,
+        min_fit_score: int | None = None,
     ) -> list[dict[str, Any]]:
         since_24h = (_utc_now() - timedelta(hours=24)).isoformat()
-        resp = (
+        req = (
             self.client.table("opportunities")
             .select("*")
             .gte("total_score", min_score)
             .gte("last_seen_at", since_24h)
             .neq("user_feedback", "dismissed")
-            .order("total_score", desc=True)
-            .limit(limit * 4)
-            .execute()
         )
-        return _select_opportunities_for_push(resp.data or [], limit)
+        if max_score is not None:
+            req = req.lte("total_score", max_score)
+        resp = req.order("total_score", desc=True).limit(limit * 4).execute()
+        rows = resp.data or []
+        if min_fit_score is not None:
+            rows = [
+                r
+                for r in rows
+                if r.get("personal_fit_score") is None
+                or int(r["personal_fit_score"]) >= min_fit_score
+            ]
+        return _select_opportunities_for_push(rows, limit)
 
     @retry(
         stop=stop_after_attempt(3),
@@ -4031,6 +4073,7 @@ class SupabaseRepository(BaseRepository):
         self,
         *,
         min_score: int | None = None,
+        max_score: int | None = None,
         min_fit_score: int | None = None,
         quadrant: str | None = None,
         track: str | None = None,
@@ -4056,6 +4099,8 @@ class SupabaseRepository(BaseRepository):
         )
         if min_score is not None:
             req = req.gte("total_score", min_score)
+        if max_score is not None:
+            req = req.lte("total_score", max_score)
         if min_fit_score is not None:
             req = req.gte("personal_fit_score", min_fit_score)
         if quadrant:
@@ -4076,6 +4121,7 @@ class SupabaseRepository(BaseRepository):
         return _filter_and_sort_opportunities(
             rows,
             min_score=min_score,
+            max_score=max_score,
             min_fit_score=min_fit_score,
             quadrant=quadrant,
             track=track,
@@ -5659,12 +5705,23 @@ class InMemoryRepository(BaseRepository):
         return row
 
     def get_opportunities_to_push(
-        self, min_score: int = 75, limit: int = 5
+        self,
+        min_score: int = 70,
+        limit: int = 5,
+        *,
+        max_score: int | None = None,
+        min_fit_score: int | None = None,
     ) -> list[dict[str, Any]]:
         candidates = [
             opp
             for opp in self.opportunities.values()
             if int(opp.get("total_score") or 0) >= min_score
+            and (max_score is None or int(opp.get("total_score") or 0) <= max_score)
+            and (
+                min_fit_score is None
+                or opp.get("personal_fit_score") is None
+                or int(opp["personal_fit_score"]) >= min_fit_score
+            )
             and opp.get("user_feedback") != "dismissed"
         ]
         return _select_opportunities_for_push(candidates, limit)
@@ -5737,6 +5794,7 @@ class InMemoryRepository(BaseRepository):
         self,
         *,
         min_score: int | None = None,
+        max_score: int | None = None,
         min_fit_score: int | None = None,
         quadrant: str | None = None,
         track: str | None = None,
@@ -5755,6 +5813,7 @@ class InMemoryRepository(BaseRepository):
         return _filter_and_sort_opportunities(
             list(self.opportunities.values()),
             min_score=min_score,
+            max_score=max_score,
             min_fit_score=min_fit_score,
             quadrant=quadrant,
             track=track,

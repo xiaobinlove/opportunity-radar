@@ -124,3 +124,9 @@ class ProposalGenerateRequest(BaseModel):
 
 class ProposalResolveRequest(BaseModel):
     action: Literal["approve", "reject"]
+
+
+class EnrichmentConfigUpdateRequest(BaseModel):
+    enable_dataforseo: bool | None = None
+    dataforseo_location_code: int | None = Field(default=None, ge=1, le=99999)
+    dataforseo_language_code: str | None = Field(default=None, min_length=2, max_length=10)

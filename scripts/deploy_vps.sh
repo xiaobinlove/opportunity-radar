@@ -80,7 +80,7 @@ if [[ "$SERVICE" != "all" && "$SERVICE" != "web" && "$SERVICE" != "api" && "$SER
   exit 1
 fi
 
-APP_VERSION="2.2.1"
+APP_VERSION="2.4.0"
 if [[ -f "$ROOT_DIR/VERSION" ]]; then
   APP_VERSION="$(tr -d '[:space:]' < "$ROOT_DIR/VERSION")"
 fi
@@ -142,17 +142,18 @@ fi
 BUILD_CMDS=()
 case "$SERVICE" in
   all)
-    BUILD_CMDS+=("docker compose --profile app build api")
+    BUILD_CMDS+=("docker compose --profile app build --build-arg APP_VERSION='$APP_VERSION' api")
+    BUILD_CMDS+=("docker compose --profile app build --build-arg APP_VERSION='$APP_VERSION' bot")
     BUILD_CMDS+=("docker compose --profile app build --build-arg APP_VERSION='$APP_VERSION' --build-arg GIT_SHA='$GIT_SHA' web")
     ;;
   web)
     BUILD_CMDS+=("docker compose --profile app build --build-arg APP_VERSION='$APP_VERSION' --build-arg GIT_SHA='$GIT_SHA' web")
     ;;
   api)
-    BUILD_CMDS+=("docker compose --profile app build api")
+    BUILD_CMDS+=("docker compose --profile app build --build-arg APP_VERSION='$APP_VERSION' api")
     ;;
   bot)
-    BUILD_CMDS+=("docker compose --profile app build bot")
+    BUILD_CMDS+=("docker compose --profile app build --build-arg APP_VERSION='$APP_VERSION' bot")
     ;;
 esac
 

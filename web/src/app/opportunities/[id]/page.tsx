@@ -436,8 +436,8 @@ export default function OpportunityDetailPage() {
               <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-200">
                 <h2 className="text-sm font-semibold text-slate-900">
                   {opp.opportunity_kind && opp.opportunity_kind !== "tool_product"
-                    ? "v2.3 赚钱思路拆解卡（30 秒看懂钱怎么赚）"
-                    : "v2.3 实战选品决策卡（30 秒看懂可干否）"}
+                    ? "v2.4 赚钱思路拆解卡（30 秒看懂钱怎么赚）"
+                    : "v2.4 实战选品决策卡（30 秒看懂可干否）"}
                 </h2>
                 <span className="px-2.5 py-0.5 rounded-md text-[13px] font-medium bg-emerald-50 text-emerald-800 border border-emerald-200">
                   {opp.opportunity_kind && opp.opportunity_kind !== "tool_product"
@@ -538,10 +538,113 @@ export default function OpportunityDetailPage() {
                   </div>
                   <div className="flex flex-wrap items-start gap-2 pt-1.5 border-t border-slate-200">
                     <FreeCeilingBadge verdict={opp.card_v2_json.free_ceiling_verdict} />
+                    {opp.card_v2_json.ai_zero_click_risk &&
+                      opp.card_v2_json.ai_zero_click_risk !== "low" && (
+                        <span className="inline-flex items-center px-2 py-0.5 rounded-md text-xs font-medium border bg-rose-50 text-rose-800 border-rose-200">
+                          {opp.card_v2_json.ai_zero_click_risk === "zero_click_or_adsense_only"
+                            ? "🛑 零点击 / AdSense-only 封顶 ≤49"
+                            : "⚠️ ChatGPT 80% 可替代 封顶 ≤58"}
+                        </span>
+                      )}
                     <span className="text-slate-800 leading-relaxed">
                       {opp.card_v2_json.cheapest_free_alternative || "待核查最便宜免费竞品"}
                     </span>
                   </div>
+                  {opp.card_v2_json.founder_gate && (
+                    <div className="pt-1.5 border-t border-slate-200 space-y-1.5">
+                      <div className="text-slate-500">创始人硬门自检：</div>
+                      <div className="flex flex-wrap gap-1.5 text-xs">
+                        {[
+                          {
+                            ok: opp.card_v2_json.founder_gate.mvp_within_1_week,
+                            label: "1周可上线",
+                          },
+                          {
+                            ok: opp.card_v2_json.founder_gate.zero_cash_acquisition,
+                            label: "零现金获客",
+                          },
+                          {
+                            ok: opp.card_v2_json.founder_gate.lightweight_ops,
+                            label: "轻运维无脏活",
+                          },
+                          {
+                            ok: opp.card_v2_json.founder_gate.creem_friendly,
+                            label: "Creem收款友好",
+                          },
+                        ].map((g) => (
+                          <span
+                            key={g.label}
+                            className={`px-2 py-0.5 rounded border font-medium ${
+                              g.ok
+                                ? "bg-emerald-50 text-emerald-800 border-emerald-200"
+                                : "bg-rose-50 text-rose-800 border-rose-200"
+                            }`}
+                          >
+                            {g.ok ? "✅" : "❌"} {g.label}
+                          </span>
+                        ))}
+                      </div>
+                      {opp.card_v2_json.founder_gate.violated_rules &&
+                        opp.card_v2_json.founder_gate.violated_rules.length > 0 && (
+                          <div className="text-xs text-rose-700">
+                            命中硬排斥：{opp.card_v2_json.founder_gate.violated_rules.join("；")}
+                          </div>
+                        )}
+                    </div>
+                  )}
+                  {opp.enrichment_json?.search_volume?.provider === "dataforseo" && (
+                    <div className="pt-1.5 border-t border-slate-200 space-y-1.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-slate-500">DataForSEO 美国月搜索量：</span>
+                        {opp.enrichment_json.search_volume.any_volume_found ? (
+                          <span className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 text-xs font-medium">
+                            峰值{" "}
+                            {(
+                              opp.enrichment_json.search_volume.max_monthly_volume || 0
+                            ).toLocaleString()}
+                            /月
+                          </span>
+                        ) : (
+                          <span className="px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 text-xs font-medium">
+                            ⚠️ 核心词全无量（冷启动封顶 ≤18/35）
+                          </span>
+                        )}
+                      </div>
+                      {opp.enrichment_json.search_volume.items &&
+                        opp.enrichment_json.search_volume.items.length > 0 && (
+                          <div className="flex flex-wrap gap-1.5">
+                            {opp.enrichment_json.search_volume.items.map((sv) => (
+                              <span
+                                key={sv.keyword}
+                                className="px-2 py-0.5 rounded bg-white border border-slate-200 text-xs text-slate-700 font-mono"
+                              >
+                                {sv.keyword}:{" "}
+                                {typeof sv.search_volume === "number"
+                                  ? `${sv.search_volume.toLocaleString()}/mo`
+                                  : "null"}
+                                {typeof sv.cpc === "number" ? ` · $${sv.cpc.toFixed(2)}` : ""}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                    </div>
+                  )}
+                  {opp.card_v2_json.practice_readiness &&
+                    (opp.card_v2_json.practice_readiness.one_week_mvp ||
+                      opp.card_v2_json.practice_readiness.paywall_design) && (
+                      <div className="pt-1.5 border-t border-slate-200 space-y-1 text-xs text-slate-700">
+                        <div className="text-slate-500 font-medium">🛠️ 练手三核查：</div>
+                        {opp.card_v2_json.practice_readiness.one_week_mvp && (
+                          <div>• 一周上线：{opp.card_v2_json.practice_readiness.one_week_mvp}</div>
+                        )}
+                        {opp.card_v2_json.practice_readiness.paywall_design && (
+                          <div>• 付费墙：{opp.card_v2_json.practice_readiness.paywall_design}</div>
+                        )}
+                        {opp.card_v2_json.practice_readiness.zero_cash_channel && (
+                          <div>• 零现金获客：{opp.card_v2_json.practice_readiness.zero_cash_channel}</div>
+                        )}
+                      </div>
+                    )}
                   <div className="pt-1.5 border-t border-slate-200 text-slate-700">
                     <span className="text-slate-500">切口：</span>
                     {opp.card_v2_json.entry_angle_detail}

@@ -4,6 +4,7 @@ import type {
   DashboardSummary,
   DigestDrafts,
   DigestEdition,
+  EnrichmentConfigStatus,
   FounderProfile,
   FounderProfileResponse,
   HealthResponse,
@@ -98,6 +99,7 @@ export function fetchDashboard(days = 7) {
 
 export interface ListOpportunitiesParams {
   min_score?: number;
+  max_score?: number;
   min_fit_score?: number;
   quadrant?: string;
   track?: string;
@@ -117,6 +119,7 @@ export interface ListOpportunitiesParams {
 export function fetchOpportunities(params: ListOpportunitiesParams = {}) {
   const qs = new URLSearchParams();
   if (params.min_score !== undefined) qs.set("min_score", String(params.min_score));
+  if (params.max_score !== undefined) qs.set("max_score", String(params.max_score));
   if (params.min_fit_score !== undefined)
     qs.set("min_fit_score", String(params.min_fit_score));
   if (params.quadrant) qs.set("quadrant", params.quadrant);
@@ -377,6 +380,21 @@ export function updateSchedulerConfig(payload: {
   weekly_digest_cron?: string;
 }) {
   return requestJson<SchedulerStatus>("/api/scheduler", {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function fetchEnrichmentConfig() {
+  return requestJson<EnrichmentConfigStatus>("/api/enrichment");
+}
+
+export function updateEnrichmentConfig(payload: {
+  enable_dataforseo?: boolean;
+  dataforseo_location_code?: number;
+  dataforseo_language_code?: string;
+}) {
+  return requestJson<EnrichmentConfigStatus>("/api/enrichment", {
     method: "PATCH",
     body: JSON.stringify(payload),
   });

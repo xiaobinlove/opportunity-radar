@@ -64,6 +64,7 @@ _STOPWORDS = {
     "this",
     "to",
     "tool",
+    "tools",
     "using",
     "want",
     "way",
@@ -76,6 +77,55 @@ _STOPWORDS = {
     "alternative",
     "anyone",
     "help",
+    # 平台/营收/公司名后缀噪音词（防止 TrustMRR/Microns/Flippa 标题污染检索词）
+    "mrr",
+    "arr",
+    "mo",
+    "month",
+    "monthly",
+    "yr",
+    "year",
+    "usd",
+    "rev",
+    "revenue",
+    "profit",
+    "stripe",
+    "verified",
+    "trustmrr",
+    "microns",
+    "flippa",
+    "uneed",
+    "microlaunch",
+    "appstore",
+    "github",
+    "reddit",
+    "hackernews",
+    "buildinpublic",
+    "llc",
+    "fz",
+    "inc",
+    "ltd",
+    "corp",
+    "io",
+    "com",
+    "co",
+    "app",
+    "saas",
+    "software",
+    "startup",
+    "microsaas",
+    "artificial",
+    "intelligence",
+    "marketing",
+    "design",
+    "productivity",
+    "no-code",
+    "nocode",
+    "listing",
+    "for",
+    "sale",
+    "asking",
+    "price",
 }
 
 _META_LABEL_MAP: list[tuple[str, str]] = [
@@ -156,13 +206,87 @@ def format_structured_signal_meta(engagement_meta: dict[str, Any] | None) -> str
     return " · ".join(parts) if parts else "无结构化元数据"
 
 
-def extract_search_query(signal: dict[str, Any], core_evidence: str = "") -> str:
-    """从信号标题与核心证据确定性提取 3–6 个核心检索词（零 LLM 成本）。"""
-    title = str(signal.get("title") or "").strip()
-    # 去掉前缀标签如 [PH] [GitHub Trending] [uneed] [trustmrr] [microlaunch]
-    cleaned_title = re.sub(r"\[[^\]]+\]", " ", title)
-    cleaned_title = re.sub(r"\(\+\d+\s*stars\)", " ", cleaned_title, flags=re.IGNORECASE)
-    raw = f"{cleaned_title} {core_evidence}".strip()
+_FREE_PAGE_SIGNALS: tuple[tuple[str, str], ...] = (
+    ("100% free", "宣称100%免费"),
+    ("completely free", "宣称完全免费"),
+    ("free forever", "宣称永久免费"),
+    ("no watermark", "无水印"),
+    ("without watermark", "无水印"),
+    ("no sign up", "免注册"),
+    ("no signup", "免注册"),
+    ("no registration", "免注册"),
+    ("no login", "免登录"),
+    ("free online", "在线免费可用"),
+    ("open source", "开源免费"),
+)
+_FREE_LIMIT_SIGNALS: tuple[tuple[str, str], ...] = (
+    ("remove watermark", "免费版有水印"),
+    ("with watermark", "免费版有水印"),
+    ("daily limit", "有每日额度限制"),
+    ("free limit", "有免费额度限制"),
+    ("upgrade to pro", "需升级Pro解锁"),
+    ("buy credits", "按点数付费"),
+    ("sign up to download", "需注册才能下载"),
+    ("sign in to download", "需登录才能下载"),
+    ("file size limit", "有文件大小限制"),
+    ("max file size", "有文件大小限制"),
+)
+
+
+def _clean_keyword_phrase(raw: str) -> str:
+    """清洗单个英文搜索词，去掉平台标签、金额与多余标点。"""
+    text = re.sub(r"\[[^\]]+\]", " ", str(raw or ""))
+    text = re.sub(r"\$[\d,]+(?:\.\d+)?\s*[kKmM]?(?:/mo|/yr)?", " ", text)
+    text = re.sub(r"https?://\S+", " ", text)
+    text = re.sub(r"[^A-Za-z0-9\s\-\+]", " ", text)
+    tokens = [t for t in text.split() if t and t.lower() not in {"mrr", "arr", "trustmrr", "microns", "flippa", "stripe", "verified", "mo"}]
+    cleaned = " ".join(tokens[:6]).strip()
+    return cleaned if len(cleaned) >= 3 else ""
+
+
+def _strip_revenue_title_noise(title: str) -> str:
+    cleaned = re.sub(r"\[[^\]]+\]", " ", title)
+    cleaned = re.sub(r"\(\+\d+\s*stars\)", " ", cleaned, flags=re.IGNORECASE)
+    # 去掉 TrustMRR/Microns/Flippa 标题中括号内的营收/类目段，例如 "($3,200 MRR/mo · Marketing · Stripe)"
+    cleaned = re.sub(r"\([^)]*(?:\$|MRR|ARR|profit|Stripe|Verified|asking|mo)[^)]*\)", " ", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"\$[\d,]+(?:\.\d+)?\s*[kKmM]?(?:\s*/\s*(?:mo|month|yr|year))?", " ", cleaned, flags=re.IGNORECASE)
+    return cleaned
+
+
+def extract_search_query(
+    signal: dict[str, Any],
+    core_evidence: str = "",
+    triage_keywords: list[str] | None = None,
+) -> str:
+    """提取高质量英文任务检索词：优先使用 Triage 产出的结构化任务词，否则清洗平台/营收噪音后从描述与证据抽取。"""
+    if triage_keywords:
+        for kw in triage_keywords:
+            cleaned = _clean_keyword_phrase(kw)
+            if cleaned and len(cleaned.split()) >= 2:
+                return cleaned
+        for kw in triage_keywords:
+            cleaned = _clean_keyword_phrase(kw)
+            if cleaned:
+                return cleaned
+
+    platform = str(signal.get("source_platform") or "").strip().lower()
+    title = _strip_revenue_title_noise(str(signal.get("title") or "").strip())
+    raw_content = str(signal.get("raw_content") or "")
+    # TrustMRR / Microns / Flippa 标题往往只是品牌名，优先结合 raw_content 中的英文简介与 core_evidence
+    desc_snippet = ""
+    if platform in ("trustmrr", "microns", "flippa"):
+        for line in raw_content.splitlines():
+            s = line.strip()
+            if not s:
+                continue
+            low = s.lower()
+            if any(low.startswith(p) for p in ("简介:", "描述:", "description:", "tagline:", "summary:", "一句话")):
+                desc_snippet = s.split(":", 1)[-1].split("：", 1)[-1].strip()
+                break
+        raw = f"{desc_snippet} {core_evidence} {title}".strip()
+    else:
+        raw = f"{title} {core_evidence}".strip()
+
     tokens = re.findall(r"[A-Za-z0-9][A-Za-z0-9\-\+]{1,24}|[\u4e00-\u9fff]{2,8}", raw)
     selected: list[str] = []
     seen: set[str] = set()
@@ -170,11 +294,211 @@ def extract_search_query(signal: dict[str, Any], core_evidence: str = "") -> str
         low = tok.lower()
         if low in _STOPWORDS or low in seen or low.isdigit():
             continue
+        if re.fullmatch(r"\d+[kKmM]?", tok):
+            continue
         seen.add(low)
         selected.append(tok)
         if len(selected) >= 5:
             break
     return " ".join(selected)
+
+
+def extract_candidate_keywords(
+    signal: dict[str, Any],
+    core_evidence: str = "",
+    triage_keywords: list[str] | None = None,
+    *,
+    max_keywords: int = 3,
+) -> list[str]:
+    """收集候选信号用于 DataForSEO 批量查量的 1–3 个纯英文搜索词。"""
+    picked: list[str] = []
+    seen: set[str] = set()
+
+    def _add(raw_kw: str) -> None:
+        cleaned = _clean_keyword_phrase(raw_kw)
+        if not cleaned:
+            return
+        # 仅保留含英文字母的词（Google Ads 英文查量）
+        if not re.search(r"[A-Za-z]{2,}", cleaned):
+            return
+        key = cleaned.lower()
+        if key not in seen and len(picked) < max_keywords:
+            seen.add(key)
+            picked.append(cleaned)
+
+    for kw in triage_keywords or []:
+        _add(kw)
+
+    if not picked:
+        fallback = extract_search_query(signal, core_evidence, triage_keywords=None)
+        # 仅保留英文 token 作为查量词
+        en_tokens = re.findall(r"[A-Za-z][A-Za-z0-9\-\+]{1,24}", fallback)
+        if en_tokens:
+            _add(" ".join(en_tokens[:4]))
+
+    return picked
+
+
+async def fetch_dataforseo_search_volumes(
+    keywords: list[str],
+    *,
+    login: str,
+    password: str,
+    location_code: int = 2840,
+    language_code: str = "en",
+    client: httpx.AsyncClient | None = None,
+) -> tuple[dict[str, dict[str, Any]], float]:
+    """
+    批量调用 DataForSEO Google Ads Search Volume Live API（整批候选合并为 1 次 HTTP 请求，~$0.09/轮）。
+    返回 (lowercase_keyword -> {keyword, search_volume, competition, competition_index, cpc}, api_cost_usd)。
+    """
+    clean_login = (login or "").strip()
+    clean_password = (password or "").strip()
+    if not clean_login or not clean_password:
+        return {}, 0.0
+
+    deduped: list[str] = []
+    seen: set[str] = set()
+    for raw_kw in keywords:
+        cleaned = _clean_keyword_phrase(raw_kw)
+        if not cleaned or not re.search(r"[A-Za-z]{2,}", cleaned):
+            continue
+        low = cleaned.lower()
+        if low not in seen:
+            seen.add(low)
+            deduped.append(cleaned)
+        if len(deduped) >= 700:
+            break
+
+    if not deduped:
+        return {}, 0.0
+
+    owns_client = client is None
+    http_client = client or httpx.AsyncClient(timeout=25.0)
+    try:
+        resp = await http_client.post(
+            "https://api.dataforseo.com/v3/keywords_data/google_ads/search_volume/live",
+            auth=(clean_login, clean_password),
+            json=[
+                {
+                    "keywords": deduped,
+                    "location_code": int(location_code or 2840),
+                    "language_code": (language_code or "en").strip().lower(),
+                }
+            ],
+            timeout=25.0,
+        )
+        if resp.status_code != 200:
+            logger.warning("DataForSEO 查量返回 HTTP %s: %s", resp.status_code, resp.text[:200])
+            return {}, 0.0
+        payload = resp.json()
+        cost = float(payload.get("cost") or 0.0)
+        if int(payload.get("status_code") or 0) != 20000:
+            logger.warning(
+                "DataForSEO 查量业务状态异常 (%s): %s",
+                payload.get("status_code"),
+                payload.get("status_message"),
+            )
+            return {}, cost
+
+        result_map: dict[str, dict[str, Any]] = {}
+        tasks = payload.get("tasks") or []
+        for task in tasks:
+            if not isinstance(task, dict):
+                continue
+            for item in task.get("result") or []:
+                if not isinstance(item, dict):
+                    continue
+                kw = str(item.get("keyword") or "").strip()
+                if not kw:
+                    continue
+                vol_raw = item.get("search_volume")
+                vol = int(vol_raw) if isinstance(vol_raw, (int, float)) else None
+                cpc_raw = item.get("cpc")
+                cpc = round(float(cpc_raw), 2) if isinstance(cpc_raw, (int, float)) else None
+                comp_idx = item.get("competition_index")
+                result_map[kw.lower()] = {
+                    "keyword": kw,
+                    "search_volume": vol,
+                    "competition": item.get("competition"),
+                    "competition_index": int(comp_idx) if isinstance(comp_idx, (int, float)) else None,
+                    "cpc": cpc,
+                }
+        logger.info(
+            "DataForSEO 批量查量完成：查询 %d 个词，命中 %d 条记录，花费 $%.4f",
+            len(deduped),
+            sum(1 for v in result_map.values() if (v.get("search_volume") or 0) > 0),
+            cost,
+        )
+        return result_map, round(cost, 4)
+    except Exception as exc:
+        logger.warning("DataForSEO 批量查量异常（已降级跳过）: %s", exc)
+        return {}, 0.0
+    finally:
+        if owns_client:
+            await http_client.aclose()
+
+
+def build_search_volume_summary(
+    candidate_keywords: list[str],
+    search_volume_lookup: dict[str, dict[str, Any]] | None,
+    *,
+    dataforseo_enabled: bool = False,
+) -> dict[str, Any]:
+    """将 DataForSEO 批量查量结果映射到单个候选信号，并产出确定性量级判定。"""
+    if not dataforseo_enabled or search_volume_lookup is None:
+        return {
+            "provider": "disabled",
+            "queried_keywords": list(candidate_keywords),
+            "items": [],
+            "max_monthly_volume": None,
+            "total_monthly_volume": 0,
+            "any_volume_found": False,
+            "verdict": "disabled",
+        }
+
+    items: list[dict[str, Any]] = []
+    max_vol = 0
+    total_vol = 0
+    any_found = False
+    for kw in candidate_keywords:
+        row = search_volume_lookup.get(kw.lower())
+        if row:
+            vol = row.get("search_volume")
+            items.append(row)
+            if isinstance(vol, int) and vol > 0:
+                any_found = True
+                max_vol = max(max_vol, vol)
+                total_vol += vol
+        else:
+            items.append(
+                {
+                    "keyword": kw,
+                    "search_volume": None,
+                    "competition": None,
+                    "competition_index": None,
+                    "cpc": None,
+                }
+            )
+
+    if not any_found:
+        verdict = "unverified_null"
+    elif max_vol >= 2000:
+        verdict = "verified_high"
+    elif max_vol >= 300:
+        verdict = "verified_mid"
+    else:
+        verdict = "verified_low"
+
+    return {
+        "provider": "dataforseo",
+        "queried_keywords": list(candidate_keywords),
+        "items": items,
+        "max_monthly_volume": max_vol if any_found else 0,
+        "total_monthly_volume": total_vol,
+        "any_volume_found": any_found,
+        "verdict": verdict,
+    }
 
 
 async def fetch_google_autocomplete(
@@ -376,9 +700,88 @@ async def fetch_free_alternatives(
         return []
     return await _search_web(
         client,
-        f"{query} free online OR open source OR no watermark",
+        f'"{query}" free online OR free no watermark OR open source',
         serper_api_key=serper_api_key,
     )
+
+
+async def probe_free_alternatives(
+    client: httpx.AsyncClient,
+    free_alternatives: list[dict[str, Any]],
+    *,
+    max_urls: int = 2,
+) -> list[dict[str, Any]]:
+    """对 Top 2 免费竞品做限额页面探测，核实是否真免费无水印或存在明显硬伤（防止仅看搜索摘要漏判/误杀）。"""
+    targets: list[dict[str, str]] = []
+    seen_domains: set[str] = set()
+    for item in free_alternatives or []:
+        if not isinstance(item, dict):
+            continue
+        url = str(item.get("url") or "").strip()
+        domain = normalize_domain(url)
+        if not domain or domain in seen_domains or _is_aggregator_domain(domain):
+            continue
+        seen_domains.add(domain)
+        targets.append(
+            {
+                "title": str(item.get("title") or domain)[:80],
+                "url": url,
+                "domain": domain,
+                "snippet": str(item.get("snippet") or ""),
+            }
+        )
+        if len(targets) >= max_urls:
+            break
+
+    if not targets:
+        return []
+
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36",
+        "Accept": "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8",
+    }
+
+    async def _probe(target: dict[str, str]) -> dict[str, Any]:
+        combined_text = f"{target['title']} {target['snippet']}".lower()
+        fetched = False
+        try:
+            resp = await client.get(
+                target["url"], headers=headers, timeout=4.5, follow_redirects=True
+            )
+            if resp.status_code == 200 and "text/html" in (resp.headers.get("content-type") or "").lower():
+                soup = BeautifulSoup(resp.text[:35000], "html.parser")
+                for tag in soup(["script", "style", "noscript", "svg"]):
+                    tag.decompose()
+                body_text = soup.get_text(" ", strip=True)[:8000].lower()
+                combined_text = f"{combined_text} {body_text}"
+                fetched = True
+        except Exception:
+            pass
+
+        free_hits = [label for kw, label in _FREE_PAGE_SIGNALS if kw in combined_text]
+        limit_hits = [label for kw, label in _FREE_LIMIT_SIGNALS if kw in combined_text]
+        prices = _extract_prices_from_text(combined_text, max_items=3)
+        # 去重保持顺序
+        free_hits = list(dict.fromkeys(free_hits))
+        limit_hits = list(dict.fromkeys(limit_hits))
+        if prices:
+            limit_hits.append(f"含付费档({'/'.join(prices[:2])})")
+
+        return {
+            "domain": target["domain"],
+            "url": target["url"],
+            "title": target["title"],
+            "fetched": fetched,
+            "free_signals": free_hits[:4],
+            "limit_signals": limit_hits[:4],
+            "is_strong_free": bool(
+                any(x in free_hits for x in ("宣称100%免费", "宣称完全免费", "宣称永久免费", "无水印", "开源免费"))
+                and not limit_hits
+            ),
+        }
+
+    results = await asyncio.gather(*(_probe(t) for t in targets), return_exceptions=True)
+    return [r for r in results if isinstance(r, dict)]
 
 
 def _extract_prices_from_text(text: str, *, max_items: int = 4) -> list[str]:
@@ -699,9 +1102,21 @@ async def enrich_candidate_signal(
     enable_crux: bool = True,
     crux_cache_dir: str | None = None,
     enable_pricing_probe: bool = True,
+    enable_free_probe: bool = True,
+    triage_keywords: list[str] | None = None,
+    search_volume_lookup: dict[str, dict[str, Any]] | None = None,
+    dataforseo_enabled: bool = False,
 ) -> dict[str, Any]:
-    """打分前轻量外部事实检索（搜索联想 + GitHub 开源替代 + Serper/DDG 市场竞品 + 免费替代品 + CrUX 流量 + 竞品定价墙与收入核验）。"""
-    query = extract_search_query(signal, core_evidence)
+    """打分前轻量外部事实检索（搜索联想 + DataForSEO 真实搜索量 + GitHub 开源替代 + Serper/DDG 市场竞品 + 免费替代品页面实测 + CrUX 流量 + 竞品定价墙与收入核验）。"""
+    query = extract_search_query(signal, core_evidence, triage_keywords=triage_keywords)
+    candidate_keywords = extract_candidate_keywords(
+        signal, core_evidence, triage_keywords=triage_keywords, max_keywords=3
+    )
+    search_volume_summary = build_search_volume_summary(
+        candidate_keywords,
+        search_volume_lookup,
+        dataforseo_enabled=dataforseo_enabled,
+    )
     target_domain = _extract_product_domain(signal) if enable_crux else ""
     meta = signal.get("engagement_meta") if isinstance(signal.get("engagement_meta"), dict) else {}
     has_direct_meta = any(
@@ -712,10 +1127,13 @@ async def enrich_candidate_signal(
     if not query and not target_domain and not has_direct_meta:
         return {
             "query": "",
+            "candidate_keywords": candidate_keywords,
+            "search_volume": search_volume_summary,
             "autocomplete_suggestions": [],
             "github_repos": [],
             "market_competitors": [],
             "free_alternatives": [],
+            "free_alternatives_probed": [],
             "competitor_pricing": [],
             "revenue_proof": build_revenue_proof_summary(signal, [], None),
             "crux_traffic": None,
@@ -724,7 +1142,7 @@ async def enrich_candidate_signal(
 
     owns_client = client is None
     http_client = client or httpx.AsyncClient(
-        headers={"User-Agent": "OpportunityRadar/2.2"}
+        headers={"User-Agent": "OpportunityRadar/2.4"}
     )
     try:
         async def _empty_list() -> list[dict[str, Any]]:
@@ -767,10 +1185,12 @@ async def enrich_candidate_signal(
         free_alt = free_res if isinstance(free_res, list) else []
         crux_info = crux_res if isinstance(crux_res, dict) else None
 
-        comp_pricing: list[dict[str, Any]] = []
-        if enable_pricing_probe and (comp or target_domain):
+        # 并行执行竞品定价探测 + Top 2 免费竞品真实页面抓取
+        async def _probe_pricing() -> list[dict[str, Any]]:
+            if not (enable_pricing_probe and (comp or target_domain)):
+                return []
             try:
-                comp_pricing = await fetch_competitor_pricing(
+                return await fetch_competitor_pricing(
                     http_client,
                     comp,
                     target_domain=target_domain,
@@ -780,19 +1200,43 @@ async def enrich_candidate_signal(
                 )
             except Exception as exc:
                 logger.debug("竞品定价页探测跳过: %s", exc)
+                return []
+
+        async def _probe_free() -> list[dict[str, Any]]:
+            if not (enable_free_probe and free_alt):
+                return []
+            try:
+                return await probe_free_alternatives(http_client, free_alt, max_urls=2)
+            except Exception as exc:
+                logger.debug("免费竞品页面探测跳过: %s", exc)
+                return []
+
+        comp_pricing, free_probed = await asyncio.gather(_probe_pricing(), _probe_free())
 
         revenue_proof = build_revenue_proof_summary(signal, comp_pricing, crux_info)
         return {
             "query": query,
+            "candidate_keywords": candidate_keywords,
+            "search_volume": search_volume_summary,
             "autocomplete_suggestions": ac,
             "github_repos": gh,
             "market_competitors": comp,
             "free_alternatives": free_alt,
+            "free_alternatives_probed": free_probed,
             "competitor_pricing": comp_pricing,
             "revenue_proof": revenue_proof,
             "crux_traffic": crux_info,
             "search_provider": "serper" if serper_api_key.strip() else "duckduckgo",
-            "verified": bool(ac or gh or comp or free_alt or crux_info or comp_pricing or has_direct_meta),
+            "verified": bool(
+                ac
+                or gh
+                or comp
+                or free_alt
+                or crux_info
+                or comp_pricing
+                or has_direct_meta
+                or search_volume_summary.get("any_volume_found")
+            ),
         }
     finally:
         if owns_client:
@@ -815,6 +1259,32 @@ def format_enrichment_for_scorer(enrichment: dict[str, Any] | None) -> str:
     rev_proof = enrichment.get("revenue_proof")
     if isinstance(rev_proof, dict) and rev_proof.get("summary"):
         lines.append(f"- 💰 竞品收入与付费墙核验结论（{rev_proof.get('level', 'unknown')}）：{rev_proof['summary']}")
+
+    sv = enrichment.get("search_volume")
+    if isinstance(sv, dict) and sv.get("provider") == "dataforseo":
+        sv_items = sv.get("items") or []
+        sv_parts: list[str] = []
+        for item in sv_items[:4]:
+            if not isinstance(item, dict):
+                continue
+            kw = item.get("keyword") or ""
+            vol = item.get("search_volume")
+            cpc = item.get("cpc")
+            comp_lvl = item.get("competition") or ""
+            vol_str = f"{int(vol):,}/月" if isinstance(vol, int) else "无数据(null)"
+            extra = f", CPC ${cpc:.2f}" if isinstance(cpc, (int, float)) else ""
+            extra += f", 竞争={comp_lvl}" if comp_lvl else ""
+            sv_parts.append(f"`{kw}`: {vol_str}{extra}")
+        if sv.get("any_volume_found"):
+            lines.append(
+                f"- 📈 DataForSEO 美国真实月搜索量（{sv.get('verdict')} · 峰值 {int(sv.get('max_monthly_volume') or 0):,}/月）："
+                + "；".join(sv_parts)
+            )
+        else:
+            lines.append(
+                f"- ⚠️ DataForSEO 美国真实月搜索量：已查核心词均无搜索量数据（null/0）（{'；'.join(sv_parts)}）——"
+                "系统确定性护栏将把 `cold_start_clarity` 封顶 ≤18/35，禁止靠脑补长尾词给冷启动高分！"
+            )
 
     comp_pricing = enrichment.get("competitor_pricing") or []
     if comp_pricing:
@@ -862,6 +1332,21 @@ def format_enrichment_for_scorer(enrichment: dict[str, Any] | None) -> str:
         if comp_strs:
             lines.append("- 市场现有竞品线索：" + "；".join(comp_strs))
     free_alt = enrichment.get("free_alternatives") or []
+    free_probed = enrichment.get("free_alternatives_probed") or []
+    if free_probed:
+        probed_strs = []
+        for fp in free_probed[:2]:
+            if not isinstance(fp, dict):
+                continue
+            f_sigs = "、".join(fp.get("free_signals") or []) or "未见纯免费宣称"
+            l_sigs = "、".join(fp.get("limit_signals") or []) or "未见明显水印/限额"
+            tag = "🛑强免费无限制" if fp.get("is_strong_free") else "⚖️有免费但有限制/付费层"
+            probed_strs.append(f"{fp.get('domain', '')} [{tag} | 免费特征:{f_sigs} | 限制:{l_sigs}]")
+        if probed_strs:
+            lines.append(
+                "- 免费竞品真实页面探测（四级判定：`no_good_free` / `free_has_clear_gap` / `free_core_paid_layer` / `free_good_enough_kill`）："
+                + "；".join(probed_strs)
+            )
     if free_alt:
         free_strs = [
             f"{c.get('title', '')} ({c.get('url', '')}) — {c.get('snippet', '')}"
@@ -870,7 +1355,7 @@ def format_enrichment_for_scorer(enrichment: dict[str, Any] | None) -> str:
         ]
         if free_strs:
             lines.append(
-                "- 最便宜/免费无水印竞品线索（用于核算价格天花板，若免费版已足够好用且无明显硬伤请判 `free_good_enough_kill`）："
+                "- 最便宜/免费无水印竞品线索："
                 + "；".join(free_strs)
             )
     return "\n".join(lines) + "\n"

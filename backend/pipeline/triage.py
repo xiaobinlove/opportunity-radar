@@ -32,7 +32,7 @@ TRIAGE_SYSTEM_PROMPT_TEMPLATE = """# Role
 
 # 五条一票否决（命中任意一条直接判 pass: false）
 1. **企业核心交易/财务/订单重 SLA 脏活**：涉及商家实时订单同步、库存扣减、自动报税记账、企业多角色权限审批、Shopify/WooCommerce 商家核心业务插件等重售后运维方向。
-2. **ChatGPT / Claude 对话框随手可白嫖的薄套壳**：没有任何特定文件解析、可视化画布、公开数据串联、特定内容/目录资产或交付流程壁垒的纯文本套壳。
+2. **ChatGPT / Claude 免费层可完成 80% 的薄套壳 & 零点击纯信息意图**：没有任何特定文件解析、可视化画布、确定性规格校验、公开数据串联、特定内容/目录资产或交付流程壁垒的纯文本/文案生成套壳；或用户搜完即在 Google AI Overview / 摘要直接看到答案（零点击）、只能靠 AdSense 广告糊口的泛百科/纯信息站。
 3. **外行 10 秒内无法肉眼验收结果的深奥专业领域**：需要懂美国法律条文、临床医疗诊断、税务法典或冷门专业工程规范才能判断对错的黑话领域。
 4. **违法黑灰产或纯空泛鸡汤**：盗号撞库、短信接码绕过、成人色情/博彩、无具体业务细节的泛励志/卖课焦虑帖。
 5. **已有免费无水印且够用的工具覆盖核心功能**（仅针对纯工具产品）：例如免费 SSL 监控、基础在线格式转换等，对面免费工具已经完全够用且无硬伤的判淘汰（注：若本身是已有真实利润/流量的内容站、联盟站、目录站或挂牌站点，**不要**因“不是工具”或“有免费替代”而误杀！）。
@@ -49,9 +49,11 @@ TRIAGE_SYSTEM_PROMPT_TEMPLATE = """# Role
   "pass": true,
   "signal_type": "付费痛点" | "竞品差评" | "产品化案例" | "开源生态红利" | "噪音",
   "opportunity_kind_hint": "tool_product" | "content_site" | "productized_service" | "digital_asset" | "acquire_or_arbitrage" | null,
+  "search_keywords": ["english task keyword 1", "english task keyword 2"],
   "reject_reason": "若 pass 为 false，用 15 字以内说明淘汰原因；若为 true 填 null",
   "core_evidence": "若 pass 为 true，摘录原文中最能证明存在赚钱/产品化机会的 1 句原话或核心事实；若为 false 填 null"
-}}"""
+}}
+注意：`search_keywords` 仅在 `pass` 为 true 时必填（输出 2–3 个海外买家真正在 Google 搜索的纯英文「平台/场景 + 动作 + 产出」功能任务词，如 `"kdp cover resizer"`, `"gsc keyword cannibalization checker"`, `"pdf bank statement to excel"`；**严禁**输出品牌名、公司名、`MRR`、`TrustMRR`、`Stripe` 等噪音词！若 `pass` 为 false 填 `[]`）。"""
 
 TRIAGE_USER_PROMPT_TEMPLATE = """- 数据源平台：{source_platform}
 - 发布时间：{published_at}
@@ -73,6 +75,7 @@ class TriageResult(BaseModel):
         "digital_asset",
         "acquire_or_arbitrage",
     ] | None = None
+    search_keywords: list[str] = Field(default_factory=list)
     reject_reason: str | None = None
     core_evidence: str | None = None
 

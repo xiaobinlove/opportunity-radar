@@ -23,6 +23,7 @@ import {
   X,
 } from "lucide-react";
 import { useToast } from "@/components/AppShell";
+import { EnrichmentSettingsPanel } from "@/components/EnrichmentSettingsPanel";
 import { FounderProfilePanel } from "@/components/FounderProfilePanel";
 import { LlmSettingsPanel } from "@/components/LlmSettingsPanel";
 import { SchedulerSettingsPanel } from "@/components/SchedulerSettingsPanel";
@@ -32,6 +33,7 @@ import {
   deleteBlacklistRule,
   distillPreferenceProfile,
   fetchBlacklist,
+  fetchEnrichmentConfig,
   fetchFounderProfile,
   fetchLlmConfig,
   fetchNegativeSamples,
@@ -52,6 +54,7 @@ import {
 import type {
   AuditStats,
   BlacklistRule,
+  EnrichmentConfigStatus,
   FounderProfileResponse,
   LlmConfigStatus,
   NegativeSample,
@@ -89,6 +92,7 @@ export default function SourcesAndCalibrationPage() {
   const [savingConfig, setSavingConfig] = useState(false);
   const [schedulerStatus, setSchedulerStatus] = useState<SchedulerStatus | null>(null);
   const [llmConfig, setLlmConfig] = useState<LlmConfigStatus | null>(null);
+  const [enrichmentConfig, setEnrichmentConfig] = useState<EnrichmentConfigStatus | null>(null);
   const [founderProfile, setFounderProfile] = useState<FounderProfileResponse | null>(null);
   const [supplySignals, setSupplySignals] = useState<SupplySignalItem[]>([]);
   const [proposals, setProposals] = useState<SourceProposal[]>([]);
@@ -107,6 +111,7 @@ export default function SourcesAndCalibrationPage() {
         prefRes,
         schedRes,
         llmRes,
+        enrichRes,
         founderRes,
         supplyRes,
         propRes,
@@ -118,6 +123,7 @@ export default function SourcesAndCalibrationPage() {
         fetchPreferences().catch(() => null),
         fetchScheduler().catch(() => null),
         fetchLlmConfig().catch(() => null),
+        fetchEnrichmentConfig().catch(() => null),
         fetchFounderProfile().catch(() => null),
         fetchSupplySignals(18).catch(() => null),
         fetchSourceProposals("pending").catch(() => null),
@@ -131,6 +137,9 @@ export default function SourcesAndCalibrationPage() {
       }
       if (llmRes) {
         setLlmConfig(llmRes);
+      }
+      if (enrichRes) {
+        setEnrichmentConfig(enrichRes);
       }
       if (founderRes) {
         setFounderProfile(founderRes);
@@ -385,6 +394,12 @@ export default function SourcesAndCalibrationPage() {
       <LlmSettingsPanel
         initialConfig={llmConfig}
         onSaved={(updated) => setLlmConfig(updated)}
+      />
+
+      {/* 0.6 DataForSEO & Pre-score Enrichment Switch */}
+      <EnrichmentSettingsPanel
+        initialConfig={enrichmentConfig}
+        onSaved={(updated) => setEnrichmentConfig(updated)}
       />
 
       {/* 1. Sources Health Matrix */}

@@ -45,8 +45,24 @@ EVIDENCE_TIER_LABELS: dict[str, str] = {
 FREE_CEILING_LABELS: dict[str, str] = {
     "no_good_free": "✅ 无像样免费竞品",
     "free_has_clear_gap": "⚠️ 免费版有明显硬伤",
+    "free_core_paid_layer": "🟡 免费核心+付费层成立",
     "free_good_enough_kill": "🛑 已有免费够用竞品",
 }
+
+
+def _format_search_volume_brief(enrichment: dict[str, Any]) -> str:
+    sv = enrichment.get("search_volume") if isinstance(enrichment.get("search_volume"), dict) else None
+    if not sv or sv.get("provider") != "dataforseo":
+        return ""
+    if not sv.get("any_volume_found"):
+        return "⚠️ DataForSEO 核心词月量 null/0（已封顶冷启动 ≤18）"
+    top_items = [
+        f"{it.get('keyword')}({int(it['search_volume']):,}/月"
+        + (f", CPC ${float(it['cpc']):.2f})" if isinstance(it.get("cpc"), (int, float)) else ")")
+        for it in (sv.get("items") or [])[:3]
+        if isinstance(it, dict) and isinstance(it.get("search_volume"), int) and it["search_volume"] > 0
+    ]
+    return "📈 真实月搜：" + " · ".join(top_items) if top_items else ""
 
 QUADRANT_LABELS: dict[str, str] = {
     "priority": "🎯 双高必做",
@@ -109,113 +125,144 @@ def _format_stats_summary(run_stats: dict[str, Any]) -> str:
     )
 
 
-def render_markdown_digest(opportunities: list[dict[str, Any]], run_stats: dict[str, Any] | None = None) -> str:
-    """渲染终端/日志可读的 Markdown 日报。"""
+def render_markdown_digest(
+    opportunities: list[dict[str, Any]],
+    run_stats: dict[str, Any] | None = None,
+    *,
+    practice_opportunities: list[dict[str, Any]] | None = None,
+) -> str:
+    """渲染终端/日志可读的 Markdown 日报（v2.4 双档：赚钱档 ≥70 + 练手档 50–69 Top 3）。"""
     today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    lines = [f"# 📡 Opportunity Radar 每日高分机会 ({today})", ""]
+    practice_list = list(practice_opportunities or [])
+    lines = [f"# 📡 Opportunity Radar 每日双档机会 ({today})", ""]
 
     if run_stats:
         lines.append(f"> {_format_stats_summary(run_stats)}")
         lines.append("")
 
-    if not opportunities:
+    if not opportunities and not practice_list:
         lines.append("今日暂无达到推送阈值的新增或共振升级机会。")
         return "\n".join(lines)
 
-    for idx, opp in enumerate(opportunities, start=1):
-        resonance_tag = " 🔥 跨平台共振" if is_cross_platform_resonance(opp) else ""
-        explore_tag = " 🧭 探索位" if opp.get("is_exploration") else ""
-        track_label = TRACK_LABELS.get(str(opp.get("opportunity_track") or ""), "")
-        track_prefix = f"[{track_label}] " if track_label else ""
-        platforms = ", ".join(opp.get("source_platforms") or [])
-        scores = opp.get("scores") or {}
-        tags = " ".join(f"`#{t}`" for t in (opp.get("tags") or []))
-        evidence_urls = opp.get("evidence_urls") or []
-        first_url = evidence_urls[0].get("url", "") if evidence_urls else ""
-        fit_summary = _format_fit_summary(opp)
-        fit_reason = str(opp.get("personal_fit_reason") or "").strip()
-        rerank_reason = str(opp.get("rerank_reason") or "").strip()
-        card_v2 = opp.get("card_v2_json") if isinstance(opp.get("card_v2_json"), dict) else None
-        enrichment = opp.get("enrichment_json") if isinstance(opp.get("enrichment_json"), dict) else {}
-        rev_proof = enrichment.get("revenue_proof") if isinstance(enrichment.get("revenue_proof"), dict) else {}
-        rev_proof_summary = str(rev_proof.get("summary") or "").strip()
+    if opportunities:
+        lines.append(f"## 💰 赚钱档精选（≥70 分 · 共 {len(opportunities)} 条）")
+        lines.append("")
+    else:
+        lines.append("## 💰 赚钱档精选：本轮暂无 ≥70 分且通过硬门的机会（已自动呈报下方练手档）")
+        lines.append("")
 
-        if card_v2:
-            kind_key = str(opp.get("opportunity_kind") or "tool_product")
-            kind_label = OPPORTUNITY_KIND_LABELS.get(kind_key, "🛠️ 工具产品")
-            money_play = card_v2.get("money_play") if isinstance(card_v2.get("money_play"), dict) else None
-            is_money = kind_key != "tool_product" and bool(money_play and money_play.get("how_money_flows"))
-            ev_tier = EVIDENCE_TIER_LABELS.get(
-                str(card_v2.get("evidence_tier") or ""), "🟠 纯推测假设"
-            )
-            ev_note = str(card_v2.get("evidence_tier_note") or "").strip()
-            free_verdict = FREE_CEILING_LABELS.get(
-                str(card_v2.get("free_ceiling_verdict") or ""), ""
-            )
-            cheapest_free = str(card_v2.get("cheapest_free_alternative") or "").strip()
-            ws = card_v2.get("workflow_steps") or {}
-            csp = card_v2.get("cold_start_pack") or {}
-            kws = ", ".join(str(k) for k in (csp.get("search_keywords") or [])[:5])
-            bms = "；".join(
-                f"{b.get('name', '')} ({b.get('pricing_or_traction', '待验证')})"
-                for b in (card_v2.get("benchmarks") or [])[:3]
-                if isinstance(b, dict)
-            )
-            billing_tag = (
-                "🪙 AI点数包按次扣费"
-                if card_v2.get("cost_billing_tier") == "medium_high_ai_credits"
-                else "⚡ 免费体验 + $5-$19点数包/买断"
-            )
-            lines.extend(
-                [
-                    f"## {idx}. [{kind_label}] {track_prefix}[{opp.get('total_score', 0)}分] {opp.get('title', '')}{resonance_tag}{explore_tag}",
-                    f"- **类型**：{opp.get('category', '')} | **证据等级**：{ev_tier}" + (f"（{ev_note}）" if ev_note else "") + f" | **来源**：{platforms}",
-                    f"- **💰 竞品收入/付费核验**：{rev_proof_summary}" if rev_proof_summary else None,
-                    f"- **评分拆解**：{_format_score_breakdown(scores)}",
-                    f"- **个人适配**：{fit_summary}" + (f"（{fit_reason}）" if fit_reason else "") if fit_summary else None,
-                    f"- **入选理由**：{rerank_reason}" if rerank_reason else None,
-                    f"- **一句话人话定位**：{card_v2.get('positioning_contrast', '')}",
-                    *(
-                        [
-                            f"- **钱怎么来**：{money_play.get('how_money_flows', '')}",
-                            f"- **谁已经在赚**：{money_play.get('who_is_earning', '')}",
-                            f"- **第一周动作**：{money_play.get('first_week_action', '')}",
-                            f"- **收入天花板**：{money_play.get('revenue_ceiling', '')}",
-                            f"- **最大风险**：{money_play.get('biggest_risk', '') or card_v2.get('honest_red_flag', '')}",
-                        ]
-                        if is_money and money_play
-                        else [
-                            f"- **网页 3 步画面**：输入={ws.get('input', '')} → 甜头={ws.get('free_hook', '')} → 收钱={ws.get('paid_trigger', '')}（{billing_tag}）",
-                            f"- **免费竞品天花板**：{free_verdict} · {cheapest_free}" if cheapest_free else None,
-                            f"- **对标与切口**：{bms or '待验证'} ｜ {card_v2.get('entry_angle_detail', '')}",
-                            f"- **首站英文搜索词**：{kws or '待补充'}" + (f" | Chrome钩子：{csp.get('chrome_hook')}" if csp.get("chrome_hook") else ""),
-                            f"- **诚实泼冷水**：算力 {card_v2.get('unit_cost_estimate', '未估算')} · {card_v2.get('honest_red_flag', '')}",
-                        ]
-                    ),
-                    f"- **标签**：{tags}" if tags else "",
-                    f"- **溯源链接**：{first_url}" if first_url else "",
-                    "",
-                ]
-            )
-        else:
-            lines.extend(
-                [
-                    f"## {idx}. [{opp.get('total_score', 0)}分] {opp.get('title', '')}{resonance_tag}{explore_tag}",
-                    f"- **类型**：{opp.get('category', '')} | **来源**：{platforms}（提及 {opp.get('mention_count', 1)} 次）",
-                    f"- **评分拆解**：{_format_score_breakdown(scores)}",
-                    f"- **个人适配**：{fit_summary}" + (f"（{fit_reason}）" if fit_reason else "") if fit_summary else None,
-                    f"- **入选理由**：{rerank_reason}" if rerank_reason else None,
-                    f"- **目标人群**：{opp.get('target_audience', '')}",
-                    f"- **核心痛点**：{opp.get('pain_point_summary', '')}",
-                    f"- **变现模式**：{opp.get('monetization_model', '')}",
-                    f"- **7 天 MVP 验证**：{opp.get('mvp_action', '')}",
-                    f"- **冷启动渠道**：{opp.get('acquisition_channel', '')}",
-                    f"- **主要风险**：{opp.get('risks_and_traps', '')}",
-                    f"- **标签**：{tags}" if tags else "",
-                    f"- **溯源链接**：{first_url}" if first_url else "",
-                    "",
-                ]
-            )
+    combined_sections: list[tuple[str, list[dict[str, Any]]]] = [("money", opportunities)]
+    if practice_list:
+        combined_sections.append(("practice", practice_list))
+
+    for section_kind, section_items in combined_sections:
+        if section_kind == "practice":
+            lines.extend(["", f"## 🛠️ 练手档候选（50–69 分 Top {len(section_items)} · 附一周上线/付费墙/零现金核查）", ""])
+        for idx, opp in enumerate(section_items, start=1):
+            resonance_tag = " 🔥 跨平台共振" if is_cross_platform_resonance(opp) else ""
+            explore_tag = " 🧭 探索位" if opp.get("is_exploration") else ""
+            tier_tag = " [🛠️练手档]" if section_kind == "practice" or opp.get("push_tier") == "practice" else ""
+            track_label = TRACK_LABELS.get(str(opp.get("opportunity_track") or ""), "")
+            track_prefix = f"[{track_label}] " if track_label else ""
+            platforms = ", ".join(opp.get("source_platforms") or [])
+            scores = opp.get("scores") or {}
+            tags = " ".join(f"`#{t}`" for t in (opp.get("tags") or []))
+            evidence_urls = opp.get("evidence_urls") or []
+            first_url = evidence_urls[0].get("url", "") if evidence_urls else ""
+            fit_summary = _format_fit_summary(opp)
+            fit_reason = str(opp.get("personal_fit_reason") or "").strip()
+            rerank_reason = str(opp.get("rerank_reason") or "").strip()
+            card_v2 = opp.get("card_v2_json") if isinstance(opp.get("card_v2_json"), dict) else None
+            enrichment = opp.get("enrichment_json") if isinstance(opp.get("enrichment_json"), dict) else {}
+            rev_proof = enrichment.get("revenue_proof") if isinstance(enrichment.get("revenue_proof"), dict) else {}
+            rev_proof_summary = str(rev_proof.get("summary") or "").strip()
+            sv_brief = _format_search_volume_brief(enrichment)
+
+            if card_v2:
+                kind_key = str(opp.get("opportunity_kind") or "tool_product")
+                kind_label = OPPORTUNITY_KIND_LABELS.get(kind_key, "🛠️ 工具产品")
+                money_play = card_v2.get("money_play") if isinstance(card_v2.get("money_play"), dict) else None
+                is_money = kind_key != "tool_product" and bool(money_play and money_play.get("how_money_flows"))
+                pr = card_v2.get("practice_readiness") if isinstance(card_v2.get("practice_readiness"), dict) else None
+                ev_tier = EVIDENCE_TIER_LABELS.get(
+                    str(card_v2.get("evidence_tier") or ""), "🟠 纯推测假设"
+                )
+                ev_note = str(card_v2.get("evidence_tier_note") or "").strip()
+                free_verdict = FREE_CEILING_LABELS.get(
+                    str(card_v2.get("free_ceiling_verdict") or ""), ""
+                )
+                cheapest_free = str(card_v2.get("cheapest_free_alternative") or "").strip()
+                ws = card_v2.get("workflow_steps") or {}
+                csp = card_v2.get("cold_start_pack") or {}
+                kws = ", ".join(str(k) for k in (csp.get("search_keywords") or [])[:5])
+                bms = "；".join(
+                    f"{b.get('name', '')} ({b.get('pricing_or_traction', '待验证')})"
+                    for b in (card_v2.get("benchmarks") or [])[:3]
+                    if isinstance(b, dict)
+                )
+                billing_tag = (
+                    "🪙 AI点数包按次扣费"
+                    if card_v2.get("cost_billing_tier") == "medium_high_ai_credits"
+                    else "⚡ 免费体验 + $5-$19点数包/买断"
+                )
+                lines.extend(
+                    [
+                        f"### {idx}.{tier_tag} [{kind_label}] {track_prefix}[{opp.get('total_score', 0)}分] {opp.get('title', '')}{resonance_tag}{explore_tag}",
+                        f"- **类型**：{opp.get('category', '')} | **证据等级**：{ev_tier}" + (f"（{ev_note}）" if ev_note else "") + f" | **来源**：{platforms}",
+                        f"- **💰 竞品收入/付费核验**：{rev_proof_summary}" if rev_proof_summary else None,
+                        f"- **🔍 搜索量核验**：{sv_brief}" if sv_brief else None,
+                        f"- **评分拆解**：{_format_score_breakdown(scores)}",
+                        f"- **个人适配**：{fit_summary}" + (f"（{fit_reason}）" if fit_reason else "") if fit_summary else None,
+                        f"- **入选理由**：{rerank_reason}" if rerank_reason else None,
+                        f"- **一句话人话定位**：{card_v2.get('positioning_contrast', '')}",
+                        *(
+                            [
+                                f"- **一周上线/付费墙/零现金核查**：MVP={pr.get('one_week_mvp', '')} ｜ 付费墙={pr.get('paywall_design', '')} ｜ 获客={pr.get('zero_cash_channel', '')}"
+                            ]
+                            if section_kind == "practice" and pr and (pr.get("one_week_mvp") or pr.get("paywall_design"))
+                            else []
+                        ),
+                        *(
+                            [
+                                f"- **钱怎么来**：{money_play.get('how_money_flows', '')}",
+                                f"- **谁已经在赚**：{money_play.get('who_is_earning', '')}",
+                                f"- **第一周动作**：{money_play.get('first_week_action', '')}",
+                                f"- **收入天花板**：{money_play.get('revenue_ceiling', '')}",
+                                f"- **最大风险**：{money_play.get('biggest_risk', '') or card_v2.get('honest_red_flag', '')}",
+                            ]
+                            if is_money and money_play
+                            else [
+                                f"- **网页 3 步画面**：输入={ws.get('input', '')} → 甜头={ws.get('free_hook', '')} → 收钱={ws.get('paid_trigger', '')}（{billing_tag}）",
+                                f"- **免费竞品天花板**：{free_verdict} · {cheapest_free}" if cheapest_free else None,
+                                f"- **对标与切口**：{bms or '待验证'} ｜ {card_v2.get('entry_angle_detail', '')}",
+                                f"- **首站英文搜索词**：{kws or '待补充'}" + (f" | Chrome钩子：{csp.get('chrome_hook')}" if csp.get("chrome_hook") else ""),
+                                f"- **诚实泼冷水**：算力 {card_v2.get('unit_cost_estimate', '未估算')} · {card_v2.get('honest_red_flag', '')}",
+                            ]
+                        ),
+                        f"- **标签**：{tags}" if tags else "",
+                        f"- **溯源链接**：{first_url}" if first_url else "",
+                        "",
+                    ]
+                )
+            else:
+                lines.extend(
+                    [
+                        f"### {idx}.{tier_tag} [{opp.get('total_score', 0)}分] {opp.get('title', '')}{resonance_tag}{explore_tag}",
+                        f"- **类型**：{opp.get('category', '')} | **来源**：{platforms}（提及 {opp.get('mention_count', 1)} 次）",
+                        f"- **评分拆解**：{_format_score_breakdown(scores)}",
+                        f"- **个人适配**：{fit_summary}" + (f"（{fit_reason}）" if fit_reason else "") if fit_summary else None,
+                        f"- **入选理由**：{rerank_reason}" if rerank_reason else None,
+                        f"- **目标人群**：{opp.get('target_audience', '')}",
+                        f"- **核心痛点**：{opp.get('pain_point_summary', '')}",
+                        f"- **变现模式**：{opp.get('monetization_model', '')}",
+                        f"- **7 天 MVP 验证**：{opp.get('mvp_action', '')}",
+                        f"- **冷启动渠道**：{opp.get('acquisition_channel', '')}",
+                        f"- **主要风险**：{opp.get('risks_and_traps', '')}",
+                        f"- **标签**：{tags}" if tags else "",
+                        f"- **溯源链接**：{first_url}" if first_url else "",
+                        "",
+                    ]
+                )
     return "\n".join(line for line in lines if line is not None)
 
 
@@ -335,26 +382,42 @@ def _telegram_status_badges(opp: dict[str, Any]) -> str:
 
 
 def build_telegram_summary_message(
-    opportunities: list[dict[str, Any]], run_stats: dict[str, Any] | None = None
+    opportunities: list[dict[str, Any]],
+    run_stats: dict[str, Any] | None = None,
+    *,
+    practice_opportunities: list[dict[str, Any]] | None = None,
 ) -> str:
-    """构建 Telegram 每日漏斗总览与 Top N 目录消息。"""
+    """构建 Telegram 每日漏斗总览与双档目录消息（赚钱档 ≥70 + 练手档 50–69）。"""
     today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     e = html.escape
-    lines = [f"<b>📡 Opportunity Radar 每日雷达简报 ({e(today)})</b>"]
+    practice_list = list(practice_opportunities or [])
+    lines = [f"<b>📡 Opportunity Radar 每日雷达简报 · 双档 ({e(today)})</b>"]
 
     if run_stats:
         lines.append(f"<i>{_format_stats_summary(run_stats)}</i>")
 
-    lines.append(f"\n今日精选高分机会 <b>{len(opportunities)}</b> 条（请点击下方独立卡片按钮进行反馈）：")
-    for idx, opp in enumerate(opportunities, start=1):
-        resonance = " 🔥" if is_cross_platform_resonance(opp) else ""
-        fit_score = opp.get("personal_fit_score")
-        fit_tag = f" / 适配{int(fit_score)}" if fit_score is not None else ""
-        lines.append(
-            f"{idx}. <b>[{opp.get('total_score', 0)}分{fit_tag}]</b> {e(str(opp.get('title', '')))}{resonance}"
-        )
+    if opportunities:
+        lines.append(f"\n<b>💰 赚钱档精选（≥70分 · {len(opportunities)} 条）</b>：")
+        for idx, opp in enumerate(opportunities, start=1):
+            resonance = " 🔥" if is_cross_platform_resonance(opp) else ""
+            fit_score = opp.get("personal_fit_score")
+            fit_tag = f" / 适配{int(fit_score)}" if fit_score is not None else ""
+            lines.append(
+                f"{idx}. <b>[{opp.get('total_score', 0)}分{fit_tag}]</b> {e(str(opp.get('title', '')))}{resonance}"
+            )
+    else:
+        lines.append("\n<b>💰 赚钱档</b>：本轮暂无 ≥70 分且通过硬门的候选，已自动呈现下方练手档。")
 
-    lines.append("\n<i>常用指令：/blacklist 查看黑名单 · /ban 关键词 · /help</i>")
+    if practice_list:
+        lines.append(f"\n<b>🛠️ 练手档候选（50–69分 Top {len(practice_list)} · 1周可上线/零现金可测）</b>：")
+        for idx, opp in enumerate(practice_list, start=1):
+            fit_score = opp.get("personal_fit_score")
+            fit_tag = f" / 适配{int(fit_score)}" if fit_score is not None else ""
+            lines.append(
+                f"P{idx}. <b>[{opp.get('total_score', 0)}分{fit_tag}]</b> {e(str(opp.get('title', '')))}"
+            )
+
+    lines.append("\n<i>请点击下方独立卡片按钮进行反馈 · 常用指令：/blacklist · /ban · /help</i>")
     return "\n".join(lines)
 
 
@@ -405,6 +468,15 @@ def build_telegram_opportunity_card(opp: dict[str, Any], index: int | None = Non
     rev_proof_summary = str(rev_proof.get("summary") or "").strip()
     if rev_proof_summary:
         lines.append(f"• <b>💰 收入核验</b>：{e(rev_proof_summary)}")
+    sv_brief = _format_search_volume_brief(enrichment)
+    if sv_brief:
+        lines.append(f"• <b>🔍 搜索量核验</b>：{e(sv_brief)}")
+    if opp.get("push_tier") == "practice" and card_v2:
+        pr = card_v2.get("practice_readiness") if isinstance(card_v2.get("practice_readiness"), dict) else None
+        if pr and (pr.get("one_week_mvp") or pr.get("paywall_design")):
+            lines.append(
+                f"• <b>🛠️ 练手三核查</b>：MVP={e(str(pr.get('one_week_mvp', '')))} ｜ 付费墙={e(str(pr.get('paywall_design', '')))} ｜ 获客={e(str(pr.get('zero_cash_channel', '')))}"
+            )
 
     if card_v2:
         money_play = card_v2.get("money_play") if isinstance(card_v2.get("money_play"), dict) else None
@@ -604,37 +676,53 @@ class Notifier:
         opportunities: list[dict[str, Any]],
         run_stats: dict[str, Any] | None = None,
         dry_run: bool = False,
+        *,
+        practice_opportunities: list[dict[str, Any]] | None = None,
     ) -> list[str]:
-        """推送每日 Top N 机会卡片，返回成功推送的渠道列表。"""
+        """推送每日双档机会卡片（赚钱档 + 练手档），返回成功推送的渠道列表。"""
         self.last_telegram_message_ids = {}
-        if not opportunities:
-            logger.info("今日无满足推送条件的高分机会，跳过推送。")
+        practice_list = list(practice_opportunities or [])
+        all_to_send = [*opportunities, *practice_list]
+        if not all_to_send:
+            logger.info("今日无满足推送条件的高分或练手档机会，跳过推送。")
             return []
 
         if dry_run:
             logger.info("Dry-run 模式：跳过外部渠道推送，直接输出 Markdown 日报。")
-            print("\n" + render_markdown_digest(opportunities, run_stats))
+            print(
+                "\n"
+                + render_markdown_digest(
+                    opportunities, run_stats, practice_opportunities=practice_list
+                )
+            )
             return ["console"]
 
         sent_channels: list[str] = []
 
         if self.settings.has_feishu:
-            card = build_feishu_card(opportunities, run_stats)
+            card = build_feishu_card(all_to_send, run_stats)
             await self._post_json(self.settings.feishu_webhook_url, card)
             sent_channels.append("feishu")
-            logger.info("已推送 %d 条机会至飞书群机器人。", len(opportunities))
+            logger.info(
+                "已推送 %d 条机会（赚钱档 %d + 练手档 %d）至飞书群机器人。",
+                len(all_to_send),
+                len(opportunities),
+                len(practice_list),
+            )
 
         if self.settings.has_telegram:
             tg_url = f"https://api.telegram.org/bot{self.settings.telegram_bot_token}/sendMessage"
             summary_payload = {
                 "chat_id": self.settings.telegram_chat_id,
-                "text": build_telegram_summary_message(opportunities, run_stats),
+                "text": build_telegram_summary_message(
+                    opportunities, run_stats, practice_opportunities=practice_list
+                ),
                 "parse_mode": "HTML",
                 "disable_web_page_preview": True,
             }
             await self._post_json(tg_url, summary_payload)
 
-            for idx, opp in enumerate(opportunities, start=1):
+            for idx, opp in enumerate(all_to_send, start=1):
                 card_payload = {
                     "chat_id": self.settings.telegram_chat_id,
                     "text": build_telegram_opportunity_card(opp, index=idx),
@@ -649,11 +737,21 @@ class Notifier:
                     self.last_telegram_message_ids[str(opp_id)] = int(msg_id)
 
             sent_channels.append("telegram")
-            logger.info("已推送 1 条总览 + %d 条独立交互卡片至 Telegram。", len(opportunities))
+            logger.info(
+                "已推送 1 条双档总览 + %d 条独立交互卡片（赚钱档 %d + 练手档 %d）至 Telegram。",
+                len(all_to_send),
+                len(opportunities),
+                len(practice_list),
+            )
 
         if not sent_channels:
             logger.warning("未配置飞书或 Telegram 推送参数，改为输出到控制台。")
-            print("\n" + render_markdown_digest(opportunities, run_stats))
+            print(
+                "\n"
+                + render_markdown_digest(
+                    opportunities, run_stats, practice_opportunities=practice_list
+                )
+            )
             sent_channels.append("console")
 
         return sent_channels

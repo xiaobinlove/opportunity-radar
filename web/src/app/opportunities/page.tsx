@@ -102,6 +102,7 @@ const EVIDENCE_TEXT: Record<EvidenceTier, string> = {
 const CEILING_TEXT: Record<FreeCeilingVerdict, string> = {
   no_good_free: "暂无优质免费品",
   free_has_clear_gap: "免费品有明显短板",
+  free_core_paid_layer: "免费核心+付费层成立",
   free_good_enough_kill: "免费品已够用",
 };
 
@@ -124,6 +125,10 @@ function OpportunitiesContent() {
     () => searchParams.get("semantic") === "1"
   );
   const [minScore, setMinScore] = useState(() => searchParams.get("min_score") || "");
+  const [maxScore, setMaxScore] = useState(() => searchParams.get("max_score") || "");
+  const [minFitScore, setMinFitScore] = useState(
+    () => searchParams.get("min_fit_score") || ""
+  );
   const [quadrant, setQuadrant] = useState(() => searchParams.get("quadrant") || "");
   const [track, setTrack] = useState<"" | OpportunityTrack>(() => {
     const raw = searchParams.get("track");
@@ -181,6 +186,8 @@ function OpportunitiesContent() {
     if (appliedQuery.trim()) qs.set("q", appliedQuery.trim());
     if (semanticMode) qs.set("semantic", "1");
     if (minScore) qs.set("min_score", minScore);
+    if (maxScore) qs.set("max_score", maxScore);
+    if (minFitScore) qs.set("min_fit_score", minFitScore);
     if (quadrant) qs.set("quadrant", quadrant);
     if (track) qs.set("track", track);
     if (kind) qs.set("kind", kind);
@@ -198,6 +205,8 @@ function OpportunitiesContent() {
     appliedQuery,
     semanticMode,
     minScore,
+    maxScore,
+    minFitScore,
     quadrant,
     track,
     kind,
@@ -227,6 +236,8 @@ function OpportunitiesContent() {
     if (appliedQuery.trim()) count += 1;
     if (semanticMode) count += 1;
     if (minScore) count += 1;
+    if (maxScore) count += 1;
+    if (minFitScore) count += 1;
     if (quadrant) count += 1;
     if (track) count += 1;
     if (kind) count += 1;
@@ -241,6 +252,8 @@ function OpportunitiesContent() {
     appliedQuery,
     semanticMode,
     minScore,
+    maxScore,
+    minFitScore,
     quadrant,
     track,
     kind,
@@ -257,6 +270,8 @@ function OpportunitiesContent() {
     setAppliedQuery("");
     setSemanticMode(false);
     setMinScore("");
+    setMaxScore("");
+    setMinFitScore("");
     setQuadrant("");
     setTrack("");
     setKind("");
@@ -280,6 +295,8 @@ function OpportunitiesContent() {
       } else {
         const res = await fetchOpportunities({
           min_score: minScore ? Number(minScore) : undefined,
+          max_score: maxScore ? Number(maxScore) : undefined,
+          min_fit_score: minFitScore ? Number(minFitScore) : undefined,
           quadrant: quadrant || undefined,
           track: track || undefined,
           kind: kind || undefined,
@@ -305,6 +322,8 @@ function OpportunitiesContent() {
     semanticMode,
     appliedQuery,
     minScore,
+    maxScore,
+    minFitScore,
     quadrant,
     track,
     kind,
@@ -447,6 +466,60 @@ function OpportunitiesContent() {
 
       {filtersExpanded && (
         <div className="space-y-3">
+          {/* Dual-Tier Preset Tabs (v2.4: Money Tier >=70 vs Practice Tier 50-69) */}
+          <div className="flex flex-wrap items-center gap-2">
+            {[
+              {
+                key: "all",
+                label: "全部档位",
+                active: !minScore && !maxScore && !minFitScore,
+                onClick: () => {
+                  setMinScore("");
+                  setMaxScore("");
+                  setMinFitScore("");
+                  setPage(0);
+                },
+              },
+              {
+                key: "money",
+                label: "💰 赚钱档 (≥70分 · 适配≥50)",
+                active: minScore === "70" && !maxScore && minFitScore === "50",
+                onClick: () => {
+                  setMinScore("70");
+                  setMaxScore("");
+                  setMinFitScore("50");
+                  setSortBy("total_score");
+                  setPage(0);
+                },
+              },
+              {
+                key: "practice",
+                label: "🛠️ 练手档 (50–69分 · 适配≥55)",
+                active: minScore === "50" && maxScore === "69",
+                onClick: () => {
+                  setMinScore("50");
+                  setMaxScore("69");
+                  setMinFitScore("55");
+                  setSortBy("personal_fit_score");
+                  setPage(0);
+                },
+              },
+            ].map((tier) => (
+              <button
+                key={tier.key}
+                type="button"
+                onClick={tier.onClick}
+                className={`px-3.5 py-1.5 rounded-xl text-[13px] font-medium border transition-colors ${
+                  tier.active
+                    ? "bg-indigo-50 text-indigo-800 border-indigo-300 font-semibold"
+                    : "bg-white text-slate-600 border-slate-200 hover:text-slate-900 hover:border-slate-300"
+                }`}
+              >
+                {tier.label}
+              </button>
+            ))}
+          </div>
+
           {/* Opportunity Kind Tabs (v2.3) */}
           <div className="flex flex-wrap items-center gap-2">
             {KIND_TABS.map((tab) => {

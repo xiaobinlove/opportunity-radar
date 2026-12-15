@@ -194,7 +194,8 @@ def test_scorer_guardrails_free_ceiling_and_evidence_tier_caps() -> None:
         )
     )
     assert card_inferred.scores.monetization_margin == 18
-    assert card_inferred.total_score == 30 + 18 + 17 + 13
+    # v2.4 总分证据封顶：inferred_hypothesis 总分上限 74
+    assert card_inferred.total_score == 74
 
     # 3. 流量热度佐证：monetization_margin 强制封顶 <= 24
     card_traffic = OpportunityCard.model_validate(
@@ -206,7 +207,8 @@ def test_scorer_guardrails_free_ceiling_and_evidence_tier_caps() -> None:
         )
     )
     assert card_traffic.scores.monetization_margin == 24
-    assert card_traffic.total_score == 30 + 24 + 17 + 13
+    # v2.4 总分证据封顶：traffic_or_traction 总分上限 82
+    assert card_traffic.total_score == 82
 
     # 4. 免费无水印且够用竞品：强制 monetization_margin <= 10 且总分 <= 65
     card_free_kill = OpportunityCard.model_validate(

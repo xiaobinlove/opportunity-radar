@@ -23,7 +23,18 @@ export type EvidenceTier =
 export type FreeCeilingVerdict =
   | "no_good_free"
   | "free_has_clear_gap"
+  | "free_core_paid_layer"
   | "free_good_enough_kill";
+export type AiZeroClickRisk =
+  | "low"
+  | "chatgpt_replaceable"
+  | "zero_click_or_adsense_only";
+export type SearchVolumeVerdict =
+  | "verified_high"
+  | "verified_mid"
+  | "verified_low"
+  | "unverified_null"
+  | "disabled";
 export type CostBillingTier = "zero_low_cost" | "medium_high_ai_credits";
 export type SourceRole = "demand" | "supply" | "validation";
 export type ValidationOutcome =
@@ -33,8 +44,28 @@ export type ValidationOutcome =
   | "paid_intent"
   | "first_revenue";
 
+export interface SearchVolumeItem {
+  keyword: string;
+  search_volume?: number | null;
+  competition?: string | null;
+  competition_index?: number | null;
+  cpc?: number | null;
+}
+
+export interface SearchVolumeSummary {
+  provider: "dataforseo" | "disabled" | string;
+  queried_keywords?: string[];
+  items?: SearchVolumeItem[];
+  max_monthly_volume?: number | null;
+  total_monthly_volume?: number;
+  any_volume_found?: boolean;
+  verdict?: SearchVolumeVerdict;
+}
+
 export interface OpportunityEnrichment {
   query?: string;
+  candidate_keywords?: string[];
+  search_volume?: SearchVolumeSummary | null;
   autocomplete_suggestions?: string[];
   github_repos?: Array<{
     name: string;
@@ -51,6 +82,15 @@ export interface OpportunityEnrichment {
     title: string;
     url: string;
     snippet?: string;
+  }>;
+  free_alternatives_probed?: Array<{
+    domain: string;
+    url: string;
+    title?: string;
+    fetched?: boolean;
+    free_signals?: string[];
+    limit_signals?: string[];
+    is_strong_free?: boolean;
   }>;
   competitor_pricing?: Array<{
     name: string;
@@ -92,6 +132,20 @@ export interface MoneyPlayV2 {
   biggest_risk: string;
 }
 
+export interface FounderGateCheck {
+  mvp_within_1_week: boolean;
+  zero_cash_acquisition: boolean;
+  lightweight_ops: boolean;
+  creem_friendly: boolean;
+  violated_rules?: string[];
+}
+
+export interface PracticeReadinessV2 {
+  one_week_mvp: string;
+  paywall_design: string;
+  zero_cash_channel: string;
+}
+
 export interface OpportunityCardV2 {
   positioning_contrast: string;
   workflow_steps: {
@@ -106,6 +160,10 @@ export interface OpportunityCardV2 {
   evidence_tier_note: string;
   cheapest_free_alternative: string;
   free_ceiling_verdict: FreeCeilingVerdict;
+  ai_zero_click_risk?: AiZeroClickRisk;
+  search_volume_verdict?: SearchVolumeVerdict;
+  founder_gate?: FounderGateCheck | null;
+  practice_readiness?: PracticeReadinessV2 | null;
   benchmarks: Array<{
     name: string;
     url: string;
@@ -418,6 +476,18 @@ export interface SchedulerStatus {
   weekly_digest_enabled?: boolean;
   weekly_digest_cron?: string;
   next_weekly_digest_time?: string | null;
+}
+
+export interface EnrichmentConfigStatus {
+  enable_dataforseo: boolean;
+  dataforseo_configured: boolean;
+  dataforseo_login_masked: string;
+  dataforseo_location_code: number;
+  dataforseo_language_code: string;
+  enable_pre_score_enrichment: boolean;
+  enrichment_max_candidates: number;
+  serper_configured: boolean;
+  crux_enabled: boolean;
 }
 
 export interface HealthResponse {

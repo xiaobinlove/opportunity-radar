@@ -13,6 +13,8 @@ from db.repository import BaseRepository
 from pipeline.dedup import DedupCandidate
 from pipeline.enricher import (
     enrich_candidate_signal,
+    extract_candidate_keywords,
+    fetch_dataforseo_search_volumes,
     format_enrichment_for_scorer,
     format_structured_signal_meta,
 )
@@ -34,18 +36,30 @@ SCORER_SYSTEM_PROMPT_TEMPLATE = """# Role
 
 # 核心前提（非常重要）
 1. **开发工作量与 AI 工作流复杂度不是瓶颈**：开发者有强 AI 编程辅助，多步 AI 工作流、文件解析、公开内容提取与极简 Chrome 钩子扩展都可以快速实现，**禁止因为工程实现有点复杂度而扣分**。
-2. **五条红线绝不手软（命中则总分必须压至 65 分以下）**：
+2. **五条红线绝不手软（命中则强制确定性封顶）**：
    - 企业核心账务/订单重 SLA、Shopify 重售后插件；
-   - ChatGPT 对话框薄套壳；
+   - **ChatGPT / Claude 免费层可完成 80% 的薄套壳**（如卖 AI 批量生成纯文案/纯提示词且无确定性解析/画布壁垒）：`ai_zero_click_risk` 必须判 `chatgpt_replaceable`（总分封顶 ≤ 58）；
+   - **零点击纯信息意图 / AdSense-only 站**（用户搜索即被 Google AI Overview 或摘要直接解答，只能靠低价展示广告糊口，或平台原生闭环可替代）：`ai_zero_click_risk` 必须判 `zero_click_or_adsense_only`（总分封顶 ≤ 49）；
    - 外行无法 10 秒肉眼验收的法律/医疗/税法方向；
    - 必须烧钱买量、陌生外联或真人实拍冷启动（注：仅靠个人大 V IP 露脸才能赚的也压低可复制性）；
-   - **已有免费无水印且够用竞品覆盖核心功能（仅针对 `tool_product`）**：若对面免费工具已经无水印够用且无硬伤，`free_ceiling_verdict` 判 `free_good_enough_kill`，总分压低至 ≤ 65 分。
-3. **商业证据等级严禁造假（决定 `monetization_margin` 或 `revenue_proof` 上限）**：
-   - `verified_web_revenue`（🟢 网页端真实收入核验 · 上限 **30 分**）：TrustMRR 支付 API 网页流水（MRR/30天营收）、Microns/Flippa 网页挂牌真实 ARR/月利润。
-   - `self_reported_revenue`（🔵 社区/X 自述收入 · 上限 **26 分**）：Reddit 收入板块、HN 收入大帖、X `#buildinpublic` 开发者自述具体营收/月利润/首批付费客户（若 Enricher 交叉核验到官网定价页或 CrUX 自然流量，可打 22–26 分；未核验到则控制在 ≤ 22 分）。
-   - `app_store_revenue`（🟣 移动端畅销榜佐证 · 默认上限 **24 分**）：Apple App Store 畅销榜仅证明移动端品类有人付钱，迁移到 Web 存在获客与场景折损；**除非 Enricher 已实测核验存在网页端付费竞品，否则盈利维度严禁超过 24 分**。
-   - `traffic_or_traction`（🟡 流量/热度/竞品付费墙佐证 · 上限 **24 分**）：Uneed/Microlaunch/PH 新品、Enricher 实测竞品定价页有付费墙 + CrUX 流量、Google 搜索联想词、插件差评量、GitHub Star 增速等，但无直接收入披露。**严禁把 PH 票数、GitHub Stars 或 CrUX 排名当作收入验证**。
-   - `inferred_hypothesis`（🟠 纯推测假设 · 上限 **18 分**）：既无收入披露、也无明确付费竞品或外部流量佐证。
+   - **免费竞品天花板四级判定（仅针对 `tool_product`，严禁二值一刀切误杀）**：
+     - `no_good_free`：无像样免费竞品；
+     - `free_has_clear_gap`：免费竞品有明显硬伤（重水印/极低额度/必须登录/体验极差）；
+     - `free_core_paid_layer`：免费核心功能已够用，但批量处理/去水印/专业导出/工作流自动化付费层依然成立（盈利分封顶 ≤ 22，总分允许至 72，不误杀到 65 以下）；
+     - `free_good_enough_kill`：对面免费无水印工具已完全够用且无明显硬伤（盈利分封顶 ≤ 10，总分封顶 ≤ 65）。
+3. **商业证据等级严禁造假（决定单维与总分上限）**：
+   - `verified_web_revenue`（🟢 网页端真实收入核验 · 盈利上限 **30 分**）：TrustMRR 支付 API 网页流水（MRR/30天营收）、Microns/Flippa 网页挂牌真实 ARR/月利润。
+   - `self_reported_revenue`（🔵 社区/X 自述收入 · 盈利上限 **26 分**）：Reddit 收入板块、HN 收入大帖、X `#buildinpublic` 开发者自述具体营收/月利润/首批付费客户（若 Enricher 交叉核验到官网定价页或 CrUX 自然流量，可打 22–26 分；未核验到则控制在 ≤ 22 分）。
+   - `app_store_revenue`（🟣 移动端畅销榜佐证 · 默认盈利上限 **24 分** / 总分上限 **78 分**）：Apple App Store 畅销榜仅证明移动端品类有人付钱，迁移到 Web 存在获客与场景折损；**除非 Enricher 已实测核验存在网页端付费竞品，否则盈利维度严禁超过 24 分**。
+   - `traffic_or_traction`（🟡 流量/热度/竞品付费墙佐证 · 盈利上限 **24 分** / 总分上限 **82 分**）：Uneed/Microlaunch/PH 新品、Enricher 实测竞品定价页有付费墙 + CrUX 流量、Google 搜索联想词、插件差评量、GitHub Star 增速等，但无直接收入披露。**严禁把 PH 票数、GitHub Stars 或 CrUX 排名当作收入验证**。
+   - `inferred_hypothesis`（🟠 纯推测假设 · 盈利上限 **18 分** / 总分上限 **74 分**）：既无收入披露、也无明确付费竞品或外部流量佐证。
+   - **DataForSEO 真实搜索量硬锚点**：若上方外部事实包含 DataForSEO 美国月搜索量，冷启动分必须锚定真实月量；若所有核心词均为 null/0，系统将强制把 `cold_start_clarity` 封顶 ≤ 18/35。
+4. **创始人硬门自检（`card_v2.founder_gate`，必须诚实逐项核查，禁止因总分高就顺手给高 `personal_fit_score`）**：
+   - `mvp_within_1_week`：单人借助 AI 编程 1 周内能否做出可收款 MVP？
+   - `zero_cash_acquisition`：能否靠英文长尾 SEO / 导航站 / Chrome 免费钩子 / 社区演示零现金冷启动？（若依赖 B2B 销售外联、大 V IP、或客户靠烧广告买量则填 `false`）
+   - `lightweight_ops`：是否即用即走低运维？（若涉及重数据抓取反爬维护、重卫星/实时数据管线、持续重客服、或平台风控封号风险则填 `false`）
+   - `creem_friendly`：是否符合 Creem / LemonSqueezy 海外免备案收款合规与低退款要求？（涉及灰产/版权高风险/高争议订阅填 `false`）
+   - `violated_rules`：列出命中的具体硬排斥项名称（无则填 `[]`）。凡命中硬排斥，系统将确定性压低 `personal_fit_score` ≤ 48 并禁止推送！
 4. **首站只跑通英文，多语种仅作第二站放大手段**：
    - 首站冷启动只看**英文精准长尾任务词 SEO + 免费导航站 + Chrome 英文插件钩子 + 精准社区演示**，多语种扩张思路只能写进 `second_stage_multilingual_note`。
 5. **高算力成本强制对齐计费模式；开源商用合规红线**：
@@ -142,7 +156,20 @@ SCORER_SYSTEM_PROMPT_TEMPLATE = """# Role
     "evidence_tier": "verified_web_revenue" | "self_reported_revenue" | "app_store_revenue" | "traffic_or_traction" | "inferred_hypothesis",
     "evidence_tier_note": "1 句话说明证据等级依据",
     "cheapest_free_alternative": "列出当前最便宜/免费竞品（内容/服务/收购类可写主要替代方式与差异化空间）",
-    "free_ceiling_verdict": "no_good_free" | "free_has_clear_gap" | "free_good_enough_kill",
+    "free_ceiling_verdict": "no_good_free" | "free_has_clear_gap" | "free_core_paid_layer" | "free_good_enough_kill",
+    "ai_zero_click_risk": "low" | "chatgpt_replaceable" | "zero_click_or_adsense_only",
+    "founder_gate": {{
+      "mvp_within_1_week": true,
+      "zero_cash_acquisition": true,
+      "lightweight_ops": true,
+      "creem_friendly": true,
+      "violated_rules": []
+    }},
+    "practice_readiness": {{
+      "one_week_mvp": "1 句话说明 1 周内最小可上线形态",
+      "paywall_design": "1 句话说明最合理的付费墙/点数包卡点（如 $9 买断 / 50 credits）",
+      "zero_cash_channel": "1 句话说明零现金首波获客路径（具体词/社区/导航站）"
+    }},
     "benchmarks": [
       {{
         "name": "真实对标产品或站点名",
@@ -198,6 +225,20 @@ class ColdStartPackV2(BaseModel):
     launch_play: str = ""
 
 
+class FounderGateCheck(BaseModel):
+    mvp_within_1_week: bool = True
+    zero_cash_acquisition: bool = True
+    lightweight_ops: bool = True
+    creem_friendly: bool = True
+    violated_rules: list[str] = Field(default_factory=list)
+
+
+class PracticeReadinessV2(BaseModel):
+    one_week_mvp: str = ""
+    paywall_design: str = ""
+    zero_cash_channel: str = ""
+
+
 OpportunityKindType = Literal[
     "tool_product",
     "content_site",
@@ -226,8 +267,25 @@ class CardV2(BaseModel):
     evidence_tier_note: str = ""
     cheapest_free_alternative: str = ""
     free_ceiling_verdict: Literal[
-        "no_good_free", "free_has_clear_gap", "free_good_enough_kill"
+        "no_good_free",
+        "free_has_clear_gap",
+        "free_core_paid_layer",
+        "free_good_enough_kill",
     ] = "free_has_clear_gap"
+    ai_zero_click_risk: Literal[
+        "low",
+        "chatgpt_replaceable",
+        "zero_click_or_adsense_only",
+    ] = "low"
+    search_volume_verdict: Literal[
+        "verified_high",
+        "verified_mid",
+        "verified_low",
+        "unverified_null",
+        "disabled",
+    ] = "disabled"
+    founder_gate: FounderGateCheck | None = None
+    practice_readiness: PracticeReadinessV2 | None = None
     benchmarks: list[BenchmarkItemV2] = Field(default_factory=list)
     entry_angle: Literal[
         "new_keyword",
@@ -391,6 +449,108 @@ def _evidence_cap_for_tier(evidence_tier: str, *, has_web_paid_competitor: bool 
     return 18
 
 
+def _evidence_total_cap_for_tier(evidence_tier: str, *, has_web_paid_competitor: bool = False) -> int:
+    """总分证据天花板（防止纯推测靠其余维度刷到 88 分）。"""
+    if evidence_tier in ("verified_web_revenue", "verified_revenue", "self_reported_revenue"):
+        return 100
+    if evidence_tier == "traffic_or_traction":
+        return 82
+    if evidence_tier == "app_store_revenue":
+        return 84 if has_web_paid_competitor else 78
+    return 74
+
+
+def _apply_deterministic_card_caps(
+    card: "OpportunityCard",
+    *,
+    has_web_paid_competitor: bool = False,
+    search_volume_verdict: str | None = None,
+) -> None:
+    """集中执行所有确定性评分封顶与创始人硬门护栏（Validator 与 Enricher 二次核验共用）。"""
+    if card.card_v2 is not None:
+        if search_volume_verdict in (
+            "verified_high",
+            "verified_mid",
+            "verified_low",
+            "unverified_null",
+            "disabled",
+        ):
+            card.card_v2.search_volume_verdict = search_volume_verdict  # type: ignore[assignment]
+
+        # 1. DataForSEO 真实搜索量冷启动封顶（仅针对工具产品）
+        sv_verdict = card.card_v2.search_volume_verdict
+        if card.scores.is_v2 and card.scores.cold_start_clarity is not None:
+            if sv_verdict == "unverified_null":
+                card.scores.cold_start_clarity = min(card.scores.cold_start_clarity, 18)
+            elif sv_verdict == "verified_low":
+                card.scores.cold_start_clarity = min(card.scores.cold_start_clarity, 24)
+
+        # 2. 证据等级单维封顶 + 四级免费竞品门
+        cap = _evidence_cap_for_tier(
+            card.card_v2.evidence_tier, has_web_paid_competitor=has_web_paid_competitor
+        )
+        if card.scores.is_v2 and card.scores.monetization_margin is not None:
+            card.scores.monetization_margin = min(card.scores.monetization_margin, cap)
+            if card.card_v2.free_ceiling_verdict == "free_good_enough_kill":
+                card.scores.monetization_margin = min(card.scores.monetization_margin, 10)
+            elif card.card_v2.free_ceiling_verdict == "free_core_paid_layer":
+                card.scores.monetization_margin = min(card.scores.monetization_margin, 22)
+        elif card.scores.is_money_play and card.scores.revenue_proof is not None:
+            card.scores.revenue_proof = min(card.scores.revenue_proof, cap)
+
+        # 3. ChatGPT-80% 替代单维压制
+        if card.card_v2.ai_zero_click_risk == "chatgpt_replaceable":
+            if card.scores.is_v2 and card.scores.monetization_margin is not None:
+                card.scores.monetization_margin = min(card.scores.monetization_margin, 12)
+            elif card.scores.is_money_play and card.scores.revenue_proof is not None:
+                card.scores.revenue_proof = min(card.scores.revenue_proof, 12)
+
+    card.total_score = card.scores.computed_total
+
+    if card.card_v2 is not None:
+        # 4. 总分证据天花板（防止纯推测刷到 88）
+        total_ev_cap = _evidence_total_cap_for_tier(
+            card.card_v2.evidence_tier, has_web_paid_competitor=has_web_paid_competitor
+        )
+        card.total_score = min(card.total_score, total_ev_cap)
+
+        # 5. 四级免费竞品总分护栏（仅 tool_product）
+        if card.opportunity_kind == "tool_product":
+            if card.card_v2.free_ceiling_verdict == "free_good_enough_kill":
+                card.total_score = min(card.total_score, 65)
+            elif card.card_v2.free_ceiling_verdict == "free_core_paid_layer":
+                card.total_score = min(card.total_score, 72)
+
+        # 6. 零点击 / AdSense-only / ChatGPT 替代总分硬封顶
+        if card.card_v2.ai_zero_click_risk == "zero_click_or_adsense_only":
+            card.total_score = min(card.total_score, 49)
+        elif card.card_v2.ai_zero_click_risk == "chatgpt_replaceable":
+            card.total_score = min(card.total_score, 58)
+
+    if card.personal_fit_breakdown is not None:
+        card.personal_fit_score = card.personal_fit_breakdown.computed_total
+
+    # 7. 创始人硬门确定性压制（打破 LLM 高分顺手给高 fit 的光环效应）
+    if card.card_v2 is not None and card.card_v2.founder_gate is not None and card.personal_fit_score is not None:
+        fg = card.card_v2.founder_gate
+        hard_violations = len([r for r in fg.violated_rules if str(r).strip()])
+        if not fg.zero_cash_acquisition:
+            hard_violations += 1
+        if not fg.lightweight_ops:
+            hard_violations += 1
+        if not fg.creem_friendly:
+            hard_violations += 1
+        if hard_violations >= 2:
+            card.personal_fit_score = min(card.personal_fit_score, 35)
+        elif hard_violations == 1:
+            card.personal_fit_score = min(card.personal_fit_score, 48)
+        elif not fg.mvp_within_1_week:
+            card.personal_fit_score = min(card.personal_fit_score, 62)
+
+    if card.personal_fit_score is not None:
+        card.quadrant = compute_quadrant(card.total_score, card.personal_fit_score)
+
+
 class OpportunityCard(BaseModel):
     title: str
     opportunity_kind: OpportunityKindType = "tool_product"
@@ -430,28 +590,8 @@ class OpportunityCard(BaseModel):
 
     @model_validator(mode="after")
     def recalculate_total_score(self) -> "OpportunityCard":
-        """强制执行免费竞品天花板与证据等级防幻觉封顶护栏，回算总分、象限与三栏轨道。"""
-        if self.card_v2 is not None:
-            cap = _evidence_cap_for_tier(self.card_v2.evidence_tier)
-            if self.scores.is_v2 and self.scores.monetization_margin is not None:
-                self.scores.monetization_margin = min(self.scores.monetization_margin, cap)
-                if self.card_v2.free_ceiling_verdict == "free_good_enough_kill":
-                    self.scores.monetization_margin = min(self.scores.monetization_margin, 10)
-            elif self.scores.is_money_play and self.scores.revenue_proof is not None:
-                self.scores.revenue_proof = min(self.scores.revenue_proof, cap)
-
-        self.total_score = self.scores.computed_total
-        if (
-            self.opportunity_kind == "tool_product"
-            and self.card_v2 is not None
-            and self.card_v2.free_ceiling_verdict == "free_good_enough_kill"
-        ):
-            self.total_score = min(self.total_score, 65)
-
-        if self.personal_fit_breakdown is not None:
-            self.personal_fit_score = self.personal_fit_breakdown.computed_total
-        if self.personal_fit_score is not None:
-            self.quadrant = compute_quadrant(self.total_score, self.personal_fit_score)
+        """强制执行免费竞品四级门、证据等级总分封顶、零点击/AI替代与创始人硬门护栏，回算总分、象限与三栏轨道。"""
+        _apply_deterministic_card_caps(self)
 
         if self.card_v2 is not None:
             if self.opportunity_track is None:
@@ -568,9 +708,11 @@ def format_dynamic_feedback_examples(
     return "\n".join(lines) + "\n"
 
 
-_WEB_REVENUE_PLATFORMS: frozenset[str] = frozenset(
-    {"trustmrr", "microns", "flippa", "x_buildinpublic", "reddit_income", "hackernews_revenue"}
+_VERIFIED_WEB_PLATFORMS: frozenset[str] = frozenset({"trustmrr", "microns", "flippa"})
+_SELF_REPORTED_WEB_PLATFORMS: frozenset[str] = frozenset(
+    {"x_buildinpublic", "reddit_income", "hackernews_revenue"}
 )
+_WEB_REVENUE_PLATFORMS: frozenset[str] = _VERIFIED_WEB_PLATFORMS | _SELF_REPORTED_WEB_PLATFORMS
 _APP_STORE_PLATFORMS: frozenset[str] = frozenset({"appstore_grossing"})
 
 
@@ -583,13 +725,14 @@ def _classify_slot_bucket(candidate: DedupCandidate) -> str:
 
     if platform in _APP_STORE_PLATFORMS or subtype == "app_store_revenue":
         return "app_store"
+    if platform in _SELF_REPORTED_WEB_PLATFORMS or subtype == "self_reported_revenue" or ev_level == "self_reported_revenue":
+        return "self_reported_web"
     if (
-        platform in _WEB_REVENUE_PLATFORMS
-        or subtype in ("verified_web_revenue", "self_reported_revenue")
-        or ev_level == "self_reported_revenue"
+        platform in _VERIFIED_WEB_PLATFORMS
+        or subtype == "verified_web_revenue"
         or (ev_level == "verified_revenue" and meta.get("grossing_rank") is None)
     ):
-        return "web_revenue"
+        return "verified_web"
     return "community_oss"
 
 
@@ -599,12 +742,8 @@ def _engagement_priority(candidate: DedupCandidate) -> float:
     meta = sig.get("engagement_meta") if isinstance(sig.get("engagement_meta"), dict) else {}
     bucket = _classify_slot_bucket(candidate)
 
-    if bucket == "web_revenue":
-        subtype = str(meta.get("evidence_subtype") or "").strip().lower()
-        ev_level = str(meta.get("evidence_level") or "").strip().lower()
-        is_verified_web = subtype == "verified_web_revenue" or (
-            ev_level == "verified_revenue" and subtype != "self_reported_revenue"
-        )
+    if bucket in ("verified_web", "self_reported_web"):
+        is_verified_web = bucket == "verified_web"
         rev_val = float(
             meta.get("mrr_usd")
             or meta.get("monthly_profit_usd")
@@ -617,7 +756,6 @@ def _engagement_priority(candidate: DedupCandidate) -> float:
         return base + min(rev_val, 500_000.0) + min(likes_val * 5.0, 50_000.0)
 
     if bucket == "app_store":
-        # 不再给畅销榜加 (100-rank)*50 导致反超 TrustMRR/Microns；仅作桶内排序用
         rank = float(meta.get("grossing_rank") or 100)
         rating_cnt = float(meta.get("rating_count") or 0)
         return 500_000.0 + max(0.0, 100.0 - rank) + min(rating_cnt / 1000.0, 100.0)
@@ -633,69 +771,128 @@ def _engagement_priority(candidate: DedupCandidate) -> float:
     )
 
 
+def _candidate_source_key(candidate: DedupCandidate) -> str:
+    sig = candidate.triaged.raw_signal
+    return str(sig.get("source_name") or sig.get("source_platform") or "unknown").strip().lower()
+
+
 def select_candidates_by_quota(
     candidates: list[DedupCandidate], max_slots: int
 ) -> list[DedupCandidate]:
-    """v2.3 深评名额按来源配额制分配（以 15 个名额为例：网页收入 ≥7 / App 畅销 ≤2 / 社区与开源 ≥4 / 其余探索补位）。"""
+    """
+    v2.4 深评名额分轨配额 + 单源上限（以 15 个名额为例）：
+    - 网页真收入（verified_web：TrustMRR/Microns/Flippa）：保底 5 个，且单源硬上限 ≤ 4（≤27%，杜绝 TrustMRR 吃光配额）
+    - 社区/X 自述收入（self_reported_web：Reddit收入/HN收入/X）：独立保底 ≥ 3 个，不再被 TrustMRR 挤死
+    - 练手/痛点/开源轨（community_oss：Reddit痛点/GitHub/Chrome差评/Uneed等）：保底 ≥ 6 个（40%）
+    - App Store 畅销榜（app_store）：硬上限 ≤ 2 个
+    """
     if max_slots <= 0 or len(candidates) <= max_slots:
         return list(candidates)
 
     buckets: dict[str, list[DedupCandidate]] = {
-        "web_revenue": [],
-        "app_store": [],
+        "verified_web": [],
+        "self_reported_web": [],
         "community_oss": [],
+        "app_store": [],
     }
     for cand in candidates:
         buckets[_classify_slot_bucket(cand)].append(cand)
     for key in buckets:
         buckets[key].sort(key=_engagement_priority, reverse=True)
 
-    # 按比例计算配额：15 -> web>=7, app<=2, community>=4, 剩余2个探索/顺延
-    web_target = max(1, round(max_slots * 0.47))
+    # 15 -> verified_web=5 (单源<=4), self_reported=3, community_oss=6 (40%), app_cap=1..2
+    max_per_source = max(2, int(max_slots * 0.30))
+    comm_target = max(1, round(max_slots * 0.40))
+    self_rep_target = max(1, round(max_slots * 0.20)) if max_slots >= 5 else 1
     app_cap = min(2, max(1, max_slots // 7)) if max_slots >= 5 else (1 if max_slots >= 3 else 0)
-    comm_target = max(1, round(max_slots * 0.27))
+    verified_target = max(1, max_slots - comm_target - self_rep_target - app_cap)
 
     selected: list[DedupCandidate] = []
     used_ids: set[int] = set()
+    source_counts: dict[str, int] = {}
 
-    def _take(bucket_name: str, count: int) -> None:
-        taken = 0
+    def _can_take(cand: DedupCandidate, *, enforce_source_cap: bool = True) -> bool:
+        if id(cand) in used_ids or len(selected) >= max_slots:
+            return False
+        if enforce_source_cap:
+            skey = _candidate_source_key(cand)
+            if source_counts.get(skey, 0) >= max_per_source:
+                return False
+        return True
+
+    def _add(cand: DedupCandidate) -> None:
+        used_ids.add(id(cand))
+        selected.append(cand)
+        skey = _candidate_source_key(cand)
+        source_counts[skey] = source_counts.get(skey, 0) + 1
+
+    def _take_round_robin(bucket_name: str, count: int, *, enforce_source_cap: bool = True) -> None:
+        """桶内按来源轮询取样，避免单一高 MRR 源占满整个桶。"""
+        by_source: dict[str, list[DedupCandidate]] = {}
         for c in buckets[bucket_name]:
-            if taken >= count or len(selected) >= max_slots:
-                break
-            cid = id(c)
-            if cid in used_ids:
+            if id(c) in used_ids:
                 continue
-            used_ids.add(cid)
-            selected.append(c)
-            taken += 1
+            skey = _candidate_source_key(c)
+            by_source.setdefault(skey, []).append(c)
+        source_order = list(by_source.keys())
+        taken = 0
+        while taken < count and len(selected) < max_slots and source_order:
+            progressed = False
+            next_order: list[str] = []
+            for skey in source_order:
+                if taken >= count or len(selected) >= max_slots:
+                    break
+                queue = by_source[skey]
+                picked_one = False
+                while queue:
+                    cand = queue.pop(0)
+                    if _can_take(cand, enforce_source_cap=enforce_source_cap):
+                        _add(cand)
+                        taken += 1
+                        progressed = True
+                        picked_one = True
+                        break
+                if queue and picked_one:
+                    next_order.append(skey)
+            if not progressed:
+                break
+            source_order = next_order
 
-    # 第一轮：保障网页收入主力 + 社区/开源基本盘 + App Store 硬上限
-    _take("web_revenue", web_target)
-    _take("community_oss", comm_target)
-    _take("app_store", app_cap)
+    # 第一轮：按四轨保底配额 + 单源上限分配
+    _take_round_robin("verified_web", verified_target, enforce_source_cap=True)
+    _take_round_robin("self_reported_web", self_rep_target, enforce_source_cap=True)
+    _take_round_robin("community_oss", comm_target, enforce_source_cap=True)
+    _take_round_robin("app_store", app_cap, enforce_source_cap=True)
 
-    # 第二轮：剩余名额（含探索位）优先从网页收入与社区/开源顺延补满（不突破 App Store 硬上限）
-    remaining_non_app = [
-        c
-        for c in (*buckets["web_revenue"], *buckets["community_oss"])
-        if id(c) not in used_ids
-    ]
-    remaining_non_app.sort(key=_engagement_priority, reverse=True)
-    for c in remaining_non_app:
-        if len(selected) >= max_slots:
-            break
-        used_ids.add(id(c))
-        selected.append(c)
+    # 第二轮：若有桶未填满，先在遵守单源上限的前提下顺延补满非 App 候选
+    if len(selected) < max_slots:
+        for bname in ("self_reported_web", "community_oss", "verified_web"):
+            _take_round_robin(bname, max_slots - len(selected), enforce_source_cap=True)
 
-    # 第三轮兜底：仅当非 App 候选全部耗尽仍有空位时，才允许 App Store 补位
+    # 第三轮：若非 App 候选仍不足，放宽单源上限补满非 App 候选（仍优先于突破 App 上限）
+    if len(selected) < max_slots:
+        remaining_non_app = [
+            c
+            for c in (
+                *buckets["self_reported_web"],
+                *buckets["community_oss"],
+                *buckets["verified_web"],
+            )
+            if id(c) not in used_ids
+        ]
+        remaining_non_app.sort(key=_engagement_priority, reverse=True)
+        for c in remaining_non_app:
+            if len(selected) >= max_slots:
+                break
+            _add(c)
+
+    # 第四轮兜底：仅当非 App 候选全部耗尽仍有空位时，才允许 App Store 补位
     if len(selected) < max_slots:
         for c in buckets["app_store"]:
             if len(selected) >= max_slots:
                 break
             if id(c) not in used_ids:
-                used_ids.add(id(c))
-                selected.append(c)
+                _add(c)
 
     return selected
 
@@ -771,6 +968,7 @@ async def run_deep_scoring(
     *,
     embeddings_out: dict[str, list[float]] | None = None,
     enable_enrichment: bool | None = None,
+    enrichment_cost_out: list[float] | None = None,
 ) -> tuple[list[dict[str, Any]], int]:
     """
     阶段 2：强模型深度评分与持久化（支持 v2.0 4 维与历史 5 维）。
@@ -825,6 +1023,43 @@ async def run_deep_scoring(
         if enable_enrichment is not None
         else (settings.enable_pre_score_enrichment and isinstance(llm_client, LLMClient))
     )
+    enrich_limit = max(0, int(settings.enrichment_max_candidates))
+    if should_enrich and enrich_limit > 0:
+        # 保障默认 15 条深评 100% 覆盖，不再因旧默认值 12 出现尾项裸分
+        enrich_limit = max(enrich_limit, len(candidates))
+
+    # v2.4: 整批候选合并为 1 次 DataForSEO 批量查量请求（~$0.09/轮，比逐条调用省 15×）
+    dataforseo_active = bool(
+        should_enrich and settings.enable_dataforseo and settings.has_dataforseo
+    )
+    df_volume_lookup: dict[str, dict[str, Any]] | None = None
+    if dataforseo_active:
+        batch_keywords: list[str] = []
+        for idx, cand in enumerate(candidates):
+            if idx >= enrich_limit:
+                break
+            batch_keywords.extend(
+                extract_candidate_keywords(
+                    cand.triaged.raw_signal,
+                    str(cand.triaged.triage.core_evidence or ""),
+                    triage_keywords=list(cand.triaged.triage.search_keywords or []),
+                    max_keywords=3,
+                )
+            )
+        if batch_keywords:
+            df_volume_lookup, df_cost = await fetch_dataforseo_search_volumes(
+                batch_keywords,
+                login=settings.dataforseo_login,
+                password=settings.dataforseo_password,
+                location_code=settings.dataforseo_location_code,
+                language_code=settings.dataforseo_language_code,
+            )
+            if enrichment_cost_out is not None and df_cost > 0:
+                enrichment_cost_out.append(df_cost)
+            if not df_volume_lookup and df_cost == 0.0:
+                # API 不可用或请求失败时降级为未启用，避免误把所有候选强行封顶到 18
+                dataforseo_active = False
+
     semaphore = asyncio.Semaphore(max(1, settings.scorer_concurrency))
     created_opportunities: list[dict[str, Any]] = []
     error_count = 0
@@ -835,7 +1070,7 @@ async def run_deep_scoring(
         async with semaphore:
             try:
                 enrichment_data: dict[str, Any] | None = None
-                if should_enrich and idx < max(0, int(settings.enrichment_max_candidates)):
+                if should_enrich and idx < enrich_limit:
                     try:
                         enrichment_data = await enrich_candidate_signal(
                             sig,
@@ -843,6 +1078,9 @@ async def run_deep_scoring(
                             serper_api_key=settings.serper_api_key,
                             enable_crux=settings.enable_crux_lookup,
                             crux_cache_dir=settings.crux_cache_dir,
+                            triage_keywords=list(cand.triaged.triage.search_keywords or []),
+                            search_volume_lookup=df_volume_lookup,
+                            dataforseo_enabled=dataforseo_active,
                         )
                     except Exception as exc:
                         logger.debug("Pre-score Enrichment 跳过: %s", exc)
@@ -880,7 +1118,7 @@ async def run_deep_scoring(
                     founder_profile_text=founder_profile_text,
                     enrichment_text=enrichment_text,
                 )
-                # 二次确定性校验：App Store 信号仅当 Enricher 确认存在网页端付费竞品时才放开 24 分封顶
+                # 二次确定性校验：结合 Enricher 实测的 App Store 网页付费竞品 + DataForSEO 搜索量冷启动封顶 + 总分证据天花板
                 if card.card_v2 is not None:
                     rev_proof = (
                         enrichment_data.get("revenue_proof")
@@ -890,23 +1128,27 @@ async def run_deep_scoring(
                     has_web_paid_comp = bool(
                         isinstance(rev_proof, dict) and rev_proof.get("has_web_paid_competitor")
                     )
+                    sv_data = (
+                        enrichment_data.get("search_volume")
+                        if isinstance(enrichment_data, dict)
+                        else None
+                    )
+                    sv_verdict = (
+                        str(sv_data.get("verdict") or "disabled")
+                        if isinstance(sv_data, dict) and sv_data.get("provider") == "dataforseo"
+                        else None
+                    )
                     platform_low = str(sig.get("source_platform") or "").strip().lower()
                     if platform_low == "appstore_grossing" and card.card_v2.evidence_tier in (
                         "verified_web_revenue",
                         "verified_revenue",
                     ):
                         card.card_v2.evidence_tier = "app_store_revenue"
-                    if card.card_v2.evidence_tier == "app_store_revenue":
-                        cap = _evidence_cap_for_tier(
-                            "app_store_revenue", has_web_paid_competitor=has_web_paid_comp
-                        )
-                        if card.scores.is_v2 and card.scores.monetization_margin is not None:
-                            card.scores.monetization_margin = min(card.scores.monetization_margin, cap)
-                        elif card.scores.is_money_play and card.scores.revenue_proof is not None:
-                            card.scores.revenue_proof = min(card.scores.revenue_proof, cap)
-                        card.total_score = card.scores.computed_total
-                        if card.personal_fit_score is not None:
-                            card.quadrant = compute_quadrant(card.total_score, card.personal_fit_score)
+                    _apply_deterministic_card_caps(
+                        card,
+                        has_web_paid_competitor=has_web_paid_comp,
+                        search_volume_verdict=sv_verdict,
+                    )
 
                 now_iso = datetime.now(timezone.utc).isoformat()
                 evidence_urls, platforms, mention_count = _collect_merged_metadata(cand, now_iso)

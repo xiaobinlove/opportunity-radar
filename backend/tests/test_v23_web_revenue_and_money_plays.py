@@ -410,7 +410,8 @@ def test_dual_rubric_money_play_and_evidence_tier_caps() -> None:
         }
     )
     assert app_card.scores.monetization_margin == 24
-    assert app_card.total_score == 28 + 24 + 16 + 13
+    # v2.4 总分证据封顶：app_store_revenue（无网页付费竞品）总分上限 78
+    assert app_card.total_score == 78
 
     # 3. Notifier 渲染赚钱思路卡片与新证据标签
     opp_dict = {

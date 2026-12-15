@@ -235,6 +235,10 @@ const FREE_CEILING_META: Record<FreeCeilingVerdict, { label: string; cls: string
     label: "⚠️ 免费版有硬伤",
     cls: "bg-amber-50 text-amber-800 border-amber-200",
   },
+  free_core_paid_layer: {
+    label: "🟡 免费核心+付费层成立",
+    cls: "bg-yellow-50 text-yellow-800 border-yellow-200",
+  },
   free_good_enough_kill: {
     label: "🛑 免费竞品已够用",
     cls: "bg-rose-50 text-rose-800 border-rose-200",

@@ -26,6 +26,7 @@ from api.schemas import (
     DigestGenerateRequest,
     DigestPatchRequest,
     DigestTelegramPublishRequest,
+    EnrichmentConfigUpdateRequest,
     FounderProfileUpdateRequest,
     LlmConfigUpdateRequest,
     LlmTestRequest,
@@ -57,7 +58,9 @@ from config.founder_profile import (
 )
 from config.settings import (
     Settings,
+    apply_runtime_enrichment_settings,
     apply_runtime_llm_settings,
+    get_app_version,
     get_settings,
     load_sources_config,
 )
@@ -232,6 +235,7 @@ def create_app(
         owns_repo = repository is None
         repo = repository or create_repository(resolved_settings, dry_run=False)
         apply_runtime_llm_settings(resolved_settings, repo)
+        apply_runtime_enrichment_settings(resolved_settings, repo)
         app_instance.state.settings = resolved_settings
         app_instance.state.repository = repo
         app_instance.state.owns_repository = owns_repo
@@ -294,7 +298,7 @@ def create_app(
 
     application = FastAPI(
         title="Opportunity Radar API",
-        version="2.2.1",
+        version=get_app_version(),
         description="微工具 / 垂直小 SaaS / 插件商业机会雷达后端服务",
         lifespan=lifespan,
     )
@@ -338,6 +342,7 @@ def create_app(
     @application.get("/api/opportunities", dependencies=[Depends(verify_api_token)])
     def list_opportunities(
         min_score: int | None = Query(default=None, ge=0, le=100),
+        max_score: int | None = Query(default=None, ge=0, le=100),
         min_fit_score: int | None = Query(default=None, ge=0, le=100),
         quadrant: str | None = Query(default=None),
         track: str | None = Query(default=None),
@@ -356,6 +361,7 @@ def create_app(
     ) -> dict[str, Any]:
         items, total = repo.list_opportunities(
             min_score=min_score,
+            max_score=max_score,
             min_fit_score=min_fit_score,
             quadrant=quadrant,
             track=track,
@@ -880,6 +886,57 @@ def create_app(
             ) from exc
         repo.upsert_app_setting("scheduler", scheduler.export_config())
         return updated
+
+    def _build_enrichment_status_payload(cfg: Settings) -> dict[str, Any]:
+        login = cfg.dataforseo_login.strip()
+        masked_login = (
+            f"{login[:4]}***{login[-3:]}" if len(login) >= 8 else ("***" if login else "")
+        )
+        return {
+            "enable_dataforseo": bool(cfg.enable_dataforseo),
+            "dataforseo_configured": cfg.has_dataforseo,
+            "dataforseo_login_masked": masked_login,
+            "dataforseo_location_code": int(cfg.dataforseo_location_code),
+            "dataforseo_language_code": str(cfg.dataforseo_language_code),
+            "enable_pre_score_enrichment": bool(cfg.enable_pre_score_enrichment),
+            "enrichment_max_candidates": int(cfg.enrichment_max_candidates),
+            "serper_configured": bool(cfg.serper_api_key.strip()),
+            "crux_enabled": bool(cfg.enable_crux_lookup),
+        }
+
+    @application.get("/api/enrichment", dependencies=[Depends(verify_api_token)])
+    def get_enrichment_config(
+        cfg: Settings = Depends(get_app_settings),
+    ) -> dict[str, Any]:
+        return _build_enrichment_status_payload(cfg)
+
+    @application.patch("/api/enrichment", dependencies=[Depends(verify_api_token)])
+    def update_enrichment_config(
+        payload: EnrichmentConfigUpdateRequest,
+        repo: BaseRepository = Depends(get_repository),
+        cfg: Settings = Depends(get_app_settings),
+    ) -> dict[str, Any]:
+        if payload.enable_dataforseo is True and not cfg.has_dataforseo:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="未配置 DATAFORSEO_LOGIN / DATAFORSEO_PASSWORD，无法开启 DataForSEO 查量",
+            )
+        if payload.enable_dataforseo is not None:
+            cfg.enable_dataforseo = bool(payload.enable_dataforseo)
+        if payload.dataforseo_location_code is not None:
+            cfg.dataforseo_location_code = int(payload.dataforseo_location_code)
+        if payload.dataforseo_language_code is not None:
+            cfg.dataforseo_language_code = payload.dataforseo_language_code.strip().lower()
+
+        repo.upsert_app_setting(
+            "enrichment",
+            {
+                "enable_dataforseo": cfg.enable_dataforseo,
+                "dataforseo_location_code": cfg.dataforseo_location_code,
+                "dataforseo_language_code": cfg.dataforseo_language_code,
+            },
+        )
+        return _build_enrichment_status_payload(cfg)
 
     @application.get("/api/llm", dependencies=[Depends(verify_api_token)])
     def get_llm_config(

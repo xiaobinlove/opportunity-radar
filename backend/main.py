@@ -14,6 +14,7 @@ from collectors import build_collector
 from config.settings import (
     Settings,
     SourceConfig,
+    apply_runtime_enrichment_settings,
     apply_runtime_llm_settings,
     get_settings,
     load_sources_config,
@@ -22,7 +23,7 @@ from db.repository import BaseRepository, _parse_datetime, create_repository
 from pipeline.dedup import run_semantic_dedup
 from pipeline.llm_client import LLMClient
 from pipeline.notifier import Notifier
-from pipeline.reranker import rerank_candidates_for_push
+from pipeline.reranker import rerank_candidates_for_push, select_practice_candidates
 from pipeline.scorer import run_deep_scoring
 from pipeline.themes import sync_themes_for_opportunities
 from pipeline.triage import run_triage
@@ -571,6 +572,7 @@ async def run_pipeline(
     sources_cfg = load_sources_config()
     repository = create_repository(settings, dry_run=args.dry_run)
     apply_runtime_llm_settings(settings, repository)
+    apply_runtime_enrichment_settings(settings, repository)
     notifier = Notifier(settings)
 
     selected_names = {s.strip() for s in args.sources.split(",") if s.strip()} if args.sources else None
@@ -617,6 +619,7 @@ async def run_pipeline(
     source_stats: dict[str, dict[str, Any]] = {}
     collect_cost_usd = 0.0
     llm_cost_usd = 0.0
+    enrichment_cost_usd = 0.0
 
     def _elapsed_sec() -> int:
         return max(0, int(round(time.monotonic() - started_mono)))
@@ -800,14 +803,17 @@ async def run_pipeline(
                     }
                 )
             opp_embeddings: dict[str, list[float]] = {}
+            enrichment_costs: list[float] = []
             created_opps, _ = await run_deep_scoring(
                 novel_candidates,
                 repository,
                 llm_client,
                 settings,
                 embeddings_out=opp_embeddings,
+                enrichment_cost_out=enrichment_costs,
             )
             stats["scored"] = len(created_opps)
+            enrichment_cost_usd = round(sum(enrichment_costs), 4)
             llm_cost_usd = float(llm_client.usage_stats.get("estimated_cost_usd") or 0.0)
 
             # 阶段 2.5：需求主题聚类挂载与加速/首现提醒计算
@@ -843,6 +849,7 @@ async def run_pipeline(
             )
             push_pool = repository.get_opportunities_to_push(
                 min_score=settings.min_push_score,
+                min_fit_score=settings.min_push_personal_fit,
                 limit=max(settings.max_push_items * 2, 10),
             )
             rerank_llm = llm_client
@@ -856,8 +863,27 @@ async def run_pipeline(
                 settings,
                 limit=settings.max_push_items,
             )
+            pushed_money_ids = {str(o["id"]) for o in opps_to_push if o.get("id")}
+
+            # v2.4 双档呈报：独立提取练手档（50–69 分 Top 3，硬门 personal_fit >= 55）
+            practice_to_push: list[dict[str, Any]] = []
+            if settings.max_practice_items > 0 and settings.min_practice_score < settings.min_push_score:
+                practice_pool = repository.get_opportunities_to_push(
+                    min_score=settings.min_practice_score,
+                    max_score=settings.min_push_score - 1,
+                    min_fit_score=max(55, settings.min_push_personal_fit),
+                    limit=max(settings.max_practice_items * 4, 12),
+                )
+                practice_to_push = select_practice_candidates(
+                    practice_pool,
+                    limit=settings.max_practice_items,
+                    min_fit_score=max(55, settings.min_push_personal_fit),
+                    exclude_ids=pushed_money_ids,
+                )
+
+            all_pushed = [*opps_to_push, *practice_to_push]
             if not args.dry_run:
-                for pushed_opp in opps_to_push:
+                for pushed_opp in all_pushed:
                     if pushed_opp.get("rerank_reason") or pushed_opp.get("is_exploration"):
                         try:
                             repository.update_opportunity_push_meta(
@@ -871,15 +897,18 @@ async def run_pipeline(
                 opps_to_push,
                 run_stats=stats,
                 dry_run=args.dry_run,
+                practice_opportunities=practice_to_push,
             )
-            if opps_to_push and not args.dry_run and any(c in ("feishu", "telegram") for c in channels):
-                repository.mark_opportunities_pushed([opp["id"] for opp in opps_to_push])
+            if all_pushed and not args.dry_run and any(c in ("feishu", "telegram") for c in channels):
+                repository.mark_opportunities_pushed([opp["id"] for opp in all_pushed])
                 for opp_id, msg_id in notifier.last_telegram_message_ids.items():
                     try:
                         repository.set_opportunity_telegram_message_id(opp_id, msg_id)
                     except Exception as exc:
                         logger.warning("回写机会 %s telegram_message_id 失败: %s", opp_id, exc)
-            stats["pushed"] = len(opps_to_push)
+            stats["pushed"] = len(all_pushed)
+            stats["pushed_money"] = len(opps_to_push)
+            stats["pushed_practice"] = len(practice_to_push)
             if theme_alerts:
                 try:
                     t_channels = await notifier.send_theme_alerts(
@@ -897,7 +926,7 @@ async def run_pipeline(
                 except Exception as exc:
                     logger.warning("发送需求主题趋势提醒失败（忽略继续）: %s", exc)
 
-        total_cost_usd = round(collect_cost_usd + llm_cost_usd, 4)
+        total_cost_usd = round(collect_cost_usd + llm_cost_usd + enrichment_cost_usd, 4)
         stats["estimated_cost_usd"] = total_cost_usd
 
         top_reject_reasons = (

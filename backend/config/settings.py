@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from pathlib import Path
 from typing import Any, Literal
 
@@ -15,6 +16,23 @@ logger = logging.getLogger("opportunity_radar.settings")
 BACKEND_DIR = Path(__file__).resolve().parent.parent
 ROOT_DIR = BACKEND_DIR.parent
 BASE_DIR = BACKEND_DIR
+_DEFAULT_APP_VERSION = "2.4.0"
+
+
+def get_app_version() -> str:
+    """统一读取应用版本号：优先环境变量 APP_VERSION，其次仓库根目录 VERSION 文件。"""
+    env_ver = (os.getenv("APP_VERSION") or "").strip().lstrip("vV")
+    if env_ver:
+        return env_ver
+    for candidate in (ROOT_DIR / "VERSION", BACKEND_DIR / "VERSION"):
+        if candidate.is_file():
+            try:
+                text = candidate.read_text(encoding="utf-8").strip().lstrip("vV")
+                if text:
+                    return text
+            except Exception:
+                pass
+    return _DEFAULT_APP_VERSION
 
 
 class GlobalSourceConfig(BaseModel):
@@ -74,6 +92,11 @@ class Settings(BaseSettings):
     github_token: str = ""
     x_bearer_token: str = ""
     serper_api_key: str = ""
+    dataforseo_login: str = ""
+    dataforseo_password: str = ""
+    enable_dataforseo: bool = False
+    dataforseo_location_code: int = 2840  # United States
+    dataforseo_language_code: str = "en"
     crux_cache_dir: str = ""
     enable_crux_lookup: bool = True
     reddit_api_base_url: str = "https://arctic-shift.photon-reddit.com/api/posts/search"
@@ -85,16 +108,19 @@ class Settings(BaseSettings):
     telegram_chat_id: str = ""
     telegram_channel_id: str = ""
 
-    # Pipeline Guardrails
-    max_deep_score_per_run: int = 50
-    min_push_score: int = 78
-    max_push_items: int = 3
+    # Pipeline Guardrails (v2.4 与生产实跑口径对齐)
+    max_deep_score_per_run: int = 15
+    min_push_score: int = 70
+    min_practice_score: int = 50
+    max_practice_items: int = 3
+    min_push_personal_fit: int = 50
+    max_push_items: int = 5
     similarity_threshold: float = 0.88
     dedup_lookback_days: int = 14
     theme_similarity_threshold: float = 0.76
     theme_first_seen_min_score: int = 80
     enable_pre_score_enrichment: bool = True
-    enrichment_max_candidates: int = 12
+    enrichment_max_candidates: int = 15
     enable_push_rerank: bool = True
     enable_exploration_slot: bool = True
     triage_concurrency: int = 5
@@ -127,6 +153,10 @@ class Settings(BaseSettings):
     @property
     def has_supabase(self) -> bool:
         return bool(self.supabase_url and self.supabase_service_role_key)
+
+    @property
+    def has_dataforseo(self) -> bool:
+        return bool(self.dataforseo_login.strip() and self.dataforseo_password.strip())
 
     @property
     def has_feishu(self) -> bool:
@@ -198,6 +228,34 @@ def apply_runtime_llm_settings(settings: Settings, repository: Any) -> Settings:
     wire_api = str(val.get("openai_wire_api") or "").strip().lower()
     if wire_api in ("responses", "chat_completions"):
         settings.openai_wire_api = wire_api
+
+    return settings
+
+
+def apply_runtime_enrichment_settings(settings: Settings, repository: Any) -> Settings:
+    """从数据库 app_settings['enrichment'] 加载前端切换的外部查量（DataForSEO 等）配置，热覆盖运行态 Settings。"""
+    try:
+        saved = repository.get_app_setting("enrichment")
+    except Exception as exc:
+        logger.debug("读取 app_settings['enrichment'] 跳过: %s", exc)
+        return settings
+
+    if not saved or not isinstance(saved.get("value_json"), dict):
+        return settings
+
+    val = saved["value_json"]
+    if "enable_dataforseo" in val and val["enable_dataforseo"] is not None:
+        settings.enable_dataforseo = bool(val["enable_dataforseo"])
+    if val.get("dataforseo_location_code") is not None:
+        try:
+            loc = int(val["dataforseo_location_code"])
+            if loc > 0:
+                settings.dataforseo_location_code = loc
+        except (TypeError, ValueError):
+            pass
+    lang = str(val.get("dataforseo_language_code") or "").strip().lower()
+    if lang:
+        settings.dataforseo_language_code = lang
 
     return settings
 
