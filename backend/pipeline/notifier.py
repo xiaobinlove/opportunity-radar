@@ -764,6 +764,24 @@ class Notifier:
 
         return sent_channels
 
+    async def send_single_opportunity_card(
+        self, opp: dict[str, Any]
+    ) -> int | None:
+        """推送单条机会交互卡片到私域 Telegram（用于外部 Agent / 手动录入可选提醒）。"""
+        if not self.settings.has_telegram:
+            return None
+        tg_url = f"https://api.telegram.org/bot{self.settings.telegram_bot_token}/sendMessage"
+        card_payload = {
+            "chat_id": self.settings.telegram_chat_id,
+            "text": build_telegram_opportunity_card(opp, index=1),
+            "parse_mode": "HTML",
+            "disable_web_page_preview": True,
+            "reply_markup": build_telegram_inline_keyboard(opp),
+        }
+        resp_data = await self._post_json(tg_url, card_payload)
+        msg_id = (resp_data.get("result") or {}).get("message_id")
+        return int(msg_id) if msg_id is not None else None
+
     async def send_alert(self, title: str, detail: str) -> None:
         """运行失败时发送简短告警到已配置的通知渠道。"""
         text = f"⚠️ Opportunity Radar 告警\n标题：{title}\n详情：{detail[:800]}"

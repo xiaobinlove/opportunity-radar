@@ -10,6 +10,7 @@ from typing import Any
 import httpx
 from fastapi import Depends, FastAPI, HTTPException, Query, status
 from fastapi.middleware.cors import CORSMiddleware
+from starlette.routing import Route
 
 from agents.deep_dive import DeepDiveAgent
 from agents.expander import SourceExpanderAgent, apply_proposal_to_source_config
@@ -20,6 +21,8 @@ from agents.learner import (
 )
 from agents.publisher import ContentPublisher
 from api.deps import get_app_settings, get_repository, get_scheduler, verify_api_token
+from api.mcp_server import create_mcp_server
+from api.opportunity_service import create_or_merge_opportunity
 from api.scheduler import PipelineRunner, RadarScheduler
 from api.schemas import (
     BlacklistCreateRequest,
@@ -31,6 +34,7 @@ from api.schemas import (
     LlmConfigUpdateRequest,
     LlmTestRequest,
     ManualRunRequest,
+    OpportunityCreateRequest,
     OpportunityPatchRequest,
     PreferenceProfileUpdateRequest,
     ProposalGenerateRequest,
@@ -227,9 +231,29 @@ def create_app(
     pipeline_runner: PipelineRunner | None = None,
     deep_dive_runner: Callable[[str], Awaitable[dict[str, Any]]] | None = None,
     publisher_factory: Callable[[Settings, BaseRepository], Any] | None = None,
+    mcp_llm_client_factory: Callable[[Settings], LLMClient] | None = None,
+    mcp_notifier_factory: Callable[[Settings], Any] | None = None,
 ) -> FastAPI:
     resolved_settings = settings or get_settings()
     should_start_scheduler = True if enable_scheduler is None else enable_scheduler
+    app_version = get_app_version()
+    mcp_state_holder: dict[str, Any] = {
+        "settings": resolved_settings,
+        "repository": repository,
+    }
+
+    def _get_mcp_state() -> tuple[Settings, BaseRepository]:
+        repo_inst = mcp_state_holder.get("repository")
+        if repo_inst is None:
+            raise RuntimeError("Repository is not initialized yet")
+        return mcp_state_holder["settings"], repo_inst
+
+    mcp_server, mcp_asgi_app = create_mcp_server(
+        _get_mcp_state,
+        version=app_version,
+        llm_client_factory=mcp_llm_client_factory,
+        notifier_factory=mcp_notifier_factory,
+    )
 
     @asynccontextmanager
     async def lifespan(app_instance: FastAPI):
@@ -241,6 +265,9 @@ def create_app(
         app_instance.state.repository = repo
         app_instance.state.owns_repository = owns_repo
         app_instance.state.deep_dive_tasks = set()
+        app_instance.state.mcp_server = mcp_server
+        mcp_state_holder["settings"] = resolved_settings
+        mcp_state_holder["repository"] = repo
 
         try:
             cfg = load_sources_config()
@@ -289,7 +316,8 @@ def create_app(
             scheduler.start()
 
         try:
-            yield
+            async with mcp_server.session_manager.run():
+                yield
         finally:
             scheduler.shutdown()
             if owns_repo:
@@ -299,7 +327,7 @@ def create_app(
 
     application = FastAPI(
         title="Opportunity Radar API",
-        version=get_app_version(),
+        version=app_version,
         description="微工具 / 垂直小 SaaS / 插件商业机会雷达后端服务",
         lifespan=lifespan,
     )
@@ -311,6 +339,10 @@ def create_app(
         allow_methods=["*"],
         allow_headers=["*"],
     )
+
+    # 挂载外部 Agent MCP Streamable HTTP 端点（兼容 /mcp 与 /mcp/，避免 307 重定向）
+    application.routes.append(Route("/mcp", endpoint=mcp_asgi_app))
+    application.routes.append(Route("/mcp/", endpoint=mcp_asgi_app))
 
     @application.get("/health")
     def health_check(
@@ -327,6 +359,10 @@ def create_app(
                 "provider": cfg.llm_provider,
                 "triage_model": cfg.llm_triage_model,
                 "scorer_model": cfg.llm_scorer_model,
+            },
+            "mcp": {
+                "enabled": bool(cfg.mcp_api_token.strip()),
+                "path": "/mcp",
             },
         }
 
@@ -384,6 +420,26 @@ def create_app(
             "limit": limit,
             "offset": offset,
         }
+
+    @application.post(
+        "/api/opportunities",
+        status_code=status.HTTP_201_CREATED,
+        dependencies=[Depends(verify_api_token)],
+    )
+    async def create_opportunity_endpoint(
+        payload: OpportunityCreateRequest,
+        repo: BaseRepository = Depends(get_repository),
+        cfg: Settings = Depends(get_app_settings),
+    ) -> dict[str, Any]:
+        llm = mcp_llm_client_factory(cfg) if mcp_llm_client_factory is not None else None
+        notifier = mcp_notifier_factory(cfg) if mcp_notifier_factory is not None else None
+        return await create_or_merge_opportunity(
+            payload,
+            repository=repo,
+            settings=cfg,
+            llm_client=llm,
+            notifier=notifier,
+        )
 
     @application.get(
         "/api/opportunities/semantic-search",

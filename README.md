@@ -8,6 +8,7 @@
 
 - [产品版本设计与项目规划（v0.2 → v1.0）](docs/ROADMAP.md)：战略定位、VPS 自托管演进架构、数据源重构与 8 周里程碑排期
 - [VPS 部署与运维指南（v1.1）](docs/DEPLOYMENT.md)：内置密码登录配置、宿主机 Caddy 泛域名接入、数据源轮换/在线调优与日常升级命令
+- [外部 Agent MCP 接入指南](docs/MCP.md)：Streamable HTTP `/mcp` 端点、Fail-Closed `MCP_API_TOKEN` 鉴权，以及 Gemini / Muse / Codex / Claude 四端配置示例
 - [技术架构与工程设计](docs/ARCHITECTURE.md)：系统分层架构、采集策略、三层去重、VPS 常驻部署与成本控制
 - [两段式 LLM 提示词规范](docs/PROMPTS.md)：阶段 1 初筛、阶段 2 五维评分（含 v0.2 SaaS/插件专属校准与负样本反例注入）
 - [高信噪比信息源清单](docs/DATA_SOURCES.md)：聚焦 SaaS/插件的 P0/P1/P2 数据源矩阵、深度下钻与避坑原则

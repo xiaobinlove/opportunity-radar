@@ -5,6 +5,48 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 
+class OpportunityEvidenceItem(BaseModel):
+    url: str = Field(min_length=1, max_length=1000)
+    title: str | None = Field(default=None, max_length=300)
+    platform: str | None = Field(default=None, max_length=64)
+
+
+class OpportunityCreateRequest(BaseModel):
+    title: str = Field(min_length=1, max_length=240)
+    pain_point_summary: str = Field(min_length=1, max_length=4000)
+    category: str | None = Field(default=None, max_length=80)
+    opportunity_kind: Literal[
+        "tool_product",
+        "content_site",
+        "productized_service",
+        "digital_asset",
+        "acquire_or_arbitrage",
+    ] | None = None
+    opportunity_track: Literal["early_bird", "rising_wave", "oss_workflow"] | None = None
+    target_audience: str | None = Field(default=None, max_length=500)
+    monetization_model: str | None = Field(default=None, max_length=1000)
+    mvp_action: str | None = Field(default=None, max_length=1500)
+    acquisition_channel: str | None = Field(default=None, max_length=1000)
+    risks_and_traps: str | None = Field(default=None, max_length=1500)
+    core_evidence: str | None = Field(default=None, max_length=2000)
+    total_score: int | None = Field(default=None, ge=0, le=100)
+    scores: dict[str, int | float] | None = None
+    tags: list[str] = Field(default_factory=list)
+    evidence_urls: list[OpportunityEvidenceItem | str] = Field(default_factory=list)
+    source_platform: str | None = Field(default=None, max_length=64)
+    source_client: str | None = Field(default=None, max_length=64)
+    user_feedback: Literal["unreviewed", "starred", "archived", "dismissed"] | None = None
+    workflow_stage: Literal[
+        "inbox", "researching", "validating", "launched", "archived"
+    ] | None = None
+    user_notes: str | None = Field(default=None, max_length=10000)
+    card_v2: dict[str, Any] | None = None
+    auto_score: bool = False
+    force_create: bool = False
+    notify_telegram: bool = False
+    dedup_lookback_days: int | None = Field(default=None, ge=1, le=365)
+
+
 class OpportunityPatchRequest(BaseModel):
     user_feedback: Literal["unreviewed", "starred", "archived", "dismissed"] | None = None
     workflow_stage: Literal[

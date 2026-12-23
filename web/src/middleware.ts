@@ -16,6 +16,7 @@ function isPublicPath(pathname: string): boolean {
     return true;
   }
   if (pathname === "/api/backend/health") return true;
+  if (pathname === "/mcp" || pathname.startsWith("/mcp/")) return true;
   if (pathname.startsWith("/_next/") || pathname === "/favicon.ico") {
     return true;
   }

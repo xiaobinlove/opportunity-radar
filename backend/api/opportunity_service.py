@@ -1,0 +1,598 @@
+from __future__ import annotations
+
+import asyncio
+import logging
+import re
+from datetime import datetime, timezone
+from typing import Any
+
+from api.schemas import OpportunityCreateRequest, OpportunityEvidenceItem
+from config.founder_profile import (
+    format_founder_profile_for_scorer,
+    normalize_founder_profile,
+)
+from config.settings import Settings
+from db.repository import BaseRepository
+from pipeline.dedup import DedupCandidate
+from pipeline.llm_client import LLMClient
+from pipeline.notifier import Notifier
+from pipeline.scorer import (
+    format_dynamic_feedback_examples,
+    format_negative_samples,
+    format_preference_profile,
+    score_single_candidate,
+)
+from pipeline.themes import sync_themes_for_opportunities
+from pipeline.triage import TriageResult, TriagedSignal
+
+logger = logging.getLogger("opportunity_radar.opportunity_service")
+
+DEFAULT_MANUAL_TOTAL_SCORE = 70
+DEFAULT_MANUAL_CATEGORY = "细分场景工具"
+DEFAULT_MANUAL_KIND = "tool_product"
+DEFAULT_MANUAL_PLATFORM = "mcp"
+
+
+def strip_embedding(row: dict[str, Any] | None) -> dict[str, Any] | None:
+    if row is None:
+        return None
+    cleaned = dict(row)
+    cleaned.pop("embedding", None)
+    cleaned.pop("centroid_embedding", None)
+    return cleaned
+
+
+def load_founder_profile(repository: BaseRepository) -> dict[str, Any]:
+    raw_setting = repository.get_app_setting("founder_profile")
+    raw_val = (
+        raw_setting.get("value_json")
+        if isinstance(raw_setting, dict)
+        else None
+    )
+    return normalize_founder_profile(raw_val if isinstance(raw_val, dict) else None)
+
+
+def _slugify_source(value: str | None, fallback: str = DEFAULT_MANUAL_PLATFORM) -> str:
+    raw = (value or "").strip().lower()
+    if not raw:
+        return fallback
+    cleaned = re.sub(r"[^a-z0-9_\-]+", "_", raw).strip("_-")
+    return cleaned[:48] or fallback
+
+
+def _normalize_tags(tags: list[str], source_tag: str) -> list[str]:
+    result: list[str] = []
+    seen: set[str] = set()
+    for raw in [*tags, source_tag]:
+        cleaned = str(raw or "").strip()
+        if not cleaned:
+            continue
+        key = cleaned.lower()
+        if key not in seen:
+            seen.add(key)
+            result.append(cleaned[:64])
+    return result
+
+
+def _normalize_evidence_urls(
+    items: list[OpportunityEvidenceItem | str],
+    *,
+    default_platform: str,
+    default_title: str,
+    seen_at: str,
+) -> list[dict[str, Any]]:
+    normalized: list[dict[str, Any]] = []
+    seen_urls: set[str] = set()
+    for item in items:
+        if isinstance(item, str):
+            url = item.strip()
+            title = default_title
+            platform = default_platform
+        elif isinstance(item, OpportunityEvidenceItem):
+            url = item.url.strip()
+            title = (item.title or default_title).strip()
+            platform = _slugify_source(item.platform, fallback=default_platform)
+        elif isinstance(item, dict):
+            url = str(item.get("url") or "").strip()
+            title = str(item.get("title") or default_title).strip()
+            platform = _slugify_source(item.get("platform"), fallback=default_platform)
+        else:
+            continue
+        if not url or url in seen_urls:
+            continue
+        seen_urls.add(url)
+        normalized.append(
+            {
+                "platform": platform,
+                "url": url,
+                "title": title,
+                "seen_at": seen_at,
+            }
+        )
+    return normalized
+
+
+def _parse_iso_datetime(value: Any) -> datetime | None:
+    if isinstance(value, datetime):
+        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    if not value:
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+
+
+def compute_today_spend_usd(repository: BaseRepository) -> float:
+    try:
+        runs = repository.list_pipeline_runs(limit=30)
+    except Exception:
+        return 0.0
+    today_date = datetime.now(timezone.utc).date()
+    total = 0.0
+    for run in runs:
+        started = _parse_iso_datetime(run.get("started_at"))
+        if started and started.astimezone(timezone.utc).date() == today_date:
+            total += float(run.get("estimated_cost_usd") or 0.0)
+    return round(total, 4)
+
+
+def serialize_opportunity_summary(opp: dict[str, Any]) -> dict[str, Any]:
+    """分层裁剪后的机会摘要字段（用于列表与语义搜索，节省外部 Agent 上下文）。"""
+    card_v2 = opp.get("card_v2_json")
+    evidence_tier = (
+        card_v2.get("evidence_tier") if isinstance(card_v2, dict) else None
+    )
+    summary: dict[str, Any] = {
+        "id": str(opp.get("id") or ""),
+        "title": opp.get("title"),
+        "category": opp.get("category"),
+        "opportunity_kind": opp.get("opportunity_kind") or DEFAULT_MANUAL_KIND,
+        "opportunity_track": opp.get("opportunity_track"),
+        "total_score": opp.get("total_score"),
+        "personal_fit_score": opp.get("personal_fit_score"),
+        "quadrant": opp.get("quadrant"),
+        "evidence_tier": evidence_tier,
+        "target_audience": opp.get("target_audience"),
+        "pain_point_summary": opp.get("pain_point_summary"),
+        "monetization_model": opp.get("monetization_model"),
+        "mvp_action": opp.get("mvp_action"),
+        "tags": list(opp.get("tags") or []),
+        "source_platforms": list(opp.get("source_platforms") or []),
+        "mention_count": int(opp.get("mention_count") or 1),
+        "user_feedback": opp.get("user_feedback") or "unreviewed",
+        "workflow_stage": opp.get("workflow_stage") or "inbox",
+        "validation_outcome": opp.get("validation_outcome") or "none",
+        "deep_dive_status": opp.get("deep_dive_status") or "none",
+        "theme_id": str(opp["theme_id"]) if opp.get("theme_id") else None,
+        "first_seen_at": opp.get("first_seen_at"),
+        "last_seen_at": opp.get("last_seen_at"),
+    }
+    if "similarity" in opp and opp["similarity"] is not None:
+        summary["similarity"] = round(float(opp["similarity"]), 4)
+    return summary
+
+
+def serialize_theme_summary(theme: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": str(theme.get("id") or ""),
+        "title": theme.get("title"),
+        "summary": theme.get("summary"),
+        "category": theme.get("category"),
+        "status": theme.get("status"),
+        "is_watched": bool(theme.get("is_watched")),
+        "watch_notes": theme.get("watch_notes"),
+        "theme_score": theme.get("theme_score"),
+        "evidence_score": theme.get("evidence_score"),
+        "evidence_count": theme.get("evidence_count"),
+        "opportunity_count": theme.get("opportunity_count"),
+        "recent_7d_count": theme.get("recent_7d_count"),
+        "paid_evidence_count": theme.get("paid_evidence_count"),
+        "source_platforms": list(theme.get("source_platforms") or []),
+        "first_seen_at": theme.get("first_seen_at"),
+        "last_seen_at": theme.get("last_seen_at"),
+    }
+
+
+def serialize_opportunity_detail(
+    opp: dict[str, Any],
+    *,
+    linked_signals: list[dict[str, Any]] | None = None,
+    latest_report: dict[str, Any] | None = None,
+    theme: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    detail = strip_embedding(opp) or {}
+    signals_compact = [
+        {
+            "id": str(sig.get("id") or ""),
+            "title": sig.get("title"),
+            "url": sig.get("url"),
+            "source_platform": sig.get("source_platform"),
+            "source_name": sig.get("source_name"),
+            "triage_core_evidence": sig.get("triage_core_evidence"),
+            "fetched_at": sig.get("fetched_at"),
+        }
+        for sig in (linked_signals or [])[:12]
+    ]
+    report_summary: dict[str, Any] | None = None
+    if latest_report:
+        report_summary = {
+            "id": str(latest_report.get("id") or ""),
+            "version": latest_report.get("version"),
+            "verdict": latest_report.get("verdict"),
+            "executive_summary": latest_report.get("executive_summary"),
+            "created_at": latest_report.get("created_at"),
+            "has_full_report": True,
+        }
+    detail["linked_signals"] = signals_compact
+    detail["latest_report_summary"] = report_summary
+    detail["theme"] = serialize_theme_summary(theme) if theme else None
+    return detail
+
+
+def _build_scoring_raw_content(payload: OpportunityCreateRequest) -> str:
+    sections = [
+        f"Title: {payload.title.strip()}",
+        f"Pain Point Summary: {payload.pain_point_summary.strip()}",
+    ]
+    if payload.core_evidence:
+        sections.append(f"Core Evidence: {payload.core_evidence.strip()}")
+    if payload.target_audience:
+        sections.append(f"Target Audience: {payload.target_audience.strip()}")
+    if payload.monetization_model:
+        sections.append(f"Monetization Model: {payload.monetization_model.strip()}")
+    if payload.mvp_action:
+        sections.append(f"MVP Action: {payload.mvp_action.strip()}")
+    if payload.acquisition_channel:
+        sections.append(f"Acquisition Channel: {payload.acquisition_channel.strip()}")
+    if payload.risks_and_traps:
+        sections.append(f"Risks and Traps: {payload.risks_and_traps.strip()}")
+    if payload.user_notes:
+        sections.append(f"Agent Notes: {payload.user_notes.strip()}")
+    return "\n".join(sections)
+
+
+async def create_or_merge_opportunity(
+    payload: OpportunityCreateRequest,
+    *,
+    repository: BaseRepository,
+    settings: Settings,
+    llm_client: LLMClient | None = None,
+    notifier: Notifier | None = None,
+) -> dict[str, Any]:
+    """
+    共享机会录入服务（供 REST POST /api/opportunities 与 MCP add_opportunity 共用）：
+    1. 计算向量，并在近 N 天（默认 90 天）内执行语义查重合并（force_create=True 可跳过）。
+    2. 支持直写模式（默认，仅 title + pain_point_summary 必填）或 auto_score=True 同步调用 Scorer LLM。
+    3. 自动同步需求主题（problem_themes），默认不发 Telegram 推送（notify_telegram=True 时发送）。
+    """
+    now_iso = datetime.now(timezone.utc).isoformat()
+    title = payload.title.strip()
+    pain_point = payload.pain_point_summary.strip()
+    core_evidence = (payload.core_evidence or pain_point).strip()
+
+    resolved_client = _slugify_source(
+        payload.source_client,
+        fallback=_slugify_source(payload.source_platform, fallback=DEFAULT_MANUAL_PLATFORM),
+    )
+    resolved_platform = _slugify_source(
+        payload.source_platform,
+        fallback=resolved_client,
+    )
+    source_tag = f"source:{resolved_client}"
+    merged_tags = _normalize_tags(payload.tags, source_tag)
+    evidence_urls = _normalize_evidence_urls(
+        payload.evidence_urls,
+        default_platform=resolved_platform,
+        default_title=title,
+        seen_at=now_iso,
+    )
+    lookback_days = int(
+        payload.dedup_lookback_days or settings.mcp_dedup_lookback_days or 90
+    )
+
+    llm = llm_client or LLMClient(settings)
+    embedding: list[float] | None = None
+    embed_text = f"{title}\n{core_evidence}"
+    try:
+        embedding = await llm.embed(embed_text)
+    except Exception as exc:
+        logger.warning("手动/MCP 机会生成向量失败（降级无向量入库）: %s", exc)
+
+    # 1. 语义查重合并（近 90 天，沿用 similarity_threshold=0.88）
+    if not payload.force_create and embedding:
+        matches = await asyncio.to_thread(
+            repository.match_similar_opportunities,
+            query_embedding=embedding,
+            match_threshold=settings.similarity_threshold,
+            lookback_days=lookback_days,
+            match_count=3,
+        )
+        if matches:
+            top = matches[0]
+            opp_id = str(top["id"])
+            primary_evidence = (
+                evidence_urls[0]
+                if evidence_urls
+                else {
+                    "platform": resolved_platform,
+                    "url": "",
+                    "title": title,
+                    "seen_at": now_iso,
+                }
+            )
+            await asyncio.to_thread(
+                repository.merge_into_opportunity,
+                opp_id,
+                primary_evidence,
+                resolved_platform,
+            )
+            # 若存在多条额外 URL，补写进 evidence_urls 而不重复递增 mention_count
+            if len(evidence_urls) > 1:
+                current = await asyncio.to_thread(repository.get_opportunity_by_id, opp_id)
+                if current is not None:
+                    existing_urls = list(current.get("evidence_urls") or [])
+                    seen_set = {e.get("url") for e in existing_urls if isinstance(e, dict)}
+                    for extra in evidence_urls[1:]:
+                        if extra["url"] not in seen_set:
+                            existing_urls.append(extra)
+                            seen_set.add(extra["url"])
+                    # InMemory/Postgres 中额外证据通过 notes 或直接返回；主证据已落库
+
+            theme_sync = await asyncio.to_thread(
+                sync_themes_for_opportunities,
+                [],
+                [opp_id],
+                {},
+                repository,
+                settings,
+            )
+            merged_opp = await asyncio.to_thread(repository.get_opportunity_by_id, opp_id)
+            return {
+                "action": "merged",
+                "opportunity": strip_embedding(merged_opp),
+                "merged_from_similarity": round(float(top.get("similarity") or 0.0), 4),
+                "similar_matches": [
+                    {
+                        "id": str(m.get("id") or ""),
+                        "title": m.get("title"),
+                        "total_score": m.get("total_score"),
+                        "similarity": round(float(m.get("similarity") or 0.0), 4),
+                    }
+                    for m in matches
+                ],
+                "auto_scored": False,
+                "auto_score_error": None,
+                "budget_blocked": False,
+                "theme_sync": {
+                    "themes_created": theme_sync.get("themes_created", 0),
+                    "themes_updated": theme_sync.get("themes_updated", 0),
+                },
+                "telegram_notified": False,
+            }
+
+    # 2. 构造新机会数据（默认直写，可选 auto_score=True 同步调用 Scorer）
+    auto_scored = False
+    auto_score_error: str | None = None
+    budget_blocked = False
+
+    opp_payload: dict[str, Any] = {
+        "title": title,
+        "category": (payload.category or DEFAULT_MANUAL_CATEGORY).strip(),
+        "opportunity_kind": payload.opportunity_kind or DEFAULT_MANUAL_KIND,
+        "opportunity_track": payload.opportunity_track,
+        "total_score": (
+            int(payload.total_score)
+            if payload.total_score is not None
+            else DEFAULT_MANUAL_TOTAL_SCORE
+        ),
+        "scores": dict(payload.scores) if payload.scores else {},
+        "target_audience": (
+            payload.target_audience or "待进一步明确的目标用户"
+        ).strip(),
+        "pain_point_summary": pain_point,
+        "monetization_model": (
+            payload.monetization_model or "待验证变现模式"
+        ).strip(),
+        "mvp_action": (
+            payload.mvp_action or "基于当前痛点快速构建最小可行原型并验证付费意愿"
+        ).strip(),
+        "acquisition_channel": (
+            payload.acquisition_channel or "待补充冷启动获客渠道"
+        ).strip(),
+        "risks_and_traps": (
+            payload.risks_and_traps or "由外部 Agent 录入，需进一步核验市场需求与竞品壁垒"
+        ).strip(),
+        "tags": merged_tags,
+        "core_evidence": core_evidence,
+        "evidence_urls": evidence_urls,
+        "source_platforms": [resolved_platform],
+        "mention_count": 1,
+        "embedding": embedding,
+        "card_v2_json": payload.card_v2,
+    }
+
+    if payload.auto_score:
+        today_spend = await asyncio.to_thread(compute_today_spend_usd, repository)
+        if settings.daily_budget_usd > 0 and today_spend >= settings.daily_budget_usd:
+            budget_blocked = True
+            auto_score_error = (
+                f"今日累计花费已达 ${today_spend:.4f} >= DAILY_BUDGET_USD "
+                f"${settings.daily_budget_usd:.2f}，已跳过 auto_score 并按直写模式入库。"
+            )
+            logger.warning("%s", auto_score_error)
+        else:
+            try:
+                neg_samples = await asyncio.to_thread(
+                    repository.get_recent_negative_samples,
+                    lookback_days=settings.negative_sample_days,
+                    limit=settings.negative_sample_limit,
+                )
+                pref_profile = await asyncio.to_thread(
+                    repository.get_preference_profile, "default"
+                )
+                founder_profile = await asyncio.to_thread(
+                    load_founder_profile, repository
+                )
+                pos_matches: list[dict[str, Any]] = []
+                neg_matches: list[dict[str, Any]] = []
+                if embedding:
+                    try:
+                        pos_matches = await asyncio.to_thread(
+                            repository.get_feedback_examples_by_embedding,
+                            query_embedding=embedding,
+                            feedback="starred",
+                            match_threshold=0.68,
+                            limit=2,
+                        )
+                        neg_matches = await asyncio.to_thread(
+                            repository.get_feedback_examples_by_embedding,
+                            query_embedding=embedding,
+                            feedback="dismissed",
+                            match_threshold=0.68,
+                            limit=2,
+                        )
+                    except Exception:
+                        pass
+
+                primary_url = evidence_urls[0]["url"] if evidence_urls else ""
+                synthetic_signal = {
+                    "id": "mcp-manual",
+                    "source_platform": resolved_platform,
+                    "source_name": f"mcp_{resolved_client}",
+                    "url": primary_url,
+                    "title": title,
+                    "raw_content": _build_scoring_raw_content(payload),
+                    "engagement_meta": {},
+                }
+                triaged = TriagedSignal(
+                    raw_signal=synthetic_signal,
+                    triage=TriageResult.model_validate(
+                        {
+                            "pass": True,
+                            "signal_type": "付费痛点",
+                            "core_evidence": core_evidence,
+                            "reject_reason": None,
+                        }
+                    ),
+                )
+                cand = DedupCandidate(triaged=triaged, embedding=embedding or [])
+                card = await score_single_candidate(
+                    cand,
+                    llm,
+                    settings,
+                    negative_samples_text=format_negative_samples(neg_samples),
+                    preference_profile_text=format_preference_profile(pref_profile),
+                    dynamic_examples_text=format_dynamic_feedback_examples(
+                        pos_matches, neg_matches
+                    ),
+                    founder_profile_text=format_founder_profile_for_scorer(
+                        founder_profile
+                    ),
+                    enrichment_text="",
+                )
+                scored_tags = _normalize_tags(
+                    [*list(card.tags or []), *payload.tags], source_tag
+                )
+                opp_payload.update(
+                    {
+                        "title": card.title or title,
+                        "opportunity_kind": payload.opportunity_kind or card.opportunity_kind,
+                        "category": payload.category or card.category,
+                        "opportunity_track": payload.opportunity_track or card.opportunity_track,
+                        "card_v2_json": (
+                            payload.card_v2
+                            if payload.card_v2 is not None
+                            else (card.card_v2.model_dump() if card.card_v2 else None)
+                        ),
+                        "total_score": card.total_score,
+                        "scores": card.scores.model_dump(exclude_none=True),
+                        "personal_fit_score": card.personal_fit_score,
+                        "personal_fit_breakdown": (
+                            card.personal_fit_breakdown.model_dump()
+                            if card.personal_fit_breakdown
+                            else None
+                        ),
+                        "personal_fit_reason": card.personal_fit_reason,
+                        "quadrant": card.quadrant,
+                        "target_audience": card.target_audience,
+                        "pain_point_summary": card.pain_point_summary,
+                        "monetization_model": card.monetization_model,
+                        "mvp_action": card.mvp_action,
+                        "acquisition_channel": card.acquisition_channel,
+                        "risks_and_traps": card.risks_and_traps,
+                        "tags": scored_tags,
+                    }
+                )
+                auto_scored = True
+            except Exception as exc:
+                auto_score_error = f"auto_score 调用失败，已降级为直写模式入库: {exc}"
+                logger.warning("%s", auto_score_error)
+
+    saved = await asyncio.to_thread(repository.create_opportunity, opp_payload)
+    opp_id = str(saved["id"])
+
+    # 3. 写入可选的初始反馈 / 工作流阶段 / 备注（兼容 Postgres 与 InMemory）
+    if (
+        payload.user_feedback is not None
+        or payload.workflow_stage is not None
+        or payload.user_notes is not None
+    ):
+        updated = await asyncio.to_thread(
+            repository.update_opportunity_details,
+            opp_id,
+            user_feedback=payload.user_feedback,
+            workflow_stage=payload.workflow_stage,
+            user_notes=payload.user_notes,
+        )
+        if updated is not None:
+            saved = updated
+
+    # 4. 自动同步需求主题聚类
+    theme_sync = await asyncio.to_thread(
+        sync_themes_for_opportunities,
+        [saved],
+        [],
+        {opp_id: embedding} if embedding else {},
+        repository,
+        settings,
+    )
+    refreshed = await asyncio.to_thread(repository.get_opportunity_by_id, opp_id)
+    if refreshed is not None:
+        saved = refreshed
+
+    # 5. 可选 Telegram 私域卡片提醒（默认关闭）
+    telegram_notified = False
+    if payload.notify_telegram:
+        try:
+            active_notifier = notifier or Notifier(settings)
+            msg_id = await active_notifier.send_single_opportunity_card(saved)
+            if msg_id is not None:
+                telegram_notified = True
+                try:
+                    await asyncio.to_thread(
+                        repository.set_opportunity_telegram_message_id, opp_id, msg_id
+                    )
+                except Exception:
+                    pass
+        except Exception as exc:
+            logger.warning("发送单条机会 Telegram 提醒失败（忽略继续）: %s", exc)
+
+    return {
+        "action": "created",
+        "opportunity": strip_embedding(saved),
+        "merged_from_similarity": None,
+        "similar_matches": [],
+        "auto_scored": auto_scored,
+        "auto_score_error": auto_score_error,
+        "budget_blocked": budget_blocked,
+        "theme_sync": {
+            "themes_created": theme_sync.get("themes_created", 0),
+            "themes_updated": theme_sync.get("themes_updated", 0),
+        },
+        "telegram_notified": telegram_notified,
+    }

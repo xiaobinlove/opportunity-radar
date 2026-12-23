@@ -86,6 +86,9 @@ services:
   api:
     ports: !override
       - "127.0.0.1:8000:8000"
+    networks:
+      - default
+      - web_gw
 
   web:
     networks:
@@ -97,14 +100,23 @@ networks:
     external: true
 ```
 
-在宿主机 Caddyfile 中添加：
+在宿主机 Caddyfile 中添加（建议将 `/mcp*` 直连 `opportunity_radar_api:8000`；若暂不改宿主机 Caddy，`opportunity_radar_web:3000` 也已内置 `/mcp` 透明转发兜底）：
 
 ```caddyfile
     @radar host radar.yourdomain.com
     handle @radar {
-        reverse_proxy opportunity_radar_web:3000
+        handle /mcp* {
+            reverse_proxy opportunity_radar_api:8000 {
+                flush_interval -1
+            }
+        }
+        handle {
+            reverse_proxy opportunity_radar_web:3000
+        }
     }
 ```
+
+> 启用外部 Agent MCP 前，请务必在 `.env` 配置独立强随机密钥 `MCP_API_TOKEN`（留空时 `/mcp` 默认 fail-closed 返回 `503`）。完整客户端接入示例（Gemini / Muse / Codex / Claude）见 [MCP 接入指南](MCP.md)。
 
 串行构建与启动（适合 2–4GB 内存机器）：
 

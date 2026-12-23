@@ -134,6 +134,8 @@ class Settings(BaseSettings):
     api_host: str = "0.0.0.0"
     api_port: int = 8000
     api_token: str = ""
+    mcp_api_token: str = ""
+    mcp_dedup_lookback_days: int = 90
     cors_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
     scheduler_enabled: bool = True
     scheduler_cron: str = "30 7 * * *"

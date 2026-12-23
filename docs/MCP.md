@@ -1,0 +1,237 @@
+# Opportunity Radar MCP 接入指南（Gemini / Muse / Codex / Claude）
+
+Opportunity Radar 内置了基于 **Streamable HTTP（Stateless）** 的远程 MCP 服务，直接挂载在现有 FastAPI 后端的 `/mcp` 路径下，供外部 AI Agent（**Gemini、Muse、Codex、Claude** 等）读取商业机会、语义检索、查看需求主题与创始人画像，并将外部对话/调研中发现的新商业机会结构化录入雷达库。
+
+---
+
+## 1. 服务端启用与安全配置
+
+### 1.1 生成并配置 `MCP_API_TOKEN`
+
+在项目根目录的 `.env` 中配置独立的 `MCP_API_TOKEN`（与管理端 `API_TOKEN` 隔离，方便随时轮换或禁用）：
+
+```bash
+# 生成 64 位随机十六进制 Token
+openssl rand -hex 32
+```
+
+写入 `.env`：
+
+```env
+MCP_API_TOKEN=<替换为你生成的随机 Token>
+# 可选：手动/MCP 添加机会时的语义查重回溯天数（默认 90 天）
+MCP_DEDUP_LOOKBACK_DAYS=90
+```
+
+> **安全说明（Fail-Closed）**：若 `MCP_API_TOKEN` 留空，`/mcp` 端点默认拒绝所有访问并返回 `503 Service Unavailable`，避免服务意外暴露。请求支持 `Authorization: Bearer <MCP_API_TOKEN>` 或 `X-API-Key: <MCP_API_TOKEN>`。
+
+### 1.2 入口路由说明
+
+- **本地开发**：`http://127.0.0.1:8000/mcp`（直连 FastAPI）或 `http://127.0.0.1:3000/mcp`（经由 Next.js 透传）
+- **线上域名**：`https://radar.yourdomain.com/mcp`
+  - 若使用项目内置 [Caddyfile](../infra/caddy/Caddyfile) 或按 [DEPLOYMENT.md](DEPLOYMENT.md) 配置宿主机 `global_caddy`，`/mcp*` 会直接反代到 `api:8000`；
+  - 若暂未修改宿主机 `global_caddy`，Next.js 也已在 `web/src/app/mcp/route.ts` 内置了免 Cookie 拦截的 `/mcp` 透明流式转发，升级 `api` 与 `web` 容器后即可开箱即用。
+
+### 1.3 快速连通性验证
+
+```bash
+curl -sS -X POST https://radar.yourdomain.com/mcp \
+  -H "Authorization: Bearer $MCP_API_TOKEN" \
+  -H "Content-Type: application/json" \
+  -H "Accept: application/json, text/event-stream" \
+  -d '{
+    "jsonrpc": "2.0",
+    "id": 1,
+    "method": "initialize",
+    "params": {
+      "protocolVersion": "2025-03-26",
+      "capabilities": {},
+      "clientInfo": {"name": "curl-check", "version": "1.0"}
+    }
+  }'
+```
+
+返回 `200 OK` 且包含 `"serverInfo":{"name":"opportunity-radar"...}` 即表示连通成功。
+
+---
+
+## 2. 四端客户端接入配置
+
+以下示例均以 `https://radar.yourdomain.com/mcp` 和 `<MCP_API_TOKEN>` 为例（本地测试替换为 `http://127.0.0.1:8000/mcp`）。
+
+### 2.1 Gemini（Gemini CLI / Antigravity）
+
+在 `~/.gemini/settings.json`（或项目级 `.gemini/settings.json`）中添加 `mcpServers`：
+
+```json
+{
+  "mcpServers": {
+    "opportunity-radar": {
+      "httpUrl": "https://radar.yourdomain.com/mcp",
+      "headers": {
+        "Authorization": "Bearer <MCP_API_TOKEN>"
+      }
+    }
+  }
+}
+```
+
+> 若客户端版本要求使用 `url` + `type: "http"`，可将 `"httpUrl"` 替换为 `"url": "https://radar.yourdomain.com/mcp", "type": "http"`。
+
+### 2.2 Claude（Claude Code CLI / Claude Desktop）
+
+**Claude Code CLI（推荐一条命令添加）**：
+
+```bash
+claude mcp add --transport http opportunity-radar https://radar.yourdomain.com/mcp \
+  --header "Authorization: Bearer <MCP_API_TOKEN>"
+```
+
+或在 `~/.claude.json` / 项目 `.mcp.json` 中手动配置：
+
+```json
+{
+  "mcpServers": {
+    "opportunity-radar": {
+      "type": "http",
+      "url": "https://radar.yourdomain.com/mcp",
+      "headers": {
+        "Authorization": "Bearer <MCP_API_TOKEN>"
+      }
+    }
+  }
+}
+```
+
+**Claude Desktop（若当前桌面版仅支持 stdio，可通过 `mcp-remote` 桥接）**：
+
+```json
+{
+  "mcpServers": {
+    "opportunity-radar": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "mcp-remote",
+        "https://radar.yourdomain.com/mcp",
+        "--header",
+        "Authorization: Bearer <MCP_API_TOKEN>"
+      ]
+    }
+  }
+}
+```
+
+### 2.3 Codex（OpenAI Codex CLI）
+
+在 `~/.codex/config.toml` 中添加（推荐用环境变量存放 Token，避免明文落盘）：
+
+```toml
+[mcp_servers.opportunity-radar]
+url = "https://radar.yourdomain.com/mcp"
+bearer_token_env_var = "OPPORTUNITY_RADAR_MCP_TOKEN"
+```
+
+在 shell 中导出环境变量：
+
+```bash
+export OPPORTUNITY_RADAR_MCP_TOKEN="<MCP_API_TOKEN>"
+```
+
+（也支持 `http_headers = { Authorization = "Bearer <MCP_API_TOKEN>" }` 直接配置。）
+
+### 2.4 Muse
+
+在 Muse 的 MCP 设置中添加远程 **Streamable HTTP** 服务：
+
+- **Name**: `opportunity-radar`
+- **Transport**: `Streamable HTTP`（或 `HTTP`）
+- **URL**: `https://radar.yourdomain.com/mcp`
+- **Headers**:
+  ```json
+  {
+    "Authorization": "Bearer <MCP_API_TOKEN>"
+  }
+  ```
+
+---
+
+## 3. 已暴露的 MCP 能力清单
+
+### 3.1 Tools（9 个）
+
+| 工具名 | 类型 | 说明 |
+|---|---|---|
+| `list_opportunities` | 只读 | 多维筛选（分数/个人适配/象限/轨道 `track`/类型 `kind` 含 `money_plays`/证据等级/平台/反馈/阶段/关键词/排序），返回精简摘要（默认 10 条，上限 50 条） |
+| `search_opportunities` | 只读 | 自然语言向量语义检索（返回带 `similarity` 的精简摘要列表） |
+| `get_opportunity` | 只读 | 读取单条机会完整详情（含 `card_v2_json`、关联原始信号摘要、最新 Deep Dive 研报摘要、所属主题） |
+| `get_opportunity_reports` | 只读 | 按需读取某条机会的历次 Deep Dive 联网深挖研报全文 |
+| `list_themes` | 只读 | 查询需求主题聚类与 Watchlist 列表 |
+| `get_theme` | 只读 | 查看单个主题的 4 维客观证据分拆解、关联机会与跨源时间线 |
+| `get_radar_context` | 只读 | 读取创始人画像、AI 偏好画像、近 N 天看板摘要与重点主题 |
+| `add_opportunity` | 写入 | 添加商业机会（详见第 4 节） |
+| `update_opportunity` | 写入 | 轻量更新机会的收藏/毙掉、工作流阶段、备注、原因标签、验证结果或公开状态 |
+
+### 3.2 Resources（2 个） & Prompt（1 个）
+
+- **`radar://founder-profile`**：创始人显式画像与历史偏好画像（JSON）
+- **`radar://radar-summary`**：近 7 天雷达看板摘要与高分主题（JSON）
+- **`add_opportunity_guide`**：引导外部 Agent 按 Opportunity Radar 口径对齐画像、语义查重并规范调用 `add_opportunity`
+
+---
+
+## 4. `add_opportunity` 行为说明（含共享 REST `POST /api/opportunities`）
+
+1. **低门槛必填**：直写模式（默认 `auto_score=false`）仅 `title` 和 `pain_point_summary` 必填；未传分数和状态时默认 `total_score=70`、`user_feedback="unreviewed"`、`opportunity_kind="tool_product"`，并自动在 `tags` 中追加来源标签（如 `source:claude` / `source:codex` / `source:gemini` / `source:muse` / `source:mcp`）。
+2. **90 天语义查重合并**：入库前会自动生成向量并回溯近 90 天（`MCP_DEDUP_LOOKBACK_DAYS`）检索相似度 `>= 0.88` 的已有机会。命中时自动合并新证据并将 `mention_count + 1`（返回 `action: "merged"`）；传 `force_create=true` 可跳过合并强制新建。
+3. **可选后端同口径评分（`auto_score=true`）**：同步调用系统 Scorer LLM（注入创始人画像、偏好画像与动态正反例，不跑耗时的外部 Enricher），约 5–15 秒返回完整评分卡；受 `DAILY_BUDGET_USD` 每日预算保护，超预算或模型异常时会自动降级为直写模式入库，不丢失机会。
+4. **自动主题归集与通知控制**：新机会入库后自动归入/创建 `problem_themes`；默认不推送 Telegram 提醒，需要提醒时可显式传 `notify_telegram=true`。
+5. **同源 REST 接口**：相同能力也已开放给 `POST /api/opportunities`（使用现有 `API_TOKEN` 鉴权），供自动化脚本或其他内部服务直接调用。
+
+---
+
+## 5. 给外部 Agent 的常用提示词（直接复制使用）
+
+接好 MCP 后，可以在 **Gemini / Muse / Codex / Claude** 中直接使用下面这些提示词：
+
+### 5.1 查机会 & 找最值得做的方向
+
+```text
+请先调用 opportunity-radar 的 get_radar_context 了解我的创始人画像和硬排斥项，
+再用 list_opportunities 查一下最近总分 >= 75、quadrant="priority" 的未审阅机会（按 composite_score 排序，取前 10 条）。
+挑出最适合我本周动手的 3 个，对比它们的痛点、变现路径和冷启动难度。
+```
+
+### 5.2 语义查重 + 录入新发现的机会（推荐日常用）
+
+```text
+我刚发现一个商业机会：<这里贴你的想法/帖子内容/链接>。
+请用 opportunity-radar 按下面步骤处理：
+1. 调用 get_radar_context 对齐我的技能栈与硬排斥项，判断是否值得做；
+2. 调用 search_opportunities 查重，看库里是否已有相似机会；
+3. 如果值得记录，整理好结构化字段后调用 add_opportunity 录入（source_client 填你当前客户端名，如 claude/codex/gemini/muse）。
+   - 想快速记录直接默认直写即可；
+   - 如果需要按雷达官方口径打分并算个人匹配度，请传 auto_score=true。
+```
+
+### 5.3 写代码 / 做 MVP 前拉取完整上下文与研报
+
+```text
+我准备立项做机会 <opportunity_id 或关键词>。
+请先用 opportunity-radar 的 get_opportunity 和 get_opportunity_reports 拉取它的完整 card_v2、竞品对比、冷启动包和最新 Deep Dive 研报，
+再结合这些证据给我输出一份 7 天 MVP 技术架构与落地计划；确认开干后帮我用 update_opportunity 把它标星并推进到 validating 阶段。
+```
+
+### 5.4 写入全局指令（`CLAUDE.md` / `GEMINI.md` / `AGENTS.md` / Muse 系统提示词）
+
+如果你想让 4 个 Agent 在日常对话里**自动**善用你的机会雷达，可以把下面这段贴进各自的全局规则文件：
+
+```markdown
+## Opportunity Radar MCP 使用规范
+- 当我询问"最近有什么好项目/机会/赚钱思路"或做选品评估时，优先调用 `opportunity-radar` 的 `get_radar_context`、`list_opportunities`、`search_opportunities`、`list_themes`，不要凭空编造库内数据。
+- 当我让你"记到机会雷达 / 录入机会"或在调研中发现符合我画像的新商机并经我确认时：
+  1. 先调用 `search_opportunities` 查重；
+  2. 再调用 `add_opportunity` 写入，务必填写 `source_client`（如 `claude` / `codex` / `gemini` / `muse`）和 `evidence_urls`；
+  3. 除非我明确要求"让系统重打分"或"发 Telegram 提醒"，默认保持 `auto_score=false`、`notify_telegram=false`。
+```
+
