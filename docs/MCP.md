@@ -162,13 +162,13 @@ export OPPORTUNITY_RADAR_MCP_TOKEN="<MCP_API_TOKEN>"
 
 | 工具名 | 类型 | 说明 |
 |---|---|---|
-| `list_opportunities` | 只读 | 多维筛选与分页（返回 `total`、`limit`、`offset`、`has_more`）；**默认按 `composite_score`（综合分）降序**；默认返回精简 12 字段（`pain_point_summary` 截断 ≤80 字），支持 `fields` 按需索取额外字段；默认排除 `unscored`（传 `include_unscored=true` 包含） |
-| `search_opportunities` | 只读 | 混合语义检索（向量相似度 + 关键词精确命中加权，返回 `similarity`、`hybrid_score`、`keyword_hits`、`match_reason`）；支持英文查询自动双语扩展，0 结果时自动放宽阈值 `0.65 → 0.55 → 0.45` 并标注 `relaxed_threshold: true` |
+| `list_opportunities` | 只读 | 多维筛选与分页（返回 `total`、`limit`、`offset`、`has_more`）；**默认按 `composite_score`（综合分）降序**；默认返回精简核心字段（含 `composite_score`，`pain_point_summary` 截断 ≤80 字），支持 `fields` 按需索取额外字段；默认排除 `unscored`（传 `include_unscored=true` 包含） |
+| `search_opportunities` | 只读 | 混合语义检索（向量相似度 + 关键词精确命中加权，泛词自动降权；返回 `similarity`、`hybrid_score`、`keyword_hits`、`match_reason`）；支持英文查询自动双语扩展，0 结果时自动放宽阈值 `0.65 → 0.55 → 0.45` 并标注 `relaxed_threshold: true` |
 | `get_opportunity` | 只读 | 读取单条机会完整详情（含 `card_v2_json`、关联原始信号摘要、最新 Deep Dive 研报摘要、所属主题）；默认不返回 `enrichment_json` 以稳定压在 ≤10KB，传 `include_enrichment=true` 按需返回 |
 | `get_opportunity_reports` | 只读 | 按需读取某条机会的历次 Deep Dive 联网深挖研报全文 |
-| `list_themes` | 只读 | 查询需求主题聚类精简摘要列表（11 个核心字段，`summary` 截断 ≤80 字，支持 `fields` 按需索取；含 `total`、`limit`、`offset`、`has_more`） |
+| `list_themes` | 只读 | 查询需求主题聚类精简摘要列表（10 个核心字段，**默认不含 `summary`**；支持 `fields=["summary"]` 取 ≤80 字截断版、`fields=["summary_full"]` 取全文及 `watch_notes` 等；含 `total`、`limit`、`offset`、`has_more`） |
 | `get_theme` | 只读 | 查看单个主题完整详情（保留全文 `summary`）、4 维客观证据分拆解、关联机会与跨源时间线 |
-| `get_radar_context` | 只读 | 读取创始人画像、AI 偏好画像、近 N 天看板摘要与精简版重点主题（`top_themes` 同 `list_themes` 口径） |
+| `get_radar_context` | 只读 | 读取创始人画像、AI 偏好画像、近 N 天看板摘要与精简版重点主题（`top_themes` 同 `list_themes` 口径，默认不含 `summary`） |
 | `add_opportunity` | 写入 | 添加商业机会（详见第 4 节） |
 | `update_opportunity` | 写入 | 轻量更新机会的收藏/毙掉、工作流阶段、备注、原因标签、验证结果或公开状态 |
 
@@ -184,17 +184,18 @@ export OPPORTUNITY_RADAR_MCP_TOKEN="<MCP_API_TOKEN>"
 
 ### 3.1.2 `list_opportunities` / `search_opportunities` / `list_themes` 精简字段与 `fields` 参数
 
-- **`list_opportunities` / `search_opportunities` 默认 12 个字段**：
-  `id`、`title`、`total_score`、`personal_fit_score`、`quadrant`、`evidence_tier`、`opportunity_kind`、`user_feedback`、`workflow_stage`、`mention_count`、`last_seen_at`、`pain_point_summary`（**截断至 ≤80 字**）。
+- **`list_opportunities` / `search_opportunities` 默认核心字段（13 个）**：
+  `id`、`title`、`total_score`、`personal_fit_score`、`composite_score`、`quadrant`、`evidence_tier`、`opportunity_kind`、`user_feedback`、`workflow_stage`、`mention_count`、`last_seen_at`、`pain_point_summary`（**截断至 ≤80 字**）。
+  - `composite_score` 按市场总分 60% + 个人适配分 40% 计算，与默认排序一致；当 `total_score` 与 `personal_fit_score` 均为空时按 null 省略规则不返回；
   - 语义搜索额外附带 `similarity`、`hybrid_score`、`keyword_hits`（命中时）与 `match_reason`；
   - 未评分直写条目额外附带 `unscored: true`。
 - **默认移除的重字段**（详情走 `get_opportunity`）：
   `monetization_model`、`mvp_action`、`target_audience`、`tags`、`source_platforms` 等不再默认返回。
 - **`list_opportunities` 按需索取 `fields`**：传入字符串数组（如 `fields: ["monetization_model", "tags"]`）即可显式追加以下白名单字段：
   `category`、`opportunity_track`、`target_audience`、`monetization_model`、`mvp_action`、`acquisition_channel`、`risks_and_traps`、`core_evidence`、`tags`、`source_platforms`、`validation_outcome`、`deep_dive_status`、`theme_id`、`first_seen_at`、`user_notes`、`scores`、`unscored`、`pain_point_summary`（显式传入时返回未截断全文）。
-- **`list_themes`（及 `get_radar_context.top_themes`）默认 11 个字段**：
-  `id`、`title`、`category`、`status`、`theme_score`、`evidence_score`、`opportunity_count`、`recent_7d_count`、`paid_evidence_count`、`last_seen_at`、`summary`（**截断至 ≤80 字**）。
-  - 支持 `fields` 白名单按需追加：`is_watched`、`watch_notes`、`evidence_count`、`source_platforms`、`first_seen_at`、`avg_opportunity_score`、`max_personal_fit_score`、`summary`（显式传入返回全文）。
+- **`list_themes`（及 `get_radar_context.top_themes`）默认 10 个核心字段（不含 `summary`）**：
+  `id`、`title`、`category`、`status`、`theme_score`、`evidence_score`、`opportunity_count`、`recent_7d_count`、`paid_evidence_count`、`last_seen_at`。
+  - 支持 `fields` 白名单按需追加：`summary`（截断至 ≤80 字）、`summary_full`（未截断全文）、`is_watched`、`watch_notes`、`evidence_count`、`source_platforms`、`first_seen_at`、`avg_opportunity_score`、`max_personal_fit_score`。
   - `get_theme` 始终保留全文 `summary` 与完整字段。
 
 ### 3.1.3 `list_opportunities` 排序、`include_unscored` 与 `search_opportunities` 混合检索
@@ -212,12 +213,14 @@ export OPPORTUNITY_RADAR_MCP_TOKEN="<MCP_API_TOKEN>"
 - **`include_unscored`**：`list_opportunities` 默认 `include_unscored=false`，排除所有带 `unscored` 标签的直写草稿（即使未传 `min_score` 也排除）；传入 `include_unscored=true` 时才包含。
 - **`include_enrichment`（`get_opportunity`）**：默认 `include_enrichment=false`，省略体积较大的 `enrichment_json` 并返回 `has_enrichment` 布尔标记，确保单条详情稳定 ≤10KB；需要原始搜索量/核验数据时传 `include_enrichment=true`。
 - **混合语义检索（`search_opportunities`）**：
-  - 向量相似度为主，叠加 `title` / `tags` / `pain_point_summary` 关键词精确命中加权（英文查询先双语扩展再提取核心词）：
+  - 向量相似度为主，叠加 `title` / `tags` / `pain_point_summary` 关键词精确命中加权（英文查询先双语扩展，提取关键词时**核心词优先于泛词**）：
     - `SEARCH_KEYWORD_TITLE_BOOST`（默认 `0.06`）
     - `SEARCH_KEYWORD_TAG_BOOST`（默认 `0.03`）
     - `SEARCH_KEYWORD_SUMMARY_BOOST`（默认 `0.02`）
     - `SEARCH_KEYWORD_MAX_BOOST`（默认 `0.18`，总加权上限）
-  - 每条结果附带 `similarity`（原始向量分）、`hybrid_score`（加权总分）、`keyword_hits`（命中的核心词）与 `match_reason`（如 `vector=0.610 + keyword(+0.180: title:pdf,title:anki,title:闪卡) = 0.790`）。
+    - `SEARCH_GENERIC_KEYWORD_MULTIPLIER`（默认 `0.25`，泛词加权倍率为核心词的 1/4，严格低于 1/3）
+    - `SEARCH_GENERIC_KEYWORDS`（默认泛词表：`pdf,ai,saas,app,apps,web,site,tool,tools,seo,api,csv,ocr,mcp,chrome,platform,software,system,workflow,assistant,插件,工具,平台,软件,系统,网站,应用,商品,文案,视频,图片,文档,数据,自动,自动化,开源,托管,营销,独立站,开发者,创作者,效率,工作流,助手,代理,内容`）
+  - 每条结果附带 `similarity`（原始向量分）、`hybrid_score`（加权总分）、`keyword_hits`（命中的词）与 `match_reason`（标注每个命中词属于 `core:` 核心词还是 `generic:` 泛词及各自加分，如 `vector=0.610 + keyword(+0.135: core:title:anki(+0.060),core:title:闪卡(+0.060),generic:title:pdf(+0.015)) = 0.745`）。
   - **`relaxed_threshold` 兜底**：若原阈值（默认 `0.65`）命中 0 条，会自动按 `0.55 → 0.45` 逐步放宽重试，并在返回中标注 `relaxed_threshold`、`effective_threshold` 与 `expanded_query`。
 
 ### 3.2 Resources（2 个） & Prompt（1 个）

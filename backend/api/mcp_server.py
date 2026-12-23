@@ -156,9 +156,11 @@ def create_mcp_server(
             "- Call `get_radar_context` (or read `radar://founder-profile`) first to understand the "
             "founder's skills, preferred business models, and hard exclusions.\n"
             "- Use `list_opportunities` for filtered browsing and `search_opportunities` for natural-language "
-            "semantic search; both return compact 12-field summaries (with `pain_point_summary` truncated to <=80 chars). "
+            "semantic search; both return compact core summaries (including `composite_score`, with `pain_point_summary` truncated to <=80 chars). "
             "Pass `fields=[...]` to opt in to extra fields on demand. By default `list_opportunities` excludes "
             "`unscored` manual drafts; pass `include_unscored=true` to include them.\n"
+            "- `list_themes` and `get_radar_context.top_themes` omit `summary` by default (10 core fields); "
+            "pass `fields=[\"summary\"]` for truncated <=80 chars or `fields=[\"summary_full\"]` for full text.\n"
             "- Responses are deduplicated by default (`compact=true`): full JSON lives only in `structuredContent` "
             "and `content` holds a one-line summary. If your client only reads `content` (e.g. legacy Codex / "
             "Gemini CLI wrappers), pass `compact=false` to receive minified JSON in `content` only.\n"
@@ -189,7 +191,7 @@ def create_mcp_server(
         description=(
             "按多维条件筛选并分页读取机会精简摘要列表（默认 10 条，上限 50 条，返回 total/limit/offset/has_more）。"
             "默认按 composite_score（综合分）降序排列；看新进用 sort_by=last_seen_at，看市场分用 total_score，看适配用 personal_fit_score。"
-            "默认仅返回 12 个核心字段（pain_point_summary 截断至 ≤80 字），可用 fields 参数按需索取额外字段；"
+            "默认仅返回核心摘要字段（含 composite_score，pain_point_summary 截断至 ≤80 字），可用 fields 参数按需索取额外字段；"
             "默认排除 unscored 未评分条目（include_unscored=true 可包含）。"
             "默认 compact=true 仅在 structuredContent 返回数据并省略 null 字段（保留 bool false）；仅读 content 的客户端请传 compact=false。"
         ),
@@ -267,8 +269,19 @@ def create_mcp_server(
             "has_more": has_more,
         }
         if serialized:
+            comp_vals = [
+                float(item["composite_score"])
+                for item in serialized
+                if item.get("composite_score") is not None
+            ]
             top_score = max(int(item.get("total_score") or 0) for item in serialized)
-            summary = f"返回 {len(serialized)} 条机会（共 {total} 条，has_more={has_more}），当前页最高分 {top_score}。"
+            if comp_vals:
+                summary = (
+                    f"返回 {len(serialized)} 条机会（共 {total} 条，has_more={has_more}），"
+                    f"当前页最高综合分 {max(comp_vals):.2f}（最高总分 {top_score}）。"
+                )
+            else:
+                summary = f"返回 {len(serialized)} 条机会（共 {total} 条，has_more={has_more}），当前页最高分 {top_score}。"
         else:
             summary = f"未找到符合条件的机会（共 {total} 条）。"
         return _build_tool_result(payload, summary, compact=compact)
@@ -276,8 +289,8 @@ def create_mcp_server(
     @mcp.tool(
         name="search_opportunities",
         description=(
-            "使用自然语言进行混合语义检索（向量相似度 + title/tags/pain_point_summary 关键词精确命中加权），"
-            "返回精简摘要及 similarity、hybrid_score、keyword_hits、match_reason。"
+            "使用自然语言进行混合语义检索（向量相似度 + title/tags/pain_point_summary 关键词精确命中加权；核心词 1.0x，泛词按配置降权），"
+            "返回精简摘要（含 composite_score）及 similarity、hybrid_score、keyword_hits、match_reason（标注 core:/generic: 与各自加分）。"
             "自动对英文/非中文查询做轻量中英扩展；若 0 结果会自动将阈值从默认 0.65 放宽至 0.55/0.45 重试并标注 relaxed_threshold=true。"
             "可用 fields 参数索取额外字段；默认 compact=true 仅在 structuredContent 返回数据并省略 null 字段（仅读 content 的客户端请传 compact=false）。"
         ),
@@ -400,7 +413,7 @@ def create_mcp_server(
         name="list_themes",
         description=(
             "按状态、Watchlist 关注、分类或关键词查询需求主题聚类精简摘要列表（返回 total/limit/offset/has_more）。"
-            "默认仅返回 11 个核心字段（summary 截断至 ≤80 字），可用 fields 参数按需索取额外字段（如 watch_notes、source_platforms、summary 全文）。"
+            "默认仅返回 10 个核心字段（不含 summary），可用 fields 参数按需索取额外字段（fields=[\"summary\"] 返回 ≤80 字截断版，fields=[\"summary_full\"] 返回全文，以及 watch_notes、source_platforms 等）。"
             "默认 compact=true 仅在 structuredContent 返回数据并省略 null 字段（仅读 content 的客户端请传 compact=false）。"
         ),
         annotations=ToolAnnotations(readOnlyHint=True, idempotentHint=True),
@@ -488,7 +501,7 @@ def create_mcp_server(
     @mcp.tool(
         name="get_radar_context",
         description=(
-            "获取创始人画像（技能栈/渠道/时间预算/目标 MRR/硬排斥项）、历史偏好画像与近 N 天雷达概览，"
+            "获取创始人画像（技能栈/渠道/时间预算/目标 MRR/硬排斥项）、历史偏好画像与近 N 天雷达概览（top_themes 默认不含 summary），"
             "帮助外部 Agent 在检索或添加机会前先对齐选品口径。"
             "默认 compact=true 仅在 structuredContent 返回数据（仅读 content 的客户端请传 compact=false）。"
         ),

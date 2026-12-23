@@ -715,13 +715,14 @@ def test_mcp_p0_dedup_compact_fields_and_pagination():
         assert len(summary_text) < 120
         assert raw_bytes_10 <= 8 * 1024, f"list_opportunities limit=10 too large: {raw_bytes_10} bytes"
 
-        # P0-2: 默认只含 12 个核心字段（compact=true 时 null 字段省略，本夹具均非空）
+        # P0-2: 默认只含核心摘要字段（含 composite_score；compact=true 时 null 字段省略，本夹具均非空）
         sc10 = res10["structuredContent"]
         expected_base_keys = {
             "id",
             "title",
             "total_score",
             "personal_fit_score",
+            "composite_score",
             "quadrant",
             "evidence_tier",
             "opportunity_kind",
@@ -1145,7 +1146,7 @@ def test_mcp_round2_compact_themes_hybrid_search_default_sort_and_null_pruning()
         mcp_llm_client_factory=lambda _cfg: HybridFakeLLM(),
     )
     with TestClient(app) as client:
-        # P0: list_themes limit=50 精简到 11 核心字段且 summary <= 80 字（单条体积与 list_opportunities 对齐）
+        # P0: list_themes limit=50 精简到 10 核心字段（默认不含 summary），体积 <= 15KB
         r_th = _mcp_rpc(
             client,
             "tools/call",
@@ -1156,8 +1157,7 @@ def test_mcp_round2_compact_themes_hybrid_search_default_sort_and_null_pruning()
         th_sc = r_th.json()["result"]["structuredContent"]
         assert th_sc["total"] == 50
         assert len(th_sc["items"]) == 50
-        # 50 条 × 80 字中文 summary (~240B) + ~300B 元数据，确保远低于未精简前的 ~45KB
-        assert th_bytes <= 30 * 1024, f"list_themes limit=50 too large: {th_bytes} bytes"
+        assert th_bytes <= 15 * 1024, f"list_themes limit=50 too large: {th_bytes} bytes"
         expected_theme_keys = {
             "id",
             "title",
@@ -1169,12 +1169,11 @@ def test_mcp_round2_compact_themes_hybrid_search_default_sort_and_null_pruning()
             "recent_7d_count",
             "paid_evidence_count",
             "last_seen_at",
-            "summary",
         }
         assert set(th_sc["items"][0].keys()) == expected_theme_keys
-        assert len(th_sc["items"][0]["summary"]) <= 80
+        assert "summary" not in th_sc["items"][0]
 
-        # P0: list_themes fields opt-in
+        # P0: list_themes fields opt-in（summary 返回 <=80 字截断版，summary_full 返回全文）
         r_th_f = _mcp_rpc(
             client,
             "tools/call",
@@ -1186,7 +1185,19 @@ def test_mcp_round2_compact_themes_hybrid_search_default_sort_and_null_pruning()
         tf_item = _extract_tool_json(r_th_f.json())["items"][0]
         assert tf_item["watch_notes"] == "跟踪备注 0"
         assert tf_item["source_platforms"] == ["reddit", "trustmrr"]
-        assert tf_item["summary"] == long_summary
+        assert len(tf_item["summary"]) <= 80
+        assert tf_item["summary"] != long_summary
+
+        r_th_full = _mcp_rpc(
+            client,
+            "tools/call",
+            {
+                "name": "list_themes",
+                "arguments": {"limit": 1, "fields": ["summary_full"]},
+            },
+        )
+        tf_full_item = _extract_tool_json(r_th_full.json())["items"][0]
+        assert tf_full_item["summary"] == long_summary
 
         # P0: get_theme keeps full summary
         r_th_det = _mcp_rpc(
@@ -1198,7 +1209,7 @@ def test_mcp_round2_compact_themes_hybrid_search_default_sort_and_null_pruning()
         assert td_sc["summary"] == long_summary
         assert td_sc["is_watched"] is True
 
-        # P0: get_radar_context.top_themes is compact
+        # P0: get_radar_context.top_themes omits summary by default
         r_ctx = _mcp_rpc(
             client,
             "tools/call",
@@ -1206,10 +1217,11 @@ def test_mcp_round2_compact_themes_hybrid_search_default_sort_and_null_pruning()
         )
         ctx_top = _extract_tool_json(r_ctx.json())["top_themes"]
         assert len(ctx_top) == 5
-        assert len(ctx_top[0]["summary"]) <= 80
+        assert "summary" not in ctx_top[0]
         assert "watch_notes" not in ctx_top[0]
 
-        # P1: English query 'pdf to anki flashcard generator' ranks Anki flashcard #1 ahead of Photo-to-PDF!
+        # P1: English query 'pdf to anki flashcard generator' ranks Anki flashcard #1 ahead of Photo-to-PDF
+        # with generic keyword 'pdf' downweighted to 0.25x (+0.015) vs core keywords (+0.060)
         r_en = _mcp_rpc(
             client,
             "tools/call",
@@ -1224,9 +1236,13 @@ def test_mcp_round2_compact_themes_hybrid_search_default_sort_and_null_pruning()
         assert en_items[1]["id"] == o_photo_pdf["id"]
         assert en_items[0]["hybrid_score"] > en_items[1]["hybrid_score"]
         assert "anki" in en_items[0]["keyword_hits"]
-        assert "vector=" in en_items[0]["match_reason"] and "keyword(" in en_items[0]["match_reason"]
+        assert "core:title:anki(+0.060)" in en_items[0]["match_reason"]
+        assert "core:title:闪卡(+0.060)" in en_items[0]["match_reason"]
+        assert "generic:title:pdf(+0.015)" in en_items[0]["match_reason"]
+        assert "generic:title:pdf(+0.015)" in en_items[1]["match_reason"]
+        assert "+0.060" not in en_items[1]["match_reason"]
 
-        # P1: Chinese query '闪卡 PDF' keeps Anki flashcard #1
+        # P1: Chinese query '闪卡 PDF' keeps Anki flashcard #1 and labels core/generic
         r_zh = _mcp_rpc(
             client,
             "tools/call",
@@ -1235,16 +1251,38 @@ def test_mcp_round2_compact_themes_hybrid_search_default_sort_and_null_pruning()
         zh_items = _extract_tool_json(r_zh.json())["items"]
         assert zh_items[0]["id"] == o_anki_pdf["id"]
         assert "闪卡" in zh_items[0]["keyword_hits"]
+        assert "core:title:闪卡(+0.060)" in zh_items[0]["match_reason"]
+        assert "generic:title:pdf(+0.015)" in zh_items[0]["match_reason"]
 
-        # P2: Default list_opportunities sorts by composite_score (o_anki_pdf first, not newest o_photo_pdf)
+        # P1: Chinese generic word '工具' downweighted to generic: (+0.015) while '闪卡' is core: (+0.060)
+        from api.opportunity_service import compute_keyword_boost, extract_search_keywords
+
+        test_cfg = Settings()
+        zh_kws = extract_search_keywords("闪卡 工具", settings=test_cfg)
+        zh_boost, zh_hits, zh_locs = compute_keyword_boost(
+            {"title": "闪卡效率工具", "tags": [], "pain_point_summary": ""},
+            zh_kws,
+            test_cfg,
+        )
+        assert zh_boost == 0.075
+        assert "闪卡" in zh_hits and "工具" in zh_hits
+        assert "core:title:闪卡(+0.060)" in zh_locs
+        assert "generic:title:工具(+0.015)" in zh_locs
+
+        # P2: Default list_opportunities sorts by composite_score and exposes composite_score in items
         r_def = _mcp_rpc(
             client,
             "tools/call",
             {"name": "list_opportunities", "arguments": {"limit": 10}},
         )
-        def_items = _extract_tool_json(r_def.json())["items"]
+        def_res = r_def.json()["result"]
+        def_items = def_res["structuredContent"]["items"]
         assert def_items[0]["id"] == o_anki_pdf["id"]
         assert def_items[-1]["id"] == o_photo_pdf["id"]
+        assert "最高综合分" in def_res["content"][0]["text"]
+        comp_scores = [item["composite_score"] for item in def_items]
+        assert comp_scores == [83.6, 50.0, 36.2]
+        assert comp_scores == sorted(comp_scores, reverse=True)
         # P2: ZERO null values in compact=true list items
         for item in def_items:
             assert all(v is not None for v in item.values())

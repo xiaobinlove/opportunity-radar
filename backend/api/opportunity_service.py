@@ -74,6 +74,7 @@ OPTIONAL_THEME_SUMMARY_FIELDS: frozenset[str] = frozenset(
         "source_platforms",
         "first_seen_at",
         "summary",
+        "summary_full",
         "avg_opportunity_score",
         "max_personal_fit_score",
     }
@@ -82,15 +83,13 @@ OPTIONAL_THEME_SUMMARY_FIELDS: frozenset[str] = frozenset(
 _EN_SEARCH_STOPWORDS: frozenset[str] = frozenset(
     {
         "to", "for", "the", "and", "with", "from", "into", "that", "this", "your", "our",
-        "tool", "tools", "app", "apps", "web", "site", "online", "free", "auto", "based",
-        "generator", "checker", "maker", "builder", "finder", "helper", "service", "platform",
-        "software", "system", "solution", "workflow", "assistant",
+        "online", "free", "auto", "based",
+        "generator", "checker", "maker", "builder", "finder", "helper", "service", "solution",
     }
 )
 _ZH_SEARCH_STOPWORDS: frozenset[str] = frozenset(
     {
-        "工具", "网站", "应用", "平台", "系统", "软件", "服务", "助手", "生成", "生成器",
-        "检测", "检查", "制作", "自动", "自动化", "方案", "插件", "网页", "在线", "免费",
+        "服务", "生成", "生成器", "检测", "检查", "制作", "方案", "网页", "在线", "免费",
     }
 )
 _ASCII_TOKEN_RE = re.compile(r"[a-z0-9]{2,}", re.IGNORECASE)
@@ -102,10 +101,15 @@ def extract_search_keywords(
     query: str,
     expanded_info: dict[str, Any] | None = None,
     *,
+    settings: Settings | None = None,
     max_keywords: int = 10,
 ) -> list[str]:
-    """从原始查询与双语扩展结果中提取核心关键词（中英文通用、去停用词与去重）。"""
-    keywords: list[str] = []
+    """从原始查询与双语扩展结果中提取关键词（核心词优先于泛词，避免泛词挤出核心词）。"""
+    generic_set = (
+        settings.search_generic_keyword_set if settings is not None else frozenset()
+    )
+    core_keywords: list[str] = []
+    generic_keywords: list[str] = []
     seen: set[str] = set()
 
     def _add(raw_kw: str) -> None:
@@ -117,7 +121,10 @@ def extract_search_keywords(
         if len(kw) < 2 and not ("\u4e00" <= kw <= "\u9fff"):
             return
         seen.add(kw)
-        keywords.append(kw)
+        if kw in generic_set:
+            generic_keywords.append(kw)
+        else:
+            core_keywords.append(kw)
 
     # 1. 原始查询中的英文/数字词（如 pdf, anki, gsc, shopify）
     for tok in _ASCII_TOKEN_RE.findall(query or ""):
@@ -143,7 +150,7 @@ def extract_search_keywords(
                     if 2 <= len(part) <= 6:
                         _add(part)
 
-    return keywords[:max_keywords]
+    return (core_keywords + generic_keywords)[:max_keywords]
 
 
 def compute_keyword_boost(
@@ -153,7 +160,8 @@ def compute_keyword_boost(
 ) -> tuple[float, list[str], list[str]]:
     """
     计算单个机会对关键词列表的精确命中加权：
-    同一关键词按最高优先级位置计分一次（title > tags > pain_point_summary），总量封顶 max_boost。
+    同一关键词按最高优先级位置计分一次（title > tags > pain_point_summary）；
+    区分核心词（1.0x）与泛词（search_generic_keyword_multiplier，默认 0.25x），总量封顶 max_boost。
     返回 (boost_value, matched_keywords, matched_locations)。
     """
     if not keywords:
@@ -163,6 +171,8 @@ def compute_keyword_boost(
     tags_text = " ".join(str(t or "") for t in (opp.get("tags") or [])).lower()
     summary_text = str(opp.get("pain_point_summary") or "").lower()
 
+    generic_set = settings.search_generic_keyword_set
+    generic_mult = max(0.0, float(settings.search_generic_keyword_multiplier))
     w_title = float(settings.search_keyword_title_boost)
     w_tag = float(settings.search_keyword_tag_boost)
     w_summary = float(settings.search_keyword_summary_boost)
@@ -173,20 +183,37 @@ def compute_keyword_boost(
     locs: list[str] = []
     for kw in keywords:
         if kw in title_text:
-            total += w_title
-            hits.append(kw)
-            locs.append(f"title:{kw}")
+            field, base_w = "title", w_title
         elif kw in tags_text:
-            total += w_tag
-            hits.append(kw)
-            locs.append(f"tag:{kw}")
+            field, base_w = "tag", w_tag
         elif kw in summary_text:
-            total += w_summary
-            hits.append(kw)
-            locs.append(f"summary:{kw}")
+            field, base_w = "summary", w_summary
+        else:
+            continue
+        is_generic = kw in generic_set
+        mult = generic_mult if is_generic else 1.0
+        w = round(base_w * mult, 4)
+        if w <= 0:
+            continue
+        kind_label = "generic" if is_generic else "core"
+        total += w
+        hits.append(kw)
+        locs.append(f"{kind_label}:{field}:{kw}(+{w:.3f})")
 
     boost = round(min(w_cap, total), 4)
     return boost, hits, locs
+
+
+def compute_composite_score(opp: dict[str, Any]) -> float | None:
+    """计算综合分（市场总分 60% + 个人适配分 40%），与 repository 排序口径一致。"""
+    raw_total = opp.get("total_score")
+    fit = opp.get("personal_fit_score")
+    if raw_total is None and fit is None:
+        return None
+    total = float(raw_total or 0)
+    if fit is None:
+        return round(total, 2)
+    return round(total * 0.6 + float(fit) * 0.4, 2)
 
 
 def is_opportunity_unscored(opp: dict[str, Any]) -> bool:
@@ -310,6 +337,16 @@ def _parse_iso_datetime(value: Any) -> datetime | None:
         return None
 
 
+def _format_compact_iso_utc(value: Any) -> Any:
+    """将时间格式化为秒级精度的标准 RFC3339 UTC（YYYY-MM-DDTHH:MM:SSZ），减少列表冗余微秒字节。"""
+    if value is None:
+        return None
+    parsed = _parse_iso_datetime(value)
+    if parsed is None:
+        return value
+    return parsed.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def compute_today_spend_usd(repository: BaseRepository) -> float:
     try:
         runs = repository.list_pipeline_runs(limit=30)
@@ -353,13 +390,14 @@ def serialize_opportunity_summary(
         "title": opp.get("title"),
         "total_score": opp.get("total_score"),
         "personal_fit_score": opp.get("personal_fit_score"),
+        "composite_score": compute_composite_score(opp),
         "quadrant": opp.get("quadrant"),
         "evidence_tier": evidence_tier,
         "opportunity_kind": opp.get("opportunity_kind") or DEFAULT_MANUAL_KIND,
         "user_feedback": opp.get("user_feedback") or "unreviewed",
         "workflow_stage": opp.get("workflow_stage") or "inbox",
         "mention_count": int(opp.get("mention_count") or 1),
-        "last_seen_at": opp.get("last_seen_at"),
+        "last_seen_at": _format_compact_iso_utc(opp.get("last_seen_at")),
         "pain_point_summary": pain_point_value,
     }
     if "similarity" in opp and opp["similarity"] is not None:
@@ -398,7 +436,7 @@ def serialize_theme_summary(
 ) -> dict[str, Any]:
     """
     主题序列化：
-    - 默认（full=False）返回 11 个核心字段，summary 截断至 ≤80 字；可通过 fields 按需索取额外白名单字段。
+    - 默认（full=False）返回 10 个核心字段（不含 summary）；传 fields=["summary"] 返回 ≤80 字截断版，fields=["summary_full"] 返回全文，也可按需索取其他白名单字段。
     - full=True（供 get_theme 使用）保留全部字段与完整 summary。
     """
     if full:
@@ -428,11 +466,6 @@ def serialize_theme_summary(
         for f in (fields or [])
         if str(f).strip() in OPTIONAL_THEME_SUMMARY_FIELDS
     }
-    summary_text = (
-        theme.get("summary")
-        if "summary" in requested
-        else _truncate_text(theme.get("summary"), summary_max_chars)
-    )
     out: dict[str, Any] = {
         "id": str(theme.get("id") or ""),
         "title": theme.get("title"),
@@ -443,11 +476,14 @@ def serialize_theme_summary(
         "opportunity_count": theme.get("opportunity_count"),
         "recent_7d_count": theme.get("recent_7d_count"),
         "paid_evidence_count": theme.get("paid_evidence_count"),
-        "last_seen_at": theme.get("last_seen_at"),
-        "summary": summary_text,
+        "last_seen_at": _format_compact_iso_utc(theme.get("last_seen_at")),
     }
+    if "summary_full" in requested:
+        out["summary"] = theme.get("summary")
+    elif "summary" in requested:
+        out["summary"] = _truncate_text(theme.get("summary"), summary_max_chars)
     for field in requested:
-        if field == "summary":
+        if field in ("summary", "summary_full"):
             continue
         if field == "is_watched":
             out[field] = bool(theme.get("is_watched"))
@@ -552,7 +588,7 @@ async def semantic_search_opportunities_service(
         embeddings = [await llm_client.embed(clean_query)]
 
     valid_embeddings = [e for e in embeddings if e]
-    core_keywords = extract_search_keywords(clean_query, expanded_info)
+    core_keywords = extract_search_keywords(clean_query, expanded_info, settings=settings)
     max_boost = float(settings.search_keyword_max_boost)
     pool_limit = min(50, max(safe_limit * 3, 20))
 

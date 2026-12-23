@@ -144,6 +144,13 @@ class Settings(BaseSettings):
     search_keyword_tag_boost: float = 0.03
     search_keyword_summary_boost: float = 0.02
     search_keyword_max_boost: float = 0.18
+    search_generic_keyword_multiplier: float = 0.25  # 泛词加权倍率（核心词的 1/4，严格低于 1/3）
+    search_generic_keywords: str = (
+        "pdf,ai,saas,app,apps,web,site,tool,tools,seo,api,csv,ocr,mcp,chrome,"
+        "platform,software,system,workflow,assistant,"
+        "插件,工具,平台,软件,系统,网站,应用,商品,文案,视频,图片,文档,数据,自动,自动化,"
+        "开源,托管,营销,独立站,开发者,创作者,效率,工作流,助手,代理,内容"
+    )
     cors_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
     scheduler_enabled: bool = True
     scheduler_cron: str = "30 7 * * *"
@@ -183,6 +190,14 @@ class Settings(BaseSettings):
     @property
     def cors_origin_list(self) -> list[str]:
         return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
+
+    @property
+    def search_generic_keyword_set(self) -> frozenset[str]:
+        return frozenset(
+            item.strip().lower()
+            for item in (self.search_generic_keywords or "").split(",")
+            if item.strip()
+        )
 
     @property
     def openai_extra_headers_dict(self) -> dict[str, str]:
