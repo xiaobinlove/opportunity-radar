@@ -913,19 +913,108 @@ async def fetch_market_competitors(
     )
 
 
+_KNOWN_NATIVE_PLATFORMS: tuple[tuple[str, str], ...] = (
+    ("google search console", "Google Search Console"),
+    ("search console", "Google Search Console"),
+    ("gsc", "Google Search Console"),
+    ("amazon kdp", "Amazon KDP"),
+    ("kdp", "Amazon KDP"),
+    ("kindle", "Amazon KDP"),
+    ("ebay", "eBay"),
+    ("poshmark", "Poshmark"),
+    ("mercari", "Mercari"),
+    ("shopify", "Shopify"),
+    ("etsy", "Etsy"),
+    ("youtube", "YouTube"),
+    ("notion", "Notion"),
+    ("figma", "Figma"),
+    ("wordpress", "WordPress"),
+    ("stripe", "Stripe"),
+    ("canva", "Canva"),
+    ("google sheets", "Google Sheets"),
+    ("excel", "Microsoft Excel"),
+    ("chrome", "Chrome"),
+)
+
+
+def detect_native_platforms(
+    query: str, signal: dict[str, Any] | None = None, *, max_platforms: int = 2
+) -> list[str]:
+    """从检索词与信号标题/摘要中识别目标生态平台名称，用于官方原生免费功能检索。"""
+    raw_parts = [query or ""]
+    if isinstance(signal, dict):
+        raw_parts.append(str(signal.get("title") or ""))
+        raw_parts.append(str(signal.get("raw_content") or "")[:800])
+    haystack = " ".join(raw_parts).lower()
+    if not haystack.strip():
+        return []
+    matched: list[str] = []
+    for kw, label in _KNOWN_NATIVE_PLATFORMS:
+        pattern = rf"(?<![a-z0-9]){re.escape(kw)}(?![a-z0-9])"
+        if re.search(pattern, haystack):
+            if label not in matched:
+                matched.append(label)
+            if len(matched) >= max_platforms:
+                break
+    return matched
+
+
+async def fetch_official_native_free(
+    client: httpx.AsyncClient,
+    query: str,
+    signal: dict[str, Any] | None = None,
+    *,
+    serper_api_key: str = "",
+) -> list[dict[str, Any]]:
+    """专门检索目标平台/官方是否已内置同形态免费功能。"""
+    if not query.strip():
+        return []
+    platforms = detect_native_platforms(query, signal, max_platforms=2)
+    if platforms:
+        platform = platforms[0]
+        search_q = f"{platform} official built-in free {query}"
+    else:
+        search_q = f"{query} official free tool OR built-in free feature"
+    return await _search_web(
+        client,
+        search_q,
+        serper_api_key=serper_api_key,
+        max_results=3,
+    )
+
+
 async def fetch_free_alternatives(
     client: httpx.AsyncClient,
     query: str,
     *,
     serper_api_key: str = "",
 ) -> list[dict[str, Any]]:
-    """专门检索最便宜/免费无水印竞品线索，用于核算价格天花板与防红海误判。"""
+    """专门检索同形态免费工具线索，用于核验是否存在不限量/够日常使用的免费对面。"""
+    if not query.strip():
+        return []
+    # 去掉长短语的双引号包裹，防止 4-5 词精确匹配漏掉 mrkeyword.io / BookPros 等免费工具；保留 "no watermark"
+    return await _search_web(
+        client,
+        f"{query} free online OR free no watermark OR free tool no signup OR open source",
+        serper_api_key=serper_api_key,
+        max_results=4,
+    )
+
+
+async def fetch_generic_free_generators(
+    client: httpx.AsyncClient,
+    query: str,
+    *,
+    serper_api_key: str = "",
+) -> list[dict[str, Any]]:
+    """专门检索通用免费 AI 生成器层是否已覆盖该能力。"""
     if not query.strip():
         return []
     return await _search_web(
         client,
-        f'"{query}" free online OR free no watermark OR open source',
+        f"{query} free generator OR free ai online tool",
         serper_api_key=serper_api_key,
+        max_results=3,
     )
 
 
@@ -1348,6 +1437,14 @@ def build_failed_enrichment_payload(
         "market_competitors": [],
         "free_alternatives": [],
         "free_alternatives_probed": [],
+        "free_counterpart_search": {
+            "checked_sources": [],
+            "checked_sources_count": 0,
+            "search_provider": "none",
+            "official_native_results": [],
+            "same_form_free_results": [],
+            "generic_generator_results": [],
+        },
         "competitor_pricing": [],
         "revenue_proof": build_revenue_proof_summary(signal, [], None),
         "crux_traffic": None,
@@ -1402,6 +1499,14 @@ async def enrich_candidate_signal(
             "market_competitors": [],
             "free_alternatives": [],
             "free_alternatives_probed": [],
+            "free_counterpart_search": {
+                "checked_sources": [],
+                "checked_sources_count": 0,
+                "search_provider": "none",
+                "official_native_results": [],
+                "same_form_free_results": [],
+                "generic_generator_results": [],
+            },
             "competitor_pricing": [],
             "revenue_proof": build_revenue_proof_summary(signal, [], None),
             "crux_traffic": None,
@@ -1431,6 +1536,20 @@ async def enrich_candidate_signal(
             if query
             else _empty_list()
         )
+        official_free_coro = (
+            fetch_official_native_free(
+                http_client, query, signal, serper_api_key=serper_api_key
+            )
+            if query
+            else _empty_list()
+        )
+        generic_gen_coro = (
+            fetch_generic_free_generators(
+                http_client, query, serper_api_key=serper_api_key
+            )
+            if query
+            else _empty_list()
+        )
         crux_coro = (
             lookup_crux_rank(
                 target_domain, cache_dir=crux_cache_dir, client=http_client
@@ -1439,11 +1558,13 @@ async def enrich_candidate_signal(
             else _no_crux()
         )
 
-        ac_res, gh_res, comp_res, free_res, crux_res = await asyncio.gather(
+        ac_res, gh_res, comp_res, free_res, official_free_res, generic_gen_res, crux_res = await asyncio.gather(
             ac_coro,
             gh_coro,
             comp_coro,
             free_coro,
+            official_free_coro,
+            generic_gen_coro,
             crux_coro,
             return_exceptions=True,
         )
@@ -1451,6 +1572,8 @@ async def enrich_candidate_signal(
         gh = gh_res if isinstance(gh_res, list) else []
         comp = comp_res if isinstance(comp_res, list) else []
         free_alt = free_res if isinstance(free_res, list) else []
+        official_free = official_free_res if isinstance(official_free_res, list) else []
+        generic_gen = generic_gen_res if isinstance(generic_gen_res, list) else []
         crux_info = crux_res if isinstance(crux_res, dict) else None
 
         # 并行执行竞品定价探测 + Top 2 免费竞品真实页面抓取
@@ -1481,12 +1604,36 @@ async def enrich_candidate_signal(
 
         comp_pricing, free_probed = await asyncio.gather(_probe_pricing(), _probe_free())
 
+        checked_sources: list[str] = []
+        if query:
+            if not isinstance(official_free_res, Exception):
+                checked_sources.append("Web搜索(官方原生免费)")
+            if not isinstance(free_res, Exception):
+                checked_sources.append("Web搜索(同形态免费工具)")
+            if not isinstance(generic_gen_res, Exception):
+                checked_sources.append("Web搜索(通用免费生成器)")
+            if not isinstance(gh_res, Exception):
+                checked_sources.append("GitHub开源检索")
+            if enable_free_probe and free_probed:
+                checked_sources.append("免费竞品页面实测")
+
+        free_counterpart_search = {
+            "checked_sources": checked_sources,
+            "checked_sources_count": len(checked_sources),
+            "search_provider": "serper" if serper_api_key.strip() else "duckduckgo",
+            "official_native_results": official_free,
+            "same_form_free_results": free_alt,
+            "generic_generator_results": generic_gen,
+        }
+
         revenue_proof = build_revenue_proof_summary(signal, comp_pricing, crux_info)
         verified_flag = bool(
             ac
             or gh
             or comp
             or free_alt
+            or official_free
+            or generic_gen
             or crux_info
             or comp_pricing
             or has_direct_meta
@@ -1504,6 +1651,7 @@ async def enrich_candidate_signal(
             "market_competitors": comp,
             "free_alternatives": free_alt,
             "free_alternatives_probed": free_probed,
+            "free_counterpart_search": free_counterpart_search,
             "competitor_pricing": comp_pricing,
             "revenue_proof": revenue_proof,
             "crux_traffic": crux_info,
@@ -1643,7 +1791,7 @@ def format_enrichment_for_scorer(enrichment: dict[str, Any] | None) -> str:
     if free_alt:
         free_strs = [
             f"{c.get('title', '')} ({c.get('url', '')}) — {c.get('snippet', '')}"
-            for c in free_alt[:3]
+            for c in free_alt[:4]
             if isinstance(c, dict)
         ]
         if free_strs:
@@ -1651,4 +1799,50 @@ def format_enrichment_for_scorer(enrichment: dict[str, Any] | None) -> str:
                 "- 最便宜/免费无水印竞品线索："
                 + "；".join(free_strs)
             )
+
+    fcs = enrichment.get("free_counterpart_search")
+    if isinstance(fcs, dict):
+        checked_sources = [str(s) for s in (fcs.get("checked_sources") or []) if s]
+        checked_cnt = int(fcs.get("checked_sources_count") or len(checked_sources))
+        src_label = "、".join(checked_sources) if checked_sources else "无"
+        lines.append(
+            f"\n# 免费对面三问前置检索事实（已查 {checked_cnt} 个来源：{src_label}）"
+        )
+        official_res = fcs.get("official_native_results") or []
+        if official_res:
+            o_strs = [
+                f"{c.get('title', '')} ({c.get('url', '')}) — {c.get('snippet', '')}"
+                for c in official_res[:3]
+                if isinstance(c, dict)
+            ]
+            lines.append("1. 官方原生免费检索线索：" + "；".join(o_strs))
+        else:
+            lines.append("1. 官方原生免费检索线索：未检出明确结果（已查 Web 官方原生检索）")
+
+        same_res = fcs.get("same_form_free_results") or free_alt
+        if same_res:
+            s_strs = [
+                f"{c.get('title', '')} ({c.get('url', '')}) — {c.get('snippet', '')}"
+                for c in same_res[:4]
+                if isinstance(c, dict)
+            ]
+            lines.append("2. 同形态免费工具检索线索：" + "；".join(s_strs))
+        else:
+            lines.append("2. 同形态免费工具检索线索：未检出明确结果")
+
+        gen_res = fcs.get("generic_generator_results") or []
+        if gen_res:
+            g_strs = [
+                f"{c.get('title', '')} ({c.get('url', '')}) — {c.get('snippet', '')}"
+                for c in gen_res[:3]
+                if isinstance(c, dict)
+            ]
+            lines.append("3. 通用免费生成器层检索线索：" + "；".join(g_strs))
+        else:
+            lines.append("3. 通用免费生成器层检索线索：未检出明确结果")
+
+        lines.append(
+            f"   （必填要求：若三问均未命中且你自身知识也无法确认存在免费对面，"
+            f"`card_v2.free_counterpart_check.summary` 必须显式写「未发现免费对面（已查 {checked_cnt} 个来源）」，不许留空或默认没有。）"
+        )
     return "\n".join(lines) + "\n"

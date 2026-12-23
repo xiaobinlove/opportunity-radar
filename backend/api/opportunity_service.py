@@ -14,9 +14,11 @@ from config.founder_profile import (
 from config.settings import Settings
 from db.repository import BaseRepository
 from pipeline.dedup import DedupCandidate
+from pipeline.enricher import enrich_candidate_signal, format_enrichment_for_scorer
 from pipeline.llm_client import LLMClient, is_primarily_non_chinese
 from pipeline.notifier import Notifier
 from pipeline.scorer import (
+    _apply_deterministic_card_caps,
     format_dynamic_feedback_examples,
     format_negative_samples,
     format_preference_profile,
@@ -850,6 +852,13 @@ async def create_or_merge_opportunity(
             if payload.total_score is not None
             else DEFAULT_MANUAL_TOTAL_SCORE
         ),
+        "raw_total_score": (
+            int(payload.total_score)
+            if payload.total_score is not None
+            else DEFAULT_MANUAL_TOTAL_SCORE
+        ),
+        "score_cap_reason": None,
+        "free_counterpart_checked_at": None,
         "scores": dict(payload.scores) if payload.scores else {},
         "personal_fit_score": None,
         "target_audience": (
@@ -942,6 +951,23 @@ async def create_or_merge_opportunity(
                     ),
                 )
                 cand = DedupCandidate(triaged=triaged, embedding=embedding or [])
+                enrichment_data: dict[str, Any] | None = None
+                enrichment_text = ""
+                if (
+                    settings.enable_pre_score_enrichment
+                    and isinstance(llm, LLMClient)
+                ):
+                    try:
+                        enrichment_data = await enrich_candidate_signal(
+                            synthetic_signal,
+                            core_evidence,
+                            serper_api_key=settings.serper_api_key,
+                            enable_crux=settings.enable_crux_lookup,
+                            crux_cache_dir=settings.crux_cache_dir,
+                        )
+                        enrichment_text = format_enrichment_for_scorer(enrichment_data)
+                    except Exception as enr_exc:
+                        logger.warning("auto_score 前置免费对面检索降级: %s", enr_exc)
                 card = await score_single_candidate(
                     cand,
                     llm,
@@ -954,8 +980,40 @@ async def create_or_merge_opportunity(
                     founder_profile_text=format_founder_profile_for_scorer(
                         founder_profile
                     ),
-                    enrichment_text="",
+                    enrichment_text=enrichment_text,
                 )
+                if card.card_v2 is not None:
+                    rev_proof = (
+                        enrichment_data.get("revenue_proof")
+                        if isinstance(enrichment_data, dict)
+                        else None
+                    )
+                    fcs_data = (
+                        enrichment_data.get("free_counterpart_search")
+                        if isinstance(enrichment_data, dict)
+                        else None
+                    )
+                    _apply_deterministic_card_caps(
+                        card,
+                        has_web_paid_competitor=bool(
+                            isinstance(rev_proof, dict) and rev_proof.get("has_web_paid_competitor")
+                        ),
+                        enrichment_status=(
+                            str(enrichment_data.get("enrichment_status") or "ok")
+                            if isinstance(enrichment_data, dict)
+                            else None
+                        ),
+                        checked_sources_count=(
+                            int(fcs_data.get("checked_sources_count") or 0)
+                            if isinstance(fcs_data, dict)
+                            else None
+                        ),
+                        checked_sources=(
+                            list(fcs_data.get("checked_sources") or [])
+                            if isinstance(fcs_data, dict)
+                            else None
+                        ),
+                    )
                 scored_tags = _normalize_tags(
                     [*list(card.tags or []), *payload.tags],
                     source_tag,
@@ -972,7 +1030,15 @@ async def create_or_merge_opportunity(
                             if payload.card_v2 is not None
                             else (card.card_v2.model_dump() if card.card_v2 else None)
                         ),
+                        "enrichment_json": enrichment_data,
                         "total_score": card.total_score,
+                        "raw_total_score": (
+                            card.raw_total_score
+                            if card.raw_total_score is not None
+                            else card.total_score
+                        ),
+                        "score_cap_reason": card.score_cap_reason,
+                        "free_counterpart_checked_at": now_iso,
                         "scores": card.scores.model_dump(exclude_none=True),
                         "personal_fit_score": card.personal_fit_score,
                         "personal_fit_breakdown": (

@@ -156,12 +156,14 @@ def test_dataforseo_volume_summary_and_cold_start_cap() -> None:
 
 
 def test_four_tier_free_gate_zero_click_and_evidence_total_caps() -> None:
-    # free_core_paid_layer should cap monetization <= 22 and total <= 72 (NOT kill to <= 65)
+    # v2.6: free_core_paid_layer should NOT be capped (no 22/72 cap when paid layer exists)
     card_paid_layer = OpportunityCard.model_validate(
         _base_card_payload(card_v2_overrides={"free_ceiling_verdict": "free_core_paid_layer"})
     )
-    assert card_paid_layer.scores.monetization_margin == 22
-    assert card_paid_layer.total_score == 72
+    assert card_paid_layer.scores.monetization_margin == 28
+    assert card_paid_layer.total_score == 90
+    assert card_paid_layer.raw_total_score == 90
+    assert card_paid_layer.score_cap_reason is None
 
     # zero_click_or_adsense_only -> <= 49
     card_zero_click = OpportunityCard.model_validate(

@@ -46,17 +46,29 @@ SCORER_SYSTEM_PROMPT_TEMPLATE = """# Role
    - **零点击纯信息意图 / AdSense-only 站**（用户搜索即被 Google AI Overview 或摘要直接解答，只能靠低价展示广告糊口，或平台原生闭环可替代）：`ai_zero_click_risk` 必须判 `zero_click_or_adsense_only`（总分封顶 ≤ 49）；
    - 外行无法 10 秒肉眼验收的法律/医疗/税法方向；
    - 必须烧钱买量、陌生外联或真人实拍冷启动（注：仅靠个人大 V IP 露脸才能赚的也压低可复制性）；
-   - **免费竞品天花板四级判定（仅针对 `tool_product`，严禁二值一刀切误杀）**：
+   - **免费对面三问前置检查（评分前置步骤，必填 `card_v2.free_counterpart_check`，证据写入评分理由）**：
+     打分前必须先基于上方外部检索事实与自身行业知识，逐一回答三个问题：
+     1. **官方原生免费**（`official_native_free`）：目标平台/官方是否已内置同形态免费功能？（例：eBay 内置免费 AI description generator、KDP 官方免费 Cover Studio / Cover Creator / Cover Calculator、Google 官方免费工具）
+     2. **同形态免费工具**（`same_form_free_tool`）：是否存在免费且**交付形态相同**的工具？（例：mrkeyword.io 免费粘贴 GSC CSV 本地分析蚕食不注册、BookPros / kdptoolsbox 免费同形态封面修复器）**只查「形态相同」**，免费核心+付费层（批量/去水印/API/持续监控）不算同形态；若存在，必须明确核查其是否不限量或额度足够日常使用（`same_form_free_unlimited_or_sufficient`）。
+     3. **免费生成器层**（`generic_free_generator_covered`）：该能力是否已被通用免费工具覆盖？（例：照片生文案、AI 写标题、ListingGenie 等）
+     - 检索不到也必须显式写出「未发现免费对面（已查 X 个来源）」，不许留空或默认没有。
+     - **提示词只负责诚实产出免费对面证据与判断字段，最终分数封顶由系统代码层硬性执行**（官方原生免费同形态 → 封顶 45；同形态免费工具不限量或额度足够日常使用 → 封顶 50；免费核心+付费层且已有同类收费 → 不封顶）。
+   - **免费竞品天花板四级判定（仅针对 `tool_product` 徽章展示，与上方三问保持一致）**：
      - `no_good_free`：无像样免费竞品；
      - `free_has_clear_gap`：免费竞品有明显硬伤（重水印/极低额度/必须登录/体验极差）；
-     - `free_core_paid_layer`：免费核心功能已够用，但批量处理/去水印/专业导出/工作流自动化付费层依然成立（盈利分封顶 ≤ 22，总分允许至 72，不误杀到 65 以下）；
-     - `free_good_enough_kill`：对面免费无水印工具已完全够用且无明显硬伤（盈利分封顶 ≤ 10，总分封顶 ≤ 65）。
-3. **商业证据等级严禁造假（决定单维与总分上限）**：
-   - `verified_web_revenue`（🟢 网页端真实收入核验 · 盈利上限 **30 分**）：TrustMRR 支付 API 网页流水（MRR/30天营收）、Microns/Flippa 网页挂牌真实 ARR/月利润。
-   - `self_reported_revenue`（🔵 社区/X 自述收入 · 盈利上限 **26 分**）：Reddit 收入板块、HN 收入大帖、X `#buildinpublic` 开发者自述具体营收/月利润/首批付费客户（若 Enricher 交叉核验到官网定价页或 CrUX 自然流量，可打 22–26 分；未核验到则控制在 ≤ 22 分）。
-   - `app_store_revenue`（🟣 移动端畅销榜佐证 · 默认盈利上限 **24 分** / 总分上限 **78 分**）：Apple App Store 畅销榜仅证明移动端品类有人付钱，迁移到 Web 存在获客与场景折损；**除非 Enricher 已实测核验存在网页端付费竞品，否则盈利维度严禁超过 24 分**。
-   - `traffic_or_traction`（🟡 流量/热度/竞品付费墙佐证 · 盈利上限 **24 分** / 总分上限 **82 分**）：Uneed/Microlaunch/PH 新品、Enricher 实测竞品定价页有付费墙 + CrUX 流量、Google 搜索联想词、插件差评量、GitHub Star 增速等，但无直接收入披露。**严禁把 PH 票数、GitHub Stars 或 CrUX 排名当作收入验证**。
-   - `inferred_hypothesis`（🟠 纯推测假设 · 盈利上限 **18 分** / 总分上限 **74 分**）：既无收入披露、也无明确付费竞品或外部流量佐证。
+     - `free_core_paid_layer`：免费核心功能已够用，但批量处理/去水印/API/持续监控/专业导出付费层已有同类收费（**不封顶**，但必须在 `paid_layer_wedge`、`paid_layer_cheapest_competitor_price` 及 `monetization_model` / `risks_and_traps` 中写清付费切口层和该层最便宜竞品价格）；
+     - `free_good_enough_kill`：对面官方原生免费同形态，或同形态免费工具不限量/额度足够日常使用（由代码层硬封顶 45/50）。
+3. **竞品收入证据分级严禁造假与打包误读（必填 `card_v2.revenue_evidence_audit`，决定单维与总分上限）**：
+   - 引用竞品收入作付费证据时**必须标注来源与口径**，严格按可信度降序分级：
+     `stripe_trustmrr_verified_subscription`（Stripe/TrustMRR 核验的订阅收入）> `self_reported_mrr`（自述 MRR）> `asking_price_or_arr_inferred`（成交价/ARR 推算）。
+   - **打包收入防误读红线**：收入来自打包产品（多功能订阅、多 Agent 套装、AI 整书生成、教练/咨询混合收款，例如 Qadence 的 15 Agent 打包+咨询、kdpbook.io 的 AI 整书生成）时，**不得**直接作为单点切口的付费证据！必须设 `is_bundled_revenue: true`、`source_caliber: "bundled_or_mixed_unproven"`，并降级标注「打包收入，切口付费未证」。
+   - 必须在 `what_it_proves`、`what_it_does_not_prove` 及评分理由中写清：**这笔收入到底证明了什么、没证明什么**。
+   - `evidence_tier` 档位上限：
+     - `verified_web_revenue`（🟢 网页端真实收入核验 · 盈利上限 **30 分**）：TrustMRR 支付 API 网页流水（MRR/30天营收）、Microns/Flippa 网页挂牌真实 ARR/月利润（若仅成交价/ARR 推算，代码层自动压至 ≤24 分；若属打包收入，代码层强制降级并压至 ≤22 分）。
+     - `self_reported_revenue`（🔵 社区/X 自述收入 · 盈利上限 **26 分**）：Reddit 收入板块、HN 收入大帖、X `#buildinpublic` 开发者自述具体营收/月利润/首批付费客户（若 Enricher 交叉核验到官网定价页或 CrUX 自然流量，可打 22–26 分；未核验到则控制在 ≤ 22 分）。
+     - `app_store_revenue`（🟣 移动端畅销榜佐证 · 默认盈利上限 **24 分** / 总分上限 **78 分**）：Apple App Store 畅销榜仅证明移动端品类有人付钱，迁移到 Web 存在获客与场景折损；**除非 Enricher 已实测核验存在网页端付费竞品，否则盈利维度严禁超过 24 分**。
+     - `traffic_or_traction`（🟡 流量/热度/竞品付费墙佐证 · 盈利上限 **24 分** / 总分上限 **82 分**）：Uneed/Microlaunch/PH 新品、Enricher 实测竞品定价页有付费墙 + CrUX 流量、Google 搜索联想词、插件差评量、GitHub Star 增速等，但无直接收入披露。**严禁把 PH 票数、GitHub Stars 或 CrUX 排名当作收入验证**。
+     - `inferred_hypothesis`（🟠 纯推测假设 · 盈利上限 **18 分** / 总分上限 **74 分**）：既无收入披露、也无明确付费竞品或外部流量佐证。
    - **DataForSEO 真实搜索量硬锚点**：若上方外部事实包含 DataForSEO 美国月搜索量，冷启动分必须锚定真实月量；若所有核心词均为 null/0，系统将强制把 `cold_start_clarity` 封顶 ≤ 18/35。
 4. **创始人硬门自检（`card_v2.founder_gate`，必须诚实逐项核查，禁止因总分高就顺手给高 `personal_fit_score`）**：
    - `mvp_within_1_week`：单人借助 AI 编程 1 周内能否做出可收款 MVP？
@@ -161,6 +173,27 @@ SCORER_SYSTEM_PROMPT_TEMPLATE = """# Role
     "evidence_tier_note": "1 句话说明证据等级依据",
     "cheapest_free_alternative": "列出当前最便宜/免费竞品（内容/服务/收购类可写主要替代方式与差异化空间）",
     "free_ceiling_verdict": "no_good_free" | "free_has_clear_gap" | "free_core_paid_layer" | "free_good_enough_kill",
+    "free_counterpart_check": {{
+      "official_native_free": false,
+      "official_native_evidence": "目标平台/官方是否已内置同形态免费功能及证据（没有则写未发现）",
+      "same_form_free_tool": false,
+      "same_form_free_unlimited_or_sufficient": false,
+      "same_form_free_evidence": "同形态免费工具名/URL与额度情况（免费核心+付费层不算同形态）",
+      "generic_free_generator_covered": false,
+      "generic_free_generator_evidence": "通用免费生成器层覆盖情况及工具名",
+      "paid_layer_wedge": "若为免费核心+付费层，必填付费切口层（如批量/去水印/API/持续监控），否则留空",
+      "paid_layer_cheapest_competitor_price": "若为免费核心+付费层，必填该付费层最便宜竞品价格（如 $9/月），否则留空",
+      "checked_sources_count": 0,
+      "checked_sources": [],
+      "summary": "免费对面综合结论（检索不到时必须显式写：未发现免费对面（已查 X 个来源））"
+    }},
+    "revenue_evidence_audit": {{
+      "source_caliber": "stripe_trustmrr_verified_subscription" | "self_reported_mrr" | "asking_price_or_arr_inferred" | "bundled_or_mixed_unproven" | "none",
+      "is_bundled_revenue": false,
+      "bundled_warning": "若为打包/混合收入，填 '打包收入，切口付费未证：...'，否则留空",
+      "what_it_proves": "这笔竞品收入到底证明了什么",
+      "what_it_does_not_prove": "这笔竞品收入没证明什么（如单点切口付费、留存、独立获客等）"
+    }},
     "ai_zero_click_risk": "low" | "chatgpt_replaceable" | "zero_click_or_adsense_only",
     "founder_gate": {{
       "mvp_within_1_week": true,
@@ -261,6 +294,38 @@ EvidenceTierType = Literal[
 ]
 
 
+class FreeCounterpartCheck(BaseModel):
+    official_native_free: bool = False
+    official_native_evidence: str = ""
+    same_form_free_tool: bool = False
+    same_form_free_unlimited_or_sufficient: bool = False
+    same_form_free_evidence: str = ""
+    generic_free_generator_covered: bool = False
+    generic_free_generator_evidence: str = ""
+    paid_layer_wedge: str = ""
+    paid_layer_cheapest_competitor_price: str = ""
+    checked_sources_count: int = 0
+    checked_sources: list[str] = Field(default_factory=list)
+    summary: str = ""
+
+
+RevenueSourceCaliberType = Literal[
+    "stripe_trustmrr_verified_subscription",
+    "self_reported_mrr",
+    "asking_price_or_arr_inferred",
+    "bundled_or_mixed_unproven",
+    "none",
+]
+
+
+class RevenueEvidenceAudit(BaseModel):
+    source_caliber: RevenueSourceCaliberType = "none"
+    is_bundled_revenue: bool = False
+    bundled_warning: str = ""
+    what_it_proves: str = ""
+    what_it_does_not_prove: str = ""
+
+
 class CardV2(BaseModel):
     positioning_contrast: str
     workflow_steps: WorkflowStepsV2 = Field(default_factory=WorkflowStepsV2)
@@ -276,6 +341,8 @@ class CardV2(BaseModel):
         "free_core_paid_layer",
         "free_good_enough_kill",
     ] = "free_has_clear_gap"
+    free_counterpart_check: FreeCounterpartCheck | None = None
+    revenue_evidence_audit: RevenueEvidenceAudit | None = None
     ai_zero_click_risk: Literal[
         "low",
         "chatgpt_replaceable",
@@ -466,14 +533,68 @@ def _evidence_total_cap_for_tier(evidence_tier: str, *, has_web_paid_competitor:
     return 74
 
 
+def evaluate_free_counterpart_cap(
+    free_check: FreeCounterpartCheck | dict[str, Any] | None,
+    free_ceiling_verdict: str | None = None,
+) -> tuple[int | None, str | None]:
+    """
+    代码层硬约束：免费对面封顶规则（全品类适用，单点真值）。
+    - 官方原生免费同形态 → 封顶 45（official_native_free_cap_45）
+    - 同形态免费工具存在且不限量/额度足够日常使用 → 封顶 50（same_form_free_tool_cap_50）
+    - 免费核心+付费层且已有同类收费 → 不封顶（返回 None, None）
+    """
+    if isinstance(free_check, dict):
+        official_native = bool(free_check.get("official_native_free"))
+        same_form = bool(free_check.get("same_form_free_tool"))
+        same_form_sufficient = bool(free_check.get("same_form_free_unlimited_or_sufficient"))
+    elif free_check is not None:
+        official_native = bool(free_check.official_native_free)
+        same_form = bool(free_check.same_form_free_tool)
+        same_form_sufficient = bool(free_check.same_form_free_unlimited_or_sufficient)
+    else:
+        official_native = False
+        same_form = False
+        same_form_sufficient = False
+
+    if official_native:
+        return 45, "official_native_free_cap_45"
+    if same_form and same_form_sufficient:
+        return 50, "same_form_free_tool_cap_50"
+    if free_ceiling_verdict == "free_good_enough_kill":
+        return 50, "same_form_free_tool_cap_50"
+    return None, None
+
+
+def _append_reason_if_missing(existing: str, fragment: str, marker: str | None = None) -> str:
+    clean_frag = (fragment or "").strip()
+    if not clean_frag:
+        return existing
+    check_token = (marker or clean_frag).strip()
+    if check_token and check_token in (existing or ""):
+        return existing
+    base = (existing or "").strip()
+    if not base:
+        return clean_frag
+    return f"{base}；{clean_frag}"
+
+
 def _apply_deterministic_card_caps(
     card: "OpportunityCard",
     *,
     has_web_paid_competitor: bool = False,
     search_volume_verdict: str | None = None,
     enrichment_status: str | None = None,
+    checked_sources_count: int | None = None,
+    checked_sources: list[str] | None = None,
 ) -> None:
     """集中执行所有确定性评分封顶与创始人硬门护栏（Validator 与 Enricher 二次核验共用，遵循 fail-closed 原则）。"""
+    # 0. 在任何单维或总分修改前先锁定原始总分（幂等，二次调用绝不覆盖）
+    if card.raw_total_score is None:
+        card.raw_total_score = card.scores.computed_total
+
+    free_cap: int | None = None
+    free_cap_reason: str | None = None
+
     if card.card_v2 is not None:
         if search_volume_verdict in (
             "verified_high",
@@ -487,6 +608,48 @@ def _apply_deterministic_card_caps(
         if enrichment_status in ("ok", "degraded", "failed"):
             card.card_v2.enrichment_status = enrichment_status  # type: ignore[assignment]
 
+        # 0.1 补齐免费对面检索来源数与未发现显式声明
+        fcc = card.card_v2.free_counterpart_check
+        if fcc is not None:
+            if checked_sources_count is not None and fcc.checked_sources_count <= 0:
+                fcc.checked_sources_count = max(0, int(checked_sources_count))
+            if checked_sources and not fcc.checked_sources:
+                fcc.checked_sources = [str(s) for s in checked_sources if str(s).strip()]
+            if (
+                not fcc.official_native_free
+                and not fcc.same_form_free_tool
+                and not fcc.generic_free_generator_covered
+                and "未发现免费对面" not in (fcc.summary or "")
+            ):
+                declared = f"未发现免费对面（已查 {max(0, int(fcc.checked_sources_count))} 个来源）"
+                fcc.summary = f"{declared}。{fcc.summary}".strip("。") if fcc.summary else declared
+
+        # 0.2 竞品收入证据分级与打包收入降级（Stripe/TrustMRR 30 > 自述 MRR 26 > 成交价/ARR 推算 24；打包 <= 22）
+        rea = card.card_v2.revenue_evidence_audit
+        bundled_cap: int | None = None
+        if rea is not None:
+            if rea.is_bundled_revenue or rea.source_caliber == "bundled_or_mixed_unproven":
+                rea.is_bundled_revenue = True
+                if rea.source_caliber not in ("bundled_or_mixed_unproven",):
+                    rea.source_caliber = "bundled_or_mixed_unproven"
+                if card.card_v2.evidence_tier in ("verified_web_revenue", "verified_revenue"):
+                    card.card_v2.evidence_tier = "traffic_or_traction"
+                if "打包收入，切口付费未证" not in (rea.bundled_warning or ""):
+                    rea.bundled_warning = (
+                        f"打包收入，切口付费未证：{rea.bundled_warning}".rstrip("：")
+                    )
+                if "打包收入，切口付费未证" not in (card.card_v2.evidence_tier_note or ""):
+                    card.card_v2.evidence_tier_note = _append_reason_if_missing(
+                        card.card_v2.evidence_tier_note,
+                        rea.bundled_warning,
+                        marker="打包收入，切口付费未证",
+                    )
+                bundled_cap = 22
+            elif rea.source_caliber == "asking_price_or_arr_inferred":
+                bundled_cap = 24
+            elif rea.source_caliber == "self_reported_mrr":
+                bundled_cap = 26
+
         # 1. DataForSEO 真实搜索量冷启动封顶（fail-closed：余额不足/接口异常时 unverified_degraded 同样封顶 <=18）
         sv_verdict = card.card_v2.search_volume_verdict
         if card.scores.is_v2 and card.scores.cold_start_clarity is not None:
@@ -495,56 +658,113 @@ def _apply_deterministic_card_caps(
             elif sv_verdict == "verified_low":
                 card.scores.cold_start_clarity = min(card.scores.cold_start_clarity, 24)
 
-        # 2. 证据等级单维封顶 + 四级免费竞品门
+        # 2. 免费对面代码层硬封顶评估（优先级：官方原生45 > 同形态免费50 > 免费核心+付费层不封顶）
+        free_cap, free_cap_reason = evaluate_free_counterpart_cap(
+            fcc, card.card_v2.free_ceiling_verdict
+        )
+        if free_cap is not None:
+            card.card_v2.free_ceiling_verdict = "free_good_enough_kill"
+
+        # 3. 证据等级单维封顶 + 免费对面单维压制（移除旧 v2.4 对 free_core_paid_layer 的 22 分封顶）
         cap = _evidence_cap_for_tier(
             card.card_v2.evidence_tier, has_web_paid_competitor=has_web_paid_competitor
         )
+        if bundled_cap is not None:
+            cap = min(cap, bundled_cap)
         if card.scores.is_v2 and card.scores.monetization_margin is not None:
             card.scores.monetization_margin = min(card.scores.monetization_margin, cap)
-            if card.card_v2.free_ceiling_verdict == "free_good_enough_kill":
+            if free_cap is not None:
                 card.scores.monetization_margin = min(card.scores.monetization_margin, 10)
-            elif card.card_v2.free_ceiling_verdict == "free_core_paid_layer":
-                card.scores.monetization_margin = min(card.scores.monetization_margin, 22)
         elif card.scores.is_money_play and card.scores.revenue_proof is not None:
             card.scores.revenue_proof = min(card.scores.revenue_proof, cap)
+            if free_cap is not None:
+                card.scores.revenue_proof = min(card.scores.revenue_proof, 10)
 
-        # 3. ChatGPT-80% 替代单维压制
+        # 4. ChatGPT-80% 替代单维压制
         if card.card_v2.ai_zero_click_risk == "chatgpt_replaceable":
             if card.scores.is_v2 and card.scores.monetization_margin is not None:
                 card.scores.monetization_margin = min(card.scores.monetization_margin, 12)
             elif card.scores.is_money_play and card.scores.revenue_proof is not None:
                 card.scores.revenue_proof = min(card.scores.revenue_proof, 12)
 
+        # 4.1 确保免费对面证据、付费切口层与打包收入警告进入评分理由（risks_and_traps）
+        if fcc is not None:
+            if fcc.summary:
+                card.risks_and_traps = _append_reason_if_missing(
+                    card.risks_and_traps,
+                    f"免费对面核查：{fcc.summary}",
+                    marker=fcc.summary[:24],
+                )
+            if card.card_v2.free_ceiling_verdict == "free_core_paid_layer" and (
+                fcc.paid_layer_wedge or fcc.paid_layer_cheapest_competitor_price
+            ):
+                layer_note = (
+                    f"付费切口层：{fcc.paid_layer_wedge or '待明确'}"
+                    f"（最便宜竞品：{fcc.paid_layer_cheapest_competitor_price or '待核验'}）"
+                )
+                card.risks_and_traps = _append_reason_if_missing(
+                    card.risks_and_traps,
+                    layer_note,
+                    marker="付费切口层：",
+                )
+        if rea is not None and rea.is_bundled_revenue and rea.bundled_warning:
+            card.risks_and_traps = _append_reason_if_missing(
+                card.risks_and_traps,
+                rea.bundled_warning,
+                marker="打包收入，切口付费未证",
+            )
+
     card.total_score = card.scores.computed_total
+    active_caps: list[tuple[int, str]] = []
 
     if card.card_v2 is not None:
-        # 4. 总分证据天花板（防止纯推测刷到 88）
+        # 5. 总分证据天花板（防止纯推测刷到 88）
         total_ev_cap = _evidence_total_cap_for_tier(
             card.card_v2.evidence_tier, has_web_paid_competitor=has_web_paid_competitor
         )
-        card.total_score = min(card.total_score, total_ev_cap)
+        if total_ev_cap < 100:
+            active_caps.append((total_ev_cap, f"evidence_tier_cap_{total_ev_cap}"))
 
-        # 5. 四级免费竞品总分护栏（仅 tool_product）
-        if card.opportunity_kind == "tool_product":
-            if card.card_v2.free_ceiling_verdict == "free_good_enough_kill":
-                card.total_score = min(card.total_score, 65)
-            elif card.card_v2.free_ceiling_verdict == "free_core_paid_layer":
-                card.total_score = min(card.total_score, 72)
+        # 6. 免费对面总分硬封顶（全品类：官方原生 45 / 同形态免费 50；免费核心+付费层不封顶）
+        if free_cap is not None and free_cap_reason:
+            active_caps.append((free_cap, free_cap_reason))
 
-        # 6. 零点击 / AdSense-only / ChatGPT 替代总分硬封顶
+        # 7. 零点击 / AdSense-only / ChatGPT 替代总分硬封顶
         if card.card_v2.ai_zero_click_risk == "zero_click_or_adsense_only":
-            card.total_score = min(card.total_score, 49)
+            active_caps.append((49, "zero_click_or_adsense_only_cap_49"))
         elif card.card_v2.ai_zero_click_risk == "chatgpt_replaceable":
-            card.total_score = min(card.total_score, 58)
+            active_caps.append((58, "chatgpt_replaceable_cap_58"))
 
-        # 7. Enrichment 失败 fail-closed 保守封顶：严禁缺失外部核验的裸分项混入 ≥70 赚钱档
+        # 8. Enrichment 失败 fail-closed 保守封顶：严禁缺失外部核验的裸分项混入 ≥70 赚钱档
         if card.card_v2.enrichment_status == "failed":
-            card.total_score = min(card.total_score, 69)
+            active_caps.append((69, "enrichment_failed_cap_69"))
+
+    if active_caps:
+        # 取最紧封顶；同等上限时免费对面封顶优先作为主因
+        priority_map = {
+            "official_native_free_cap_45": 0,
+            "same_form_free_tool_cap_50": 1,
+        }
+        tightest_cap, tightest_reason = min(
+            active_caps, key=lambda item: (item[0], priority_map.get(item[1], 10))
+        )
+        card.total_score = min(card.total_score, tightest_cap)
+        if card.raw_total_score is not None and card.total_score < card.raw_total_score:
+            if card.raw_total_score > tightest_cap:
+                card.score_cap_reason = tightest_reason
+            else:
+                card.score_cap_reason = "dimension_cap"
+        else:
+            card.score_cap_reason = None
+    elif card.raw_total_score is not None and card.total_score < card.raw_total_score:
+        card.score_cap_reason = "dimension_cap"
+    else:
+        card.score_cap_reason = None
 
     if card.personal_fit_breakdown is not None:
         card.personal_fit_score = card.personal_fit_breakdown.computed_total
 
-    # 7. 创始人硬门确定性压制（打破 LLM 高分顺手给高 fit 的光环效应）
+    # 9. 创始人硬门确定性压制（打破 LLM 高分顺手给高 fit 的光环效应）
     if card.card_v2 is not None and card.card_v2.founder_gate is not None and card.personal_fit_score is not None:
         fg = card.card_v2.founder_gate
         hard_violations = len([r for r in fg.violated_rules if str(r).strip()])
@@ -588,6 +808,8 @@ class OpportunityCard(BaseModel):
     ]
     opportunity_track: Literal["early_bird", "rising_wave", "oss_workflow"] | None = None
     total_score: int = 0
+    raw_total_score: int | None = Field(default=None, ge=0, le=100)
+    score_cap_reason: str | None = None
     scores: OpportunityScores
     personal_fit_score: int | None = Field(default=None, ge=0, le=100)
     personal_fit_breakdown: PersonalFitScores | None = None
@@ -1218,6 +1440,21 @@ async def run_deep_scoring(
                         if isinstance(enrichment_data, dict)
                         else None
                     )
+                    fcs_data = (
+                        enrichment_data.get("free_counterpart_search")
+                        if isinstance(enrichment_data, dict)
+                        else None
+                    )
+                    checked_cnt = (
+                        int(fcs_data.get("checked_sources_count") or 0)
+                        if isinstance(fcs_data, dict)
+                        else None
+                    )
+                    checked_srcs = (
+                        list(fcs_data.get("checked_sources") or [])
+                        if isinstance(fcs_data, dict)
+                        else None
+                    )
                     platform_low = str(sig.get("source_platform") or "").strip().lower()
                     if platform_low == "appstore_grossing" and card.card_v2.evidence_tier in (
                         "verified_web_revenue",
@@ -1229,6 +1466,8 @@ async def run_deep_scoring(
                         has_web_paid_competitor=has_web_paid_comp,
                         search_volume_verdict=sv_verdict,
                         enrichment_status=enrich_status,
+                        checked_sources_count=checked_cnt,
+                        checked_sources=checked_srcs,
                     )
 
                 now_iso = datetime.now(timezone.utc).isoformat()
@@ -1258,6 +1497,13 @@ async def run_deep_scoring(
                     "opportunity_track": card.opportunity_track,
                     "card_v2_json": card.card_v2.model_dump() if card.card_v2 else None,
                     "total_score": card.total_score,
+                    "raw_total_score": (
+                        card.raw_total_score
+                        if card.raw_total_score is not None
+                        else card.total_score
+                    ),
+                    "score_cap_reason": card.score_cap_reason,
+                    "free_counterpart_checked_at": now_iso,
                     "scores": card.scores.model_dump(exclude_none=True),
                     "personal_fit_score": card.personal_fit_score,
                     "personal_fit_breakdown": (

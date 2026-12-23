@@ -755,6 +755,32 @@ class BaseRepository(ABC):
     ) -> list[dict[str, Any]]: ...
 
     @abstractmethod
+    def list_scored_opportunities_for_rescan(
+        self,
+        *,
+        limit: int = 500,
+        only_unchecked: bool = True,
+        opportunity_ids: list[str] | None = None,
+    ) -> list[dict[str, Any]]: ...
+
+    @abstractmethod
+    def update_opportunity_score_audit(
+        self,
+        opportunity_id: str,
+        *,
+        total_score: int,
+        raw_total_score: int | None,
+        score_cap_reason: str | None,
+        quadrant: str | None = None,
+        scores: dict[str, Any] | None = None,
+        risks_and_traps: str | None = None,
+        monetization_model: str | None = None,
+        card_v2_json: dict[str, Any] | None = None,
+        enrichment_json: dict[str, Any] | None = None,
+        free_counterpart_checked_at: str | None = None,
+    ) -> dict[str, Any] | None: ...
+
+    @abstractmethod
     def update_opportunity_details(
         self,
         opportunity_id: str,
@@ -1544,6 +1570,32 @@ class PostgresRepository(BaseRepository):
         opportunity_track = opportunity_data.get("opportunity_track")
         opportunity_kind = str(opportunity_data.get("opportunity_kind") or "tool_product")
         card_v2_data = opportunity_data.get("card_v2_json")
+        raw_total_score = opportunity_data.get("raw_total_score")
+        if raw_total_score is None:
+            raw_total_score = opportunity_data.get("total_score")
+        score_cap_reason = opportunity_data.get("score_cap_reason")
+        free_checked_at = opportunity_data.get("free_counterpart_checked_at")
+        sql_v26 = """
+            INSERT INTO public.opportunities (
+                title, category, total_score, scores, target_audience,
+                pain_point_summary, monetization_model, mvp_action,
+                acquisition_channel, risks_and_traps, tags, core_evidence,
+                evidence_urls, source_platforms, mention_count, embedding,
+                personal_fit_score, personal_fit_breakdown, personal_fit_reason, quadrant,
+                enrichment_json, opportunity_track, card_v2_json, opportunity_kind,
+                title_embedding, raw_total_score, score_cap_reason, free_counterpart_checked_at
+            )
+            VALUES (
+                %s, %s, %s, %s, %s,
+                %s, %s, %s,
+                %s, %s, %s, %s,
+                %s, %s, %s, %s::vector,
+                %s, %s, %s, %s,
+                %s, %s, %s, %s,
+                %s::vector, %s, %s, %s
+            )
+            RETURNING *
+        """
         sql_v25 = """
             INSERT INTO public.opportunities (
                 title, category, total_score, scores, target_audience,
@@ -1664,6 +1716,32 @@ class PostgresRepository(BaseRepository):
             *v23_params,
             title_vec_literal,
         )
+        v26_params = (
+            *v25_params,
+            int(raw_total_score) if raw_total_score is not None else None,
+            score_cap_reason,
+            free_checked_at,
+        )
+        try:
+            with self.pool.connection() as conn:
+                with conn.transaction():
+                    row = conn.execute(sql_v26, v26_params).fetchone()
+            return _normalize_pg_row(row)
+        except Exception as exc_v26:
+            err_v26 = str(exc_v26)
+            if (
+                "raw_total_score" not in err_v26
+                and "score_cap_reason" not in err_v26
+                and "free_counterpart_checked_at" not in err_v26
+                and "title_embedding" not in err_v26
+                and "personal_fit" not in err_v26
+                and "quadrant" not in err_v26
+                and "enrichment_json" not in err_v26
+                and "opportunity_track" not in err_v26
+                and "card_v2_json" not in err_v26
+                and "opportunity_kind" not in err_v26
+            ):
+                raise
         try:
             with self.pool.connection() as conn:
                 with conn.transaction():
@@ -3490,6 +3568,110 @@ class PostgresRepository(BaseRepository):
             rows = conn.execute(sql, (max(1, int(limit)),)).fetchall()
         return [_normalize_pg_row(r) for r in rows]
 
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def list_scored_opportunities_for_rescan(
+        self,
+        *,
+        limit: int = 500,
+        only_unchecked: bool = True,
+        opportunity_ids: list[str] | None = None,
+    ) -> list[dict[str, Any]]:
+        conditions: list[str] = [
+            "total_score > 0",
+            "NOT EXISTS (SELECT 1 FROM unnest(COALESCE(tags, '{}'::text[])) AS t WHERE lower(t) = 'unscored')",
+        ]
+        params: list[Any] = []
+        clean_ids = [str(x).strip() for x in (opportunity_ids or []) if str(x).strip()]
+        if clean_ids:
+            conditions.append("id = ANY(%s::uuid[])")
+            params.append(clean_ids)
+        elif only_unchecked:
+            conditions.append("free_counterpart_checked_at IS NULL")
+        where_sql = " AND ".join(conditions)
+        sql = f"""
+            SELECT *
+            FROM public.opportunities
+            WHERE {where_sql}
+            ORDER BY COALESCE(total_score * 0.6 + personal_fit_score * 0.4, total_score::numeric) DESC NULLS LAST,
+                     total_score DESC,
+                     last_seen_at DESC
+            LIMIT %s
+        """
+        params.append(max(1, int(limit)))
+        with self.pool.connection() as conn:
+            rows = conn.execute(sql, params).fetchall()
+        return [_normalize_pg_row(r) for r in rows]
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def update_opportunity_score_audit(
+        self,
+        opportunity_id: str,
+        *,
+        total_score: int,
+        raw_total_score: int | None,
+        score_cap_reason: str | None,
+        quadrant: str | None = None,
+        scores: dict[str, Any] | None = None,
+        risks_and_traps: str | None = None,
+        monetization_model: str | None = None,
+        card_v2_json: dict[str, Any] | None = None,
+        enrichment_json: dict[str, Any] | None = None,
+        free_counterpart_checked_at: str | None = None,
+    ) -> dict[str, Any] | None:
+        from psycopg.types.json import Jsonb
+
+        sets: list[str] = [
+            "total_score = %s",
+            "raw_total_score = %s",
+            "score_cap_reason = %s",
+            "free_counterpart_checked_at = COALESCE(%s::timestamptz, now())",
+        ]
+        params: list[Any] = [
+            int(total_score),
+            int(raw_total_score) if raw_total_score is not None else int(total_score),
+            score_cap_reason,
+            free_counterpart_checked_at,
+        ]
+        if quadrant is not None:
+            sets.append("quadrant = %s")
+            params.append(quadrant)
+        if scores is not None:
+            sets.append("scores = %s")
+            params.append(Jsonb(scores))
+        if risks_and_traps is not None:
+            sets.append("risks_and_traps = %s")
+            params.append(risks_and_traps)
+        if monetization_model is not None:
+            sets.append("monetization_model = %s")
+            params.append(monetization_model)
+        if card_v2_json is not None:
+            sets.append("card_v2_json = %s")
+            params.append(Jsonb(card_v2_json))
+        if enrichment_json is not None:
+            sets.append("enrichment_json = %s")
+            params.append(Jsonb(enrichment_json))
+        params.append(opportunity_id)
+        sql = f"""
+            UPDATE public.opportunities
+            SET {', '.join(sets)}
+            WHERE id = %s::uuid
+            RETURNING *
+        """
+        with self.pool.connection() as conn:
+            with conn.transaction():
+                row = conn.execute(sql, params).fetchone()
+        return _normalize_pg_row(row) if row else None
+
 
 class SupabaseRepository(BaseRepository):
     """基于 Supabase (PostgreSQL + pgvector) 的持久化仓库。"""
@@ -4279,6 +4461,9 @@ class SupabaseRepository(BaseRepository):
                 and "enrichment_json" not in err_str
                 and "opportunity_track" not in err_str
                 and "card_v2_json" not in err_str
+                and "raw_total_score" not in err_str
+                and "score_cap_reason" not in err_str
+                and "free_counterpart_checked_at" not in err_str
             ):
                 raise
             fallback = {
@@ -4293,6 +4478,9 @@ class SupabaseRepository(BaseRepository):
                     "enrichment_json",
                     "opportunity_track",
                     "card_v2_json",
+                    "raw_total_score",
+                    "score_cap_reason",
+                    "free_counterpart_checked_at",
                 )
             }
             resp = self.client.table("opportunities").insert(fallback).execute()
@@ -5867,6 +6055,84 @@ class SupabaseRepository(BaseRepository):
         )
         return list(resp.data or [])
 
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def list_scored_opportunities_for_rescan(
+        self,
+        *,
+        limit: int = 500,
+        only_unchecked: bool = True,
+        opportunity_ids: list[str] | None = None,
+    ) -> list[dict[str, Any]]:
+        q = self.client.table("opportunities").select("*").gt("total_score", 0)
+        clean_ids = [str(x).strip() for x in (opportunity_ids or []) if str(x).strip()]
+        if clean_ids:
+            q = q.in_("id", clean_ids)
+        elif only_unchecked:
+            q = q.is_("free_counterpart_checked_at", "null")
+        resp = q.limit(max(1, int(limit))).execute()
+        rows = [
+            r
+            for r in (resp.data or [])
+            if not any(str(t).strip().lower() == "unscored" for t in (r.get("tags") or []))
+        ]
+        rows.sort(
+            key=lambda o: (_composite_opportunity_score(o), int(o.get("total_score") or 0)),
+            reverse=True,
+        )
+        return rows[: max(1, int(limit))]
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def update_opportunity_score_audit(
+        self,
+        opportunity_id: str,
+        *,
+        total_score: int,
+        raw_total_score: int | None,
+        score_cap_reason: str | None,
+        quadrant: str | None = None,
+        scores: dict[str, Any] | None = None,
+        risks_and_traps: str | None = None,
+        monetization_model: str | None = None,
+        card_v2_json: dict[str, Any] | None = None,
+        enrichment_json: dict[str, Any] | None = None,
+        free_counterpart_checked_at: str | None = None,
+    ) -> dict[str, Any] | None:
+        patch: dict[str, Any] = {
+            "total_score": int(total_score),
+            "raw_total_score": int(raw_total_score) if raw_total_score is not None else int(total_score),
+            "score_cap_reason": score_cap_reason,
+            "free_counterpart_checked_at": free_counterpart_checked_at or _iso_now(),
+        }
+        if quadrant is not None:
+            patch["quadrant"] = quadrant
+        if scores is not None:
+            patch["scores"] = scores
+        if risks_and_traps is not None:
+            patch["risks_and_traps"] = risks_and_traps
+        if monetization_model is not None:
+            patch["monetization_model"] = monetization_model
+        if card_v2_json is not None:
+            patch["card_v2_json"] = card_v2_json
+        if enrichment_json is not None:
+            patch["enrichment_json"] = enrichment_json
+        resp = (
+            self.client.table("opportunities")
+            .update(patch)
+            .eq("id", opportunity_id)
+            .execute()
+        )
+        return (resp.data or [None])[0]
+
 
 class InMemoryRepository(BaseRepository):
     """内存仓库：用于 --dry-run 本地调试与单元测试，无需外部数据库。"""
@@ -6201,6 +6467,9 @@ class InMemoryRepository(BaseRepository):
             "validation_outcome": "none",
             "rerank_reason": None,
             "is_exploration": False,
+            "raw_total_score": opportunity_data.get("total_score"),
+            "score_cap_reason": None,
+            "free_counterpart_checked_at": None,
             "first_seen_at": now,
             "last_seen_at": now,
             **opportunity_data,
@@ -7026,6 +7295,69 @@ class InMemoryRepository(BaseRepository):
             )
         )
         return items[: max(1, int(limit))]
+
+    def list_scored_opportunities_for_rescan(
+        self,
+        *,
+        limit: int = 500,
+        only_unchecked: bool = True,
+        opportunity_ids: list[str] | None = None,
+    ) -> list[dict[str, Any]]:
+        clean_ids = {str(x).strip() for x in (opportunity_ids or []) if str(x).strip()}
+        items: list[dict[str, Any]] = []
+        for opp in self.opportunities.values():
+            if int(opp.get("total_score") or 0) <= 0:
+                continue
+            if any(str(t).strip().lower() == "unscored" for t in (opp.get("tags") or [])):
+                continue
+            oid = str(opp.get("id") or "")
+            if clean_ids:
+                if oid not in clean_ids:
+                    continue
+            elif only_unchecked and opp.get("free_counterpart_checked_at"):
+                continue
+            items.append(_strip_embedding(opp))
+        items.sort(
+            key=lambda o: (_composite_opportunity_score(o), int(o.get("total_score") or 0)),
+            reverse=True,
+        )
+        return items[: max(1, int(limit))]
+
+    def update_opportunity_score_audit(
+        self,
+        opportunity_id: str,
+        *,
+        total_score: int,
+        raw_total_score: int | None,
+        score_cap_reason: str | None,
+        quadrant: str | None = None,
+        scores: dict[str, Any] | None = None,
+        risks_and_traps: str | None = None,
+        monetization_model: str | None = None,
+        card_v2_json: dict[str, Any] | None = None,
+        enrichment_json: dict[str, Any] | None = None,
+        free_counterpart_checked_at: str | None = None,
+    ) -> dict[str, Any] | None:
+        opp = self.opportunities.get(opportunity_id)
+        if not opp:
+            return None
+        opp["total_score"] = int(total_score)
+        opp["raw_total_score"] = int(raw_total_score) if raw_total_score is not None else int(total_score)
+        opp["score_cap_reason"] = score_cap_reason
+        opp["free_counterpart_checked_at"] = free_counterpart_checked_at or _iso_now()
+        if quadrant is not None:
+            opp["quadrant"] = quadrant
+        if scores is not None:
+            opp["scores"] = dict(scores)
+        if risks_and_traps is not None:
+            opp["risks_and_traps"] = risks_and_traps
+        if monetization_model is not None:
+            opp["monetization_model"] = monetization_model
+        if card_v2_json is not None:
+            opp["card_v2_json"] = dict(card_v2_json)
+        if enrichment_json is not None:
+            opp["enrichment_json"] = dict(enrichment_json)
+        return _strip_embedding(opp)
 
 
 def create_repository(settings: Settings, dry_run: bool = False) -> BaseRepository:
