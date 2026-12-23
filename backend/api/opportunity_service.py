@@ -14,7 +14,11 @@ from config.founder_profile import (
 from config.settings import Settings
 from db.repository import BaseRepository
 from pipeline.dedup import DedupCandidate
-from pipeline.enricher import enrich_candidate_signal, format_enrichment_for_scorer
+from pipeline.enricher import (
+    enrich_candidate_signal,
+    format_enrichment_for_scorer,
+    has_relevant_probed_strong_free,
+)
 from pipeline.llm_client import LLMClient, is_primarily_non_chinese
 from pipeline.notifier import Notifier
 from pipeline.scorer import (
@@ -993,18 +997,14 @@ async def create_or_merge_opportunity(
                         if isinstance(enrichment_data, dict)
                         else None
                     )
-                    probed_list = (
-                        (enrichment_data.get("free_alternatives_probed") or [])
-                        if isinstance(enrichment_data, dict)
-                        else []
-                    )
                     _apply_deterministic_card_caps(
                         card,
                         has_web_paid_competitor=bool(
                             isinstance(rev_proof, dict) and rev_proof.get("has_web_paid_competitor")
                         ),
-                        has_probed_strong_free=any(
-                            bool(fp.get("is_strong_free")) for fp in probed_list if isinstance(fp, dict)
+                        has_probed_strong_free=has_relevant_probed_strong_free(
+                            enrichment_data,
+                            opportunity_kind=str(card.opportunity_kind or "tool_product"),
                         ),
                         enrichment_status=(
                             str(enrichment_data.get("enrichment_status") or "ok")

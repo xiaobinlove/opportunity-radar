@@ -646,3 +646,44 @@ def test_probed_strong_free_anti_evasion_safeguard() -> None:
     _apply_deterministic_card_caps(legit, has_probed_strong_free=True)
     assert legit.total_score == 88
     assert legit.score_cap_reason is None
+
+
+def test_probed_strong_free_skips_non_tool_and_off_topic_pages() -> None:
+    from pipeline.enricher import has_relevant_probed_strong_free
+
+    # 1. 非 tool_product 即使传入 has_probed_strong_free=True 也不被误封顶
+    mp = OpportunityCard.model_validate(
+        _base_money_play_card(
+            card_v2_overrides={
+                "free_ceiling_verdict": "no_good_free",
+                "free_counterpart_check": {
+                    "official_native_free": False,
+                    "same_form_free_tool": False,
+                    "checked_sources_count": 5,
+                    "summary": "未发现免费对面（已查 5 个来源）",
+                },
+            }
+        )
+    )
+    _apply_deterministic_card_caps(mp, has_probed_strong_free=True)
+    assert mp.total_score == 86
+    assert mp.score_cap_reason is None
+
+    # 2. 跑题页面（域名和标题均不含 query 核心词）返回 False
+    off_topic_enr = {
+        "query": "imessage crm sync",
+        "free_alternatives_probed": [
+            {"domain": "random-emoji.com", "title": "100% Free Emoji Picker", "is_strong_free": True}
+        ],
+    }
+    assert has_relevant_probed_strong_free(off_topic_enr, opportunity_kind="tool_product") is False
+
+    # 3. 命中核心词且为 tool_product 返回 True；acquire_or_arbitrage 返回 False
+    relevant_enr = {
+        "query": "gsc cannibalization checker",
+        "free_alternatives_probed": [
+            {"domain": "mrkeyword.io", "title": "Free GSC Cannibalization Tool", "is_strong_free": True}
+        ],
+    }
+    assert has_relevant_probed_strong_free(relevant_enr, opportunity_kind="tool_product") is True
+    assert has_relevant_probed_strong_free(relevant_enr, opportunity_kind="acquire_or_arbitrage") is False

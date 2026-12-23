@@ -27,6 +27,7 @@ from pipeline.enricher import (
     build_failed_enrichment_payload,
     enrich_candidate_signal,
     format_enrichment_for_scorer,
+    has_relevant_probed_strong_free,
 )
 from pipeline.llm_client import LLMClient
 from pipeline.scorer import (
@@ -253,14 +254,15 @@ def _build_plan_entry_from_audit(
     if raw_verdict not in ("no_good_free", "free_has_clear_gap", "free_core_paid_layer", "free_good_enough_kill"):
         raw_verdict = "free_has_clear_gap"
 
-    probed_list = (enrichment_data or {}).get("free_alternatives_probed") if isinstance(enrichment_data, dict) else []
-    has_probed_strong_free = any(
-        bool(fp.get("is_strong_free")) for fp in (probed_list or []) if isinstance(fp, dict)
+    opp_kind = str(opp.get("opportunity_kind") or "tool_product")
+    has_probed_strong_free = has_relevant_probed_strong_free(
+        enrichment_data, opportunity_kind=opp_kind
     )
     cap_val, cap_reason = evaluate_free_counterpart_cap(
         fcc,
         raw_verdict,
         has_probed_strong_free=has_probed_strong_free,
+        opportunity_kind=opp_kind,
     )
     effective_verdict = "free_good_enough_kill" if cap_val is not None else raw_verdict
     if cap_val is not None:
@@ -692,9 +694,9 @@ async def run_rescan_dry_run(
                     if card.card_v2 is not None:
                         rev_proof = (enrichment_data or {}).get("revenue_proof") if isinstance(enrichment_data, dict) else None
                         fcs = (enrichment_data or {}).get("free_counterpart_search") if isinstance(enrichment_data, dict) else None
-                        probed_list = (enrichment_data or {}).get("free_alternatives_probed") if isinstance(enrichment_data, dict) else []
-                        has_probed_strong_free = any(
-                            bool(fp.get("is_strong_free")) for fp in (probed_list or []) if isinstance(fp, dict)
+                        has_probed_strong_free = has_relevant_probed_strong_free(
+                            enrichment_data,
+                            opportunity_kind=str(card.opportunity_kind or "tool_product"),
                         )
                         _apply_deterministic_card_caps(
                             card,

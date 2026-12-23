@@ -22,6 +22,7 @@ from pipeline.enricher import (
     fetch_dataforseo_search_volumes_detailed,
     format_enrichment_for_scorer,
     format_structured_signal_meta,
+    has_relevant_probed_strong_free,
 )
 from pipeline.llm_client import LLMClient
 from pipeline.triage import TriagedSignal
@@ -571,12 +572,13 @@ def evaluate_free_counterpart_cap(
     free_ceiling_verdict: str | None = None,
     *,
     has_probed_strong_free: bool = False,
+    opportunity_kind: str = "tool_product",
 ) -> tuple[int | None, str | None]:
     """
     代码层硬约束：免费对面封顶规则（全品类适用，单点真值）。
     - 官方原生免费同形态 → 封顶 45（official_native_free_cap_45）
     - 同形态免费工具存在且不限量/额度足够日常使用 → 封顶 50（same_form_free_tool_cap_50）
-    - 反规避兜底：Enricher 实测命中强免费无限制竞品页时，除非是带明确竞品价的 free_core_paid_layer，否则同样封顶 50
+    - 反规避兜底（仅 tool_product）：Enricher 实测命中相关的强免费无限制竞品页时，除非是带明确竞品价的 free_core_paid_layer，否则同样封顶 50
     - 免费核心+付费层且已有同类收费 → 不封顶（返回 None, None）
     """
     if isinstance(free_check, dict):
@@ -601,7 +603,7 @@ def evaluate_free_counterpart_cap(
         return 50, "same_form_free_tool_cap_50"
     if free_ceiling_verdict == "free_good_enough_kill":
         return 50, "same_form_free_tool_cap_50"
-    if has_probed_strong_free:
+    if has_probed_strong_free and (opportunity_kind or "tool_product") == "tool_product":
         if free_ceiling_verdict != "free_core_paid_layer" or not _has_verified_paid_layer_price(paid_layer_price):
             return 50, "same_form_free_tool_cap_50"
     return None, None
@@ -706,6 +708,7 @@ def _apply_deterministic_card_caps(
             fcc,
             card.card_v2.free_ceiling_verdict,
             has_probed_strong_free=has_probed_strong_free,
+            opportunity_kind=str(card.opportunity_kind or "tool_product"),
         )
         if free_cap is not None:
             card.card_v2.free_ceiling_verdict = "free_good_enough_kill"
@@ -1506,14 +1509,9 @@ async def run_deep_scoring(
                         "verified_revenue",
                     ):
                         card.card_v2.evidence_tier = "app_store_revenue"
-                    has_probed_strong_free = any(
-                        bool(fp.get("is_strong_free"))
-                        for fp in (
-                            (enrichment_data.get("free_alternatives_probed") or [])
-                            if isinstance(enrichment_data, dict)
-                            else []
-                        )
-                        if isinstance(fp, dict)
+                    has_probed_strong_free = has_relevant_probed_strong_free(
+                        enrichment_data,
+                        opportunity_kind=str(card.opportunity_kind or "tool_product"),
                     )
                     _apply_deterministic_card_caps(
                         card,

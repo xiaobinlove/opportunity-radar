@@ -1067,6 +1067,59 @@ async def fetch_generic_free_generators(
     )
 
 
+_PROBE_RELEVANCE_STOPWORDS: frozenset[str] = frozenset(
+    {
+        "free",
+        "tool",
+        "tools",
+        "online",
+        "best",
+        "app",
+        "web",
+        "site",
+        "with",
+        "from",
+        "for",
+        "the",
+        "and",
+        "how",
+    }
+)
+
+
+def has_relevant_probed_strong_free(
+    enrichment_data: dict[str, Any] | None,
+    *,
+    opportunity_kind: str = "tool_product",
+) -> bool:
+    """
+    仅针对 tool_product 判断页面探测中是否命中「与核心检索词相关」的强免费无限制竞品。
+    非工具类（收购/服务/内容/数字资产）直接返回 False，防止跑题网页因含 '100% free' 触发误封顶。
+    """
+    if (opportunity_kind or "tool_product") != "tool_product":
+        return False
+    if not isinstance(enrichment_data, dict):
+        return False
+    probed = enrichment_data.get("free_alternatives_probed") or []
+    if not isinstance(probed, list) or not probed:
+        return False
+    query = str(enrichment_data.get("query") or "")
+    q_tokens = [
+        tok.lower()
+        for tok in re.findall(r"[A-Za-z0-9]{3,}", query)
+        if tok.lower() not in _PROBE_RELEVANCE_STOPWORDS
+    ]
+    if not q_tokens:
+        return False
+    for fp in probed:
+        if not isinstance(fp, dict) or not fp.get("is_strong_free"):
+            continue
+        haystack = f"{fp.get('domain') or ''} {fp.get('title') or ''}".lower()
+        if any(tok in haystack for tok in q_tokens):
+            return True
+    return False
+
+
 async def probe_free_alternatives(
     client: httpx.AsyncClient,
     free_alternatives: list[dict[str, Any]],
