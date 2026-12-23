@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import math
 import re
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -11,8 +12,14 @@ from db.repository import BaseRepository, _cosine_similarity, _parse_datetime
 
 logger = logging.getLogger(__name__)
 
-MIN_THEME_SIMILARITY_THRESHOLD = 0.75
-CROSS_CATEGORY_SIMILARITY_BONUS = 0.05
+
+def build_theme_anchor_text(title: str, summary: str = "") -> str:
+    """构建主题标题锚定文本（title + summary），作为主题向量主判定与质心防漂移基准。"""
+    t = (title or "").strip()
+    s = (summary or "").strip()
+    if t and s:
+        return f"{t}\n{s}"
+    return t or s
 
 PAID_EVIDENCE_PATTERN = re.compile(
     r"(\$\s?\d+|\busd\b|/mo\b|/month\b|per\s+month|pricing|too\s+expensive|"
@@ -43,8 +50,15 @@ def blend_centroid_embedding(
     old_vec: list[float] | None,
     new_vec: list[float] | None,
     existing_count: int = 1,
+    *,
+    anchor_vec: list[float] | None = None,
+    min_anchor_similarity: float | None = None,
 ) -> list[float] | None:
-    """按已有样本数做增量加权平均并 L2 归一化，维护主题质心向量。"""
+    """
+    按已有样本数做增量加权平均并 L2 归一化，维护主题质心向量。
+    若提供 anchor_vec 与 min_anchor_similarity（质心防漂移上限），单次更新后质心
+    与主题标题锚定向量的相似度不得低于下限；超限则尝试阻尼缩放，仍不达标则跳过本次更新。
+    """
     if not old_vec and not new_vec:
         return None
     if not old_vec:
@@ -55,14 +69,46 @@ def blend_centroid_embedding(
         return list(old_vec)
 
     weight = max(1, int(existing_count))
-    blended = [
-        (float(a) * weight + float(b)) / (weight + 1)
-        for a, b in zip(old_vec, new_vec)
-    ]
-    norm = math.sqrt(sum(v * v for v in blended))
-    if norm <= 1e-12:
+    base_alpha = 1.0 / (weight + 1)
+
+    def _compute_step(alpha: float) -> list[float] | None:
+        blended = [
+            float(a) * (1.0 - alpha) + float(b) * alpha
+            for a, b in zip(old_vec, new_vec)
+        ]
+        norm = math.sqrt(sum(v * v for v in blended))
+        if norm <= 1e-12:
+            return None
+        return [round(v / norm, 6) for v in blended]
+
+    candidate = _compute_step(base_alpha)
+    if candidate is None:
         return list(old_vec)
-    return [round(v / norm, 6) for v in blended]
+
+    if (
+        anchor_vec is not None
+        and min_anchor_similarity is not None
+        and len(anchor_vec) == len(old_vec)
+    ):
+        new_anchor_sim = _cosine_similarity(candidate, anchor_vec)
+        old_anchor_sim = _cosine_similarity(old_vec, anchor_vec)
+        if new_anchor_sim >= min_anchor_similarity or (
+            old_anchor_sim < min_anchor_similarity and new_anchor_sim >= old_anchor_sim
+        ):
+            return candidate
+        for scale in (0.5, 0.25, 0.1):
+            damped = _compute_step(base_alpha * scale)
+            if damped is not None and _cosine_similarity(damped, anchor_vec) >= min_anchor_similarity:
+                return damped
+        logger.debug(
+            "质心更新触发防漂移上限（old_anchor_sim=%.4f -> new_anchor_sim=%.4f < %.4f），跳过本次 blend。",
+            old_anchor_sim,
+            new_anchor_sim,
+            min_anchor_similarity,
+        )
+        return list(old_vec)
+
+    return candidate
 
 
 def compute_theme_metrics(
@@ -192,43 +238,93 @@ def _attach_or_create_theme_for_opportunity(
     *,
     now: datetime,
     collect_alerts: bool,
+    title_embedding: list[float] | None = None,
+    theme_title_embed_fn: Callable[[str], list[float] | None] | None = None,
 ) -> tuple[str, dict[str, Any] | None, dict[str, Any] | None]:
     """
-    将单条机会挂载到最相似的已有主题或创建新主题。
-    若无向量则不硬塞、不建无质心主题，保持 theme_id 为空待人工归集。
+    将单条机会按双门槛（主判定 TitleSim + 辅助信号 CentSim）挂载到已有主题或创建新主题：
+    - 主判定锚定主题标题向量（title_embedding = title + summary），不再以质心向量为主判定。
+    - 任一门槛不通过 -> 新建独立主题，绝不硬塞进黑洞主题。
+    - 质心更新仅吸收双门槛均过线的条目，且受漂移下限保护（theme_centroid_drift_floor）。
+    - 若无向量则保持 theme_id 为空待人工归集。
     返回 (action: 'created'|'updated'|'unassigned', theme_row_or_none, optional_alert_dict)。
     """
     opp_id = str(opp.get("id") or "")
     if not embedding:
         return "unassigned", None, None
 
-    base_threshold = max(
-        MIN_THEME_SIMILARITY_THRESHOLD,
-        float(getattr(settings, "theme_similarity_threshold", 0.80) or 0.80),
-    )
+    title_threshold = float(settings.theme_title_similarity_threshold)
+    centroid_threshold = float(settings.theme_similarity_threshold)
+    drift_floor = float(settings.theme_centroid_drift_floor)
+    cross_cat_bonus = float(settings.theme_cross_category_bonus)
+
     matches = repository.match_similar_themes(
         query_embedding=embedding,
-        match_threshold=base_threshold,
-        match_count=3,
+        match_threshold=title_threshold,
+        match_count=5,
     )
 
     opp_cat = str(opp.get("category") or "").strip()
     matched_theme: dict[str, Any] | None = None
+    matched_anchor_emb: list[float] | None = None
+
     for cand in matches:
-        raw_sim = cand.get("similarity")
-        if raw_sim is not None:
-            sim = float(raw_sim)
+        cand_title_emb = (
+            cand.get("title_embedding")
+            if isinstance(cand.get("title_embedding"), list)
+            else None
+        )
+        if cand_title_emb is None and theme_title_embed_fn is not None:
+            anchor_text = build_theme_anchor_text(
+                str(cand.get("title") or ""), str(cand.get("summary") or "")
+            )
+            if anchor_text:
+                lazy_emb = theme_title_embed_fn(anchor_text)
+                if lazy_emb:
+                    cand_title_emb = lazy_emb
+                    cand["title_embedding"] = lazy_emb
+                    try:
+                        repository.update_problem_theme(
+                            str(cand["id"]), {"title_embedding": lazy_emb}
+                        )
+                    except Exception:
+                        pass
+
+        if cand_title_emb is not None and len(cand_title_emb) == len(embedding):
+            title_sim = _cosine_similarity(embedding, cand_title_emb)
+        elif cand.get("title_similarity") is not None:
+            title_sim = float(cand["title_similarity"])
         else:
-            cand_emb = cand.get("centroid_embedding")
-            sim = _cosine_similarity(embedding, cand_emb) if isinstance(cand_emb, list) else 0.0
-        if sim < base_threshold:
-            continue
+            title_sim = float(cand.get("similarity") or 0.0)
+
+        cand_cent_emb = (
+            cand.get("centroid_embedding")
+            if isinstance(cand.get("centroid_embedding"), list)
+            else None
+        )
+        if cand_cent_emb is not None and len(cand_cent_emb) == len(embedding):
+            cent_sim = _cosine_similarity(embedding, cand_cent_emb)
+        elif cand.get("centroid_similarity") is not None:
+            cent_sim = float(cand["centroid_similarity"])
+        else:
+            cent_sim = None
+
         theme_cat = str(cand.get("category") or "").strip()
         if opp_cat and theme_cat and opp_cat != theme_cat:
-            required_sim = min(0.95, base_threshold + CROSS_CATEGORY_SIMILARITY_BONUS)
-            if sim < required_sim:
-                continue
+            req_title = min(0.95, title_threshold + cross_cat_bonus)
+            req_cent = min(0.95, centroid_threshold + cross_cat_bonus)
+        else:
+            req_title = title_threshold
+            req_cent = centroid_threshold
+
+        # 双门槛：TitleSim 为主判定，CentSim 为辅助门槛，任一不过即拒绝归入
+        if title_sim < req_title:
+            continue
+        if cent_sim is not None and cent_sim < req_cent:
+            continue
+
         matched_theme = cand
+        matched_anchor_emb = cand_title_emb
         break
 
     if matched_theme is not None:
@@ -248,6 +344,8 @@ def _attach_or_create_theme_for_opportunity(
             matched_theme.get("centroid_embedding"),
             embedding,
             existing_count=prev_opp_count,
+            anchor_vec=matched_anchor_emb,
+            min_anchor_similarity=drift_floor,
         )
         update_payload: dict[str, Any] = {
             "evidence_count": metrics["evidence_count"],
@@ -292,8 +390,9 @@ def _attach_or_create_theme_for_opportunity(
                 }
         return "updated", updated_theme, alert
 
-    # 未命中已有主题 -> 新建主题
+    # 未命中已有主题 -> 新建独立主题（同时持久化 title_embedding 锚定向量）
     metrics = compute_theme_metrics([opp], current_status="emerging", now=now)
+    anchor_emb = title_embedding if title_embedding else embedding
     created_theme = repository.create_problem_theme(
         {
             "title": str(opp.get("title") or "未命名需求主题"),
@@ -311,6 +410,7 @@ def _attach_or_create_theme_for_opportunity(
             "max_personal_fit_score": metrics["max_personal_fit_score"],
             "theme_score": metrics["theme_score"],
             "centroid_embedding": embedding,
+            "title_embedding": anchor_emb,
             "first_seen_at": opp.get("first_seen_at") or now.isoformat(),
             "last_seen_at": opp.get("last_seen_at") or now.isoformat(),
         }
@@ -342,6 +442,9 @@ def sync_themes_for_opportunities(
     embeddings_by_opp_id: dict[str, list[float]],
     repository: BaseRepository,
     settings: Settings,
+    *,
+    title_embeddings_by_opp_id: dict[str, list[float]] | None = None,
+    theme_title_embed_fn: Callable[[str], list[float] | None] | None = None,
 ) -> dict[str, Any]:
     """
     在阶段 2 评分与跨日去重完成后，将新增及升温机会聚合到需求主题并生成首现/加速/关注提醒。
@@ -356,6 +459,7 @@ def sync_themes_for_opportunities(
         if not opp_id:
             continue
         emb = embeddings_by_opp_id.get(opp_id)
+        t_emb = (title_embeddings_by_opp_id or {}).get(opp_id)
         try:
             action, theme_row, alert = _attach_or_create_theme_for_opportunity(
                 opp,
@@ -364,6 +468,8 @@ def sync_themes_for_opportunities(
                 settings,
                 now=now,
                 collect_alerts=True,
+                title_embedding=t_emb,
+                theme_title_embed_fn=theme_title_embed_fn,
             )
             if action == "unassigned" or theme_row is None:
                 continue
@@ -448,6 +554,7 @@ def rebuild_themes_from_history(
     *,
     days: int = 90,
     limit: int = 200,
+    title_embeddings_by_opp_id: dict[str, list[float]] | None = None,
 ) -> dict[str, Any]:
     """将历史尚未挂载 theme_id 的存量机会按时间顺序聚合成需求主题。"""
     now = datetime.now(timezone.utc)
@@ -465,6 +572,7 @@ def rebuild_themes_from_history(
         if not opp_id:
             continue
         emb = opp.get("embedding") if isinstance(opp.get("embedding"), list) else None
+        t_emb = (title_embeddings_by_opp_id or {}).get(opp_id)
         action, _, _ = _attach_or_create_theme_for_opportunity(
             opp,
             emb,
@@ -472,6 +580,7 @@ def rebuild_themes_from_history(
             settings,
             now=now,
             collect_alerts=False,
+            title_embedding=t_emb,
         )
         if action == "unassigned":
             continue

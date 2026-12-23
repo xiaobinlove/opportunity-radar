@@ -22,7 +22,7 @@ from pipeline.scorer import (
     format_preference_profile,
     score_single_candidate,
 )
-from pipeline.themes import sync_themes_for_opportunities
+from pipeline.themes import build_theme_anchor_text, sync_themes_for_opportunities
 from pipeline.triage import TriageResult, TriagedSignal
 
 logger = logging.getLogger("opportunity_radar.opportunity_service")
@@ -287,8 +287,12 @@ def serialize_opportunity_detail(
     linked_signals: list[dict[str, Any]] | None = None,
     latest_report: dict[str, Any] | None = None,
     theme: dict[str, Any] | None = None,
+    include_enrichment: bool = False,
 ) -> dict[str, Any]:
     detail = strip_embedding(opp) or {}
+    detail["has_enrichment"] = bool(opp.get("enrichment_json"))
+    if not include_enrichment:
+        detail.pop("enrichment_json", None)
     signals_compact = [
         {
             "id": str(sig.get("id") or ""),
@@ -769,7 +773,19 @@ async def create_or_merge_opportunity(
         if updated is not None:
             saved = updated
 
-    # 4. 自动同步需求主题聚类
+    # 4. 自动同步需求主题聚类（使用 title + pain_point_summary 作为新主题标题锚定向量）
+    opp_title_emb: list[float] | None = None
+    if embedding:
+        anchor_text = build_theme_anchor_text(
+            str(saved.get("title") or title),
+            str(saved.get("pain_point_summary") or pain_point),
+        )
+        try:
+            opp_title_emb = await llm.embed(anchor_text)
+        except Exception as exc:
+            logger.debug("生成主题锚定向量失败，回退使用机会主向量: %s", exc)
+            opp_title_emb = embedding
+
     theme_sync = await asyncio.to_thread(
         sync_themes_for_opportunities,
         [saved],
@@ -777,6 +793,7 @@ async def create_or_merge_opportunity(
         {opp_id: embedding} if embedding else {},
         repository,
         settings,
+        title_embeddings_by_opp_id={opp_id: opp_title_emb} if opp_title_emb else None,
     )
     refreshed = await asyncio.to_thread(repository.get_opportunity_by_id, opp_id)
     if refreshed is not None:

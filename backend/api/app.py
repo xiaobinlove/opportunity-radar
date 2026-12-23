@@ -54,6 +54,7 @@ from pipeline.evolution import (
     compute_source_health_and_roi,
 )
 from pipeline.themes import (
+    build_theme_anchor_text,
     build_theme_evidence_timeline,
     compute_theme_metrics,
     rebuild_themes_from_history,
@@ -702,12 +703,34 @@ def create_app(
         }
 
     @application.patch("/api/themes/{theme_id}", dependencies=[Depends(verify_api_token)])
-    def patch_theme(
+    async def patch_theme(
         theme_id: str,
         payload: ThemePatchRequest,
         repo: BaseRepository = Depends(get_repository),
+        cfg: Settings = Depends(get_app_settings),
     ) -> dict[str, Any]:
         updates = payload.model_dump(exclude_none=True)
+        if "title" in updates or "summary" in updates:
+            existing = repo.get_problem_theme_by_id(theme_id)
+            if not existing:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Problem theme not found",
+                )
+            anchor_text = build_theme_anchor_text(
+                str(updates.get("title") if "title" in updates else existing.get("title") or ""),
+                str(updates.get("summary") if "summary" in updates else existing.get("summary") or ""),
+            )
+            if anchor_text:
+                try:
+                    llm = (
+                        mcp_llm_client_factory(cfg)
+                        if mcp_llm_client_factory is not None
+                        else LLMClient(cfg)
+                    )
+                    updates["title_embedding"] = await llm.embed(anchor_text)
+                except Exception as exc:
+                    logger.debug("更新主题 %s title_embedding 失败（忽略继续）: %s", theme_id, exc)
         updated = repo.update_problem_theme(theme_id, updates)
         if not updated:
             raise HTTPException(

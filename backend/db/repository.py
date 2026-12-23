@@ -156,7 +156,17 @@ def _strip_embedding(row: dict[str, Any] | None) -> dict[str, Any]:
 def _strip_theme_embedding(row: dict[str, Any] | None) -> dict[str, Any]:
     if not row:
         return {}
-    return {k: v for k, v in row.items() if k not in ("centroid_embedding", "centroid_embedding_text")}
+    return {
+        k: v
+        for k, v in row.items()
+        if k
+        not in (
+            "centroid_embedding",
+            "centroid_embedding_text",
+            "title_embedding",
+            "title_embedding_text",
+        )
+    }
 
 
 ALLOWED_THEME_SORT_FIELDS = {
@@ -720,6 +730,11 @@ class BaseRepository(ABC):
     @abstractmethod
     def list_themed_opportunities_with_embeddings(
         self, *, limit: int = 2000
+    ) -> list[dict[str, Any]]: ...
+
+    @abstractmethod
+    def list_all_opportunities_with_embeddings(
+        self, *, limit: int = 5000
     ) -> list[dict[str, Any]]: ...
 
     @abstractmethod
@@ -2714,14 +2729,35 @@ class PostgresRepository(BaseRepository):
     def match_similar_themes(
         self,
         query_embedding: list[float],
-        match_threshold: float = 0.76,
-        match_count: int = 3,
+        match_threshold: float = 0.72,
+        match_count: int = 5,
     ) -> list[dict[str, Any]]:
         if not query_embedding:
             return []
         vec_literal = format_pgvector(query_embedding)
-        sql = """
-            SELECT *, centroid_embedding::text AS centroid_embedding_text,
+        sql_anchored = """
+            SELECT *,
+                   centroid_embedding::text AS centroid_embedding_text,
+                   title_embedding::text AS title_embedding_text,
+                   1 - (COALESCE(title_embedding, centroid_embedding) <=> %s::vector) AS title_similarity,
+                   CASE
+                     WHEN centroid_embedding IS NOT NULL
+                     THEN 1 - (centroid_embedding <=> %s::vector)
+                     ELSE NULL
+                   END AS centroid_similarity,
+                   1 - (COALESCE(title_embedding, centroid_embedding) <=> %s::vector) AS similarity
+            FROM public.problem_themes
+            WHERE COALESCE(title_embedding, centroid_embedding) IS NOT NULL
+              AND status <> 'archived'
+              AND 1 - (COALESCE(title_embedding, centroid_embedding) <=> %s::vector) >= %s
+            ORDER BY COALESCE(title_embedding, centroid_embedding) <=> %s::vector
+            LIMIT %s
+        """
+        sql_legacy = """
+            SELECT *,
+                   centroid_embedding::text AS centroid_embedding_text,
+                   1 - (centroid_embedding <=> %s::vector) AS title_similarity,
+                   1 - (centroid_embedding <=> %s::vector) AS centroid_similarity,
                    1 - (centroid_embedding <=> %s::vector) AS similarity
             FROM public.problem_themes
             WHERE centroid_embedding IS NOT NULL
@@ -2732,15 +2768,42 @@ class PostgresRepository(BaseRepository):
         """
         try:
             with self.pool.connection() as conn:
-                rows = conn.execute(
-                    sql,
-                    (vec_literal, vec_literal, match_threshold, vec_literal, match_count),
-                ).fetchall()
+                try:
+                    rows = conn.execute(
+                        sql_anchored,
+                        (
+                            vec_literal,
+                            vec_literal,
+                            vec_literal,
+                            vec_literal,
+                            match_threshold,
+                            vec_literal,
+                            match_count,
+                        ),
+                    ).fetchall()
+                except Exception as inner_exc:
+                    if "title_embedding" not in str(inner_exc):
+                        raise
+                    rows = conn.execute(
+                        sql_legacy,
+                        (
+                            vec_literal,
+                            vec_literal,
+                            vec_literal,
+                            vec_literal,
+                            match_threshold,
+                            vec_literal,
+                            match_count,
+                        ),
+                    ).fetchall()
             results: list[dict[str, Any]] = []
             for r in rows:
                 norm = _normalize_pg_row(r)
                 norm["centroid_embedding"] = _parse_pgvector_text(
                     norm.pop("centroid_embedding_text", None)
+                )
+                norm["title_embedding"] = _parse_pgvector_text(
+                    norm.pop("title_embedding_text", None)
                 )
                 results.append(norm)
             return results
@@ -2755,7 +2818,26 @@ class PostgresRepository(BaseRepository):
 
         emb = theme_data.get("centroid_embedding")
         vec_literal = format_pgvector(emb) if emb else None
-        sql = """
+        title_emb = theme_data.get("title_embedding")
+        title_vec_literal = format_pgvector(title_emb) if title_emb else vec_literal
+        sql_with_title = """
+            INSERT INTO public.problem_themes (
+                title, summary, category, status, is_watched, watch_notes,
+                evidence_count, opportunity_count, source_platforms,
+                paid_evidence_count, recent_7d_count, evidence_score,
+                avg_opportunity_score, max_personal_fit_score, theme_score,
+                centroid_embedding, title_embedding, first_seen_at, last_seen_at
+            )
+            VALUES (
+                %s, %s, %s, %s, %s, %s,
+                %s, %s, %s,
+                %s, %s, %s,
+                %s, %s, %s,
+                %s::vector, %s::vector, COALESCE(%s, now()), COALESCE(%s, now())
+            )
+            RETURNING *
+        """
+        sql_legacy = """
             INSERT INTO public.problem_themes (
                 title, summary, category, status, is_watched, watch_notes,
                 evidence_count, opportunity_count, source_platforms,
@@ -2772,7 +2854,7 @@ class PostgresRepository(BaseRepository):
             )
             RETURNING *
         """
-        params = (
+        base_params = (
             theme_data["title"],
             theme_data.get("summary") or "",
             theme_data.get("category") or "微工具/垂直SaaS",
@@ -2791,12 +2873,25 @@ class PostgresRepository(BaseRepository):
             else None,
             int(theme_data.get("theme_score") or 0),
             vec_literal,
+        )
+        tail_params = (
             _parse_datetime(theme_data.get("first_seen_at")),
             _parse_datetime(theme_data.get("last_seen_at")),
         )
-        with self.pool.connection() as conn:
-            with conn.transaction():
-                row = conn.execute(sql, params).fetchone()
+        try:
+            with self.pool.connection() as conn:
+                with conn.transaction():
+                    row = conn.execute(
+                        sql_with_title, (*base_params, title_vec_literal, *tail_params)
+                    ).fetchone()
+        except Exception as exc:
+            if "title_embedding" not in str(exc):
+                raise
+            with self.pool.connection() as conn:
+                with conn.transaction():
+                    row = conn.execute(
+                        sql_legacy, (*base_params, *tail_params)
+                    ).fetchone()
         return _strip_theme_embedding(_normalize_pg_row(row))
 
     def update_problem_theme(
@@ -2824,10 +2919,15 @@ class PostgresRepository(BaseRepository):
         }
         set_clauses: list[str] = []
         params: list[Any] = []
+        has_title_emb_update = False
         for key, val in updates.items():
             if key == "centroid_embedding" and val is not None:
                 set_clauses.append("centroid_embedding = %s::vector")
                 params.append(format_pgvector(val))
+            elif key == "title_embedding" and val is not None:
+                set_clauses.append("title_embedding = %s::vector")
+                params.append(format_pgvector(val))
+                has_title_emb_update = True
             elif key in allowed:
                 set_clauses.append(f"{key} = %s")
                 if key in ("last_seen_at", "last_alerted_at"):
@@ -2836,32 +2936,55 @@ class PostgresRepository(BaseRepository):
                     params.append(val)
         if not set_clauses:
             return self.get_problem_theme_by_id(theme_id)
-        params.append(theme_id)
         sql = f"""
             UPDATE public.problem_themes
             SET {', '.join(set_clauses)}
             WHERE id = %s::uuid
             RETURNING *
         """
-        with self.pool.connection() as conn:
-            with conn.transaction():
-                row = conn.execute(sql, params).fetchone()
+        try:
+            with self.pool.connection() as conn:
+                with conn.transaction():
+                    row = conn.execute(sql, [*params, theme_id]).fetchone()
+        except Exception as exc:
+            if not has_title_emb_update or "title_embedding" not in str(exc):
+                raise
+            filtered_updates = {k: v for k, v in updates.items() if k != "title_embedding"}
+            return self.update_problem_theme(theme_id, filtered_updates)
         return _strip_theme_embedding(_normalize_pg_row(row)) if row else None
 
     def get_problem_theme_by_id(
         self, theme_id: str, *, include_embedding: bool = False
     ) -> dict[str, Any] | None:
-        extra = ", centroid_embedding::text AS centroid_embedding_text" if include_embedding else ""
-        sql = f"SELECT *{extra} FROM public.problem_themes WHERE id = %s::uuid LIMIT 1"
+        extra_with_title = (
+            ", centroid_embedding::text AS centroid_embedding_text, title_embedding::text AS title_embedding_text"
+            if include_embedding
+            else ""
+        )
+        extra_legacy = (
+            ", centroid_embedding::text AS centroid_embedding_text"
+            if include_embedding
+            else ""
+        )
+        sql_with_title = f"SELECT *{extra_with_title} FROM public.problem_themes WHERE id = %s::uuid LIMIT 1"
+        sql_legacy = f"SELECT *{extra_legacy} FROM public.problem_themes WHERE id = %s::uuid LIMIT 1"
         try:
             with self.pool.connection() as conn:
-                row = conn.execute(sql, (theme_id,)).fetchone()
+                try:
+                    row = conn.execute(sql_with_title, (theme_id,)).fetchone()
+                except Exception as inner_exc:
+                    if not include_embedding or "title_embedding" not in str(inner_exc):
+                        raise
+                    row = conn.execute(sql_legacy, (theme_id,)).fetchone()
             if not row:
                 return None
             norm = _normalize_pg_row(row)
             if include_embedding:
                 norm["centroid_embedding"] = _parse_pgvector_text(
                     norm.pop("centroid_embedding_text", None)
+                )
+                norm["title_embedding"] = _parse_pgvector_text(
+                    norm.pop("title_embedding_text", None)
                 )
                 return norm
             return _strip_theme_embedding(norm)
@@ -3173,6 +3296,31 @@ class PostgresRepository(BaseRepository):
             FROM public.opportunities
             WHERE theme_id IS NOT NULL
             ORDER BY last_seen_at DESC
+            LIMIT %s
+        """
+        with self.pool.connection() as conn:
+            rows = conn.execute(sql, (max(1, int(limit)),)).fetchall()
+        results: list[dict[str, Any]] = []
+        for raw in rows:
+            norm = _normalize_pg_row(raw)
+            emb_text = norm.pop("embedding_text", None)
+            norm["embedding"] = _parse_pgvector_text(emb_text)
+            results.append(norm)
+        return results
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def list_all_opportunities_with_embeddings(
+        self, *, limit: int = 5000
+    ) -> list[dict[str, Any]]:
+        sql = """
+            SELECT *, embedding::text AS embedding_text
+            FROM public.opportunities
+            ORDER BY first_seen_at ASC, last_seen_at ASC
             LIMIT %s
         """
         with self.pool.connection() as conn:
@@ -5174,8 +5322,8 @@ class SupabaseRepository(BaseRepository):
     def match_similar_themes(
         self,
         query_embedding: list[float],
-        match_threshold: float = 0.76,
-        match_count: int = 3,
+        match_threshold: float = 0.72,
+        match_count: int = 5,
     ) -> list[dict[str, Any]]:
         if not query_embedding:
             return []
@@ -5193,16 +5341,28 @@ class SupabaseRepository(BaseRepository):
             raise
         matches: list[dict[str, Any]] = []
         for row in resp.data or []:
-            emb = _parse_pgvector_text(row.get("centroid_embedding"))
-            if not emb:
+            cent_emb = _parse_pgvector_text(row.get("centroid_embedding"))
+            title_emb = _parse_pgvector_text(row.get("title_embedding"))
+            anchor_emb = title_emb or cent_emb
+            if not anchor_emb:
                 continue
-            sim = _cosine_similarity(query_embedding, emb)
-            if sim >= match_threshold:
+            title_sim = _cosine_similarity(query_embedding, anchor_emb)
+            cent_sim = _cosine_similarity(query_embedding, cent_emb) if cent_emb else None
+            if title_sim >= match_threshold:
                 item = dict(row)
-                item["centroid_embedding"] = emb
-                item["similarity"] = round(sim, 4)
+                item["centroid_embedding"] = cent_emb
+                item["title_embedding"] = title_emb
+                item["title_similarity"] = round(title_sim, 4)
+                item["centroid_similarity"] = round(cent_sim, 4) if cent_sim is not None else None
+                item["similarity"] = round(title_sim, 4)
                 matches.append(item)
-        matches.sort(key=lambda r: float(r.get("similarity") or 0.0), reverse=True)
+        matches.sort(
+            key=lambda r: (
+                float(r.get("title_similarity") or 0.0),
+                float(r.get("centroid_similarity") or 0.0),
+            ),
+            reverse=True,
+        )
         return matches[: max(1, int(match_count))]
 
     def create_problem_theme(self, theme_data: dict[str, Any]) -> dict[str, Any]:
@@ -5223,6 +5383,7 @@ class SupabaseRepository(BaseRepository):
             "max_personal_fit_score": theme_data.get("max_personal_fit_score"),
             "theme_score": int(theme_data.get("theme_score") or 0),
             "centroid_embedding": theme_data.get("centroid_embedding"),
+            "title_embedding": theme_data.get("title_embedding") or theme_data.get("centroid_embedding"),
             "first_seen_at": theme_data.get("first_seen_at") or _iso_now(),
             "last_seen_at": theme_data.get("last_seen_at") or _iso_now(),
         }
@@ -5264,6 +5425,7 @@ class SupabaseRepository(BaseRepository):
         row = dict(rows[0])
         if include_embedding:
             row["centroid_embedding"] = _parse_pgvector_text(row.get("centroid_embedding"))
+            row["title_embedding"] = _parse_pgvector_text(row.get("title_embedding"))
             return row
         return _strip_theme_embedding(row)
 
@@ -5474,6 +5636,29 @@ class SupabaseRepository(BaseRepository):
             .select("*")
             .not_.is_("theme_id", "null")
             .order("last_seen_at", desc=True)
+            .limit(max(1, int(limit)))
+            .execute()
+        )
+        results: list[dict[str, Any]] = []
+        for raw in resp.data or []:
+            row = dict(raw)
+            row["embedding"] = _parse_pgvector_text(row.get("embedding"))
+            results.append(row)
+        return results
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def list_all_opportunities_with_embeddings(
+        self, *, limit: int = 5000
+    ) -> list[dict[str, Any]]:
+        resp = (
+            self.client.table("opportunities")
+            .select("*")
+            .order("first_seen_at", desc=False)
             .limit(max(1, int(limit)))
             .execute()
         )
@@ -6352,8 +6537,8 @@ class InMemoryRepository(BaseRepository):
     def match_similar_themes(
         self,
         query_embedding: list[float],
-        match_threshold: float = 0.76,
-        match_count: int = 3,
+        match_threshold: float = 0.72,
+        match_count: int = 5,
     ) -> list[dict[str, Any]]:
         if not query_embedding:
             return []
@@ -6361,15 +6546,26 @@ class InMemoryRepository(BaseRepository):
         for theme in self.problem_themes.values():
             if theme.get("status") == "archived":
                 continue
-            emb = theme.get("centroid_embedding")
-            if not emb:
+            cent_emb = theme.get("centroid_embedding")
+            title_emb = theme.get("title_embedding")
+            anchor_emb = title_emb or cent_emb
+            if not anchor_emb:
                 continue
-            sim = _cosine_similarity(query_embedding, emb)
-            if sim >= match_threshold:
+            title_sim = _cosine_similarity(query_embedding, anchor_emb)
+            cent_sim = _cosine_similarity(query_embedding, cent_emb) if cent_emb else None
+            if title_sim >= match_threshold:
                 item = dict(theme)
-                item["similarity"] = round(sim, 4)
+                item["title_similarity"] = round(title_sim, 4)
+                item["centroid_similarity"] = round(cent_sim, 4) if cent_sim is not None else None
+                item["similarity"] = round(title_sim, 4)
                 matches.append(item)
-        matches.sort(key=lambda t: float(t.get("similarity") or 0.0), reverse=True)
+        matches.sort(
+            key=lambda t: (
+                float(t.get("title_similarity") or 0.0),
+                float(t.get("centroid_similarity") or 0.0),
+            ),
+            reverse=True,
+        )
         return matches[: max(1, int(match_count))]
 
     def create_problem_theme(self, theme_data: dict[str, Any]) -> dict[str, Any]:
@@ -6393,6 +6589,7 @@ class InMemoryRepository(BaseRepository):
             "max_personal_fit_score": theme_data.get("max_personal_fit_score"),
             "theme_score": int(theme_data.get("theme_score") or 0),
             "centroid_embedding": theme_data.get("centroid_embedding"),
+            "title_embedding": theme_data.get("title_embedding") or theme_data.get("centroid_embedding"),
             "first_seen_at": theme_data.get("first_seen_at") or now,
             "last_seen_at": theme_data.get("last_seen_at") or now,
             "last_alerted_at": None,
@@ -6592,6 +6789,18 @@ class InMemoryRepository(BaseRepository):
     ) -> list[dict[str, Any]]:
         items = [dict(o) for o in self.opportunities.values() if o.get("theme_id")]
         items.sort(key=lambda o: str(o.get("last_seen_at") or ""), reverse=True)
+        return items[: max(1, int(limit))]
+
+    def list_all_opportunities_with_embeddings(
+        self, *, limit: int = 5000
+    ) -> list[dict[str, Any]]:
+        items = [dict(o) for o in self.opportunities.values()]
+        items.sort(
+            key=lambda o: (
+                str(o.get("first_seen_at") or ""),
+                str(o.get("last_seen_at") or ""),
+            )
+        )
         return items[: max(1, int(limit))]
 
 

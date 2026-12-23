@@ -305,12 +305,15 @@ def create_mcp_server(
         description=(
             "读取单条机会的完整详情，包括 card_v2_json（竞品/变现/冷启动包）、关联原始信号摘要、"
             "最新 Deep Dive 研报摘要及所属需求主题。"
+            "默认不返回体积较大的 enrichment_json 以保证响应 ≤10KB（会附带 has_enrichment 标记）；"
+            "如需原始搜索量/核验数据请传 include_enrichment=true。"
             "默认 compact=true 仅在 structuredContent 返回数据（仅读 content 的客户端请传 compact=false）。"
         ),
         annotations=ToolAnnotations(readOnlyHint=True, idempotentHint=True),
     )
     async def get_opportunity(
         opportunity_id: str,
+        include_enrichment: bool = False,
         compact: bool = True,
     ) -> CallToolResult:
         oid = (opportunity_id or "").strip()
@@ -334,6 +337,7 @@ def create_mcp_server(
                 linked_signals=linked,
                 latest_report=latest_report,
                 theme=theme,
+                include_enrichment=include_enrichment,
             )
 
         detail = await asyncio.to_thread(_fetch)

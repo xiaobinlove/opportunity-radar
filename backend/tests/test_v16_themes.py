@@ -314,3 +314,144 @@ def test_audit_theme_alignment_read_only() -> None:
     # 确认只读，未改动任何 theme_id
     after_opps = {oid: o.get("theme_id") for oid, o in repo.opportunities.items()}
     assert before_opps == after_opps
+
+
+def test_blend_centroid_embedding_drift_cap() -> None:
+    from db.repository import _cosine_similarity
+
+    anchor = [1.0, 0.0, 0.0]
+    old_cent = [0.95, 0.3122, 0.0]  # sim with anchor = 0.95
+    far_vec = [0.0, 1.0, 0.0]       # orthogonal outlier
+
+    # 带防漂移上限（>= 0.75）：直接 blend (weight=1) 会把相似度拉到 ~0.68，必须阻尼或跳过以维持 >= 0.75
+    capped = blend_centroid_embedding(
+        old_cent,
+        far_vec,
+        existing_count=1,
+        anchor_vec=anchor,
+        min_anchor_similarity=0.75,
+    )
+    assert capped is not None
+    assert _cosine_similarity(capped, anchor) >= 0.75
+
+    # 当旧质心已处于下限附近且新向量只会更偏 -> 跳过本次 blend，保持原质心
+    edge_cent = [0.75, (1.0 - 0.75**2) ** 0.5, 0.0]
+    skipped = blend_centroid_embedding(
+        edge_cent,
+        far_vec,
+        existing_count=1,
+        anchor_vec=anchor,
+        min_anchor_similarity=0.75,
+    )
+    assert skipped == edge_cent
+
+
+def test_dual_gate_rejects_drifted_black_hole_theme() -> None:
+    repo = InMemoryRepository()
+    settings = Settings(
+        theme_title_similarity_threshold=0.72,
+        theme_similarity_threshold=0.80,
+        theme_centroid_drift_floor=0.75,
+        theme_cross_category_bonus=0.05,
+    )
+
+    # 新机会向量与漂移质心极近（CentSim≈0.80+），但与主题标题很远（TitleSim≈0.55，放在独立第三轴以代表无关主题）
+    black_hole = repo.create_problem_theme(
+        {
+            "title": "把博客变成短视频",
+            "summary": "博客转短视频脚本",
+            "category": "细分场景工具",
+            "opportunity_count": 36,
+            "title_embedding": [1.0, 0.0, 0.0],
+            "centroid_embedding": [0.55, 0.835, 0.0],
+        }
+    )
+
+    gsc_emb = [0.55, 0.835, 0.0]  # 对黑洞质心 CentSim=1.00，但对标题 TitleSim=0.55 < 0.72
+    opp_gsc = repo.create_opportunity(
+        {**_make_opp_payload("GSC 关键词蚕食与掉量急救诊断站", "reddit"), "category": "细分场景工具"}
+    )
+    sync_themes_for_opportunities([opp_gsc], [], {opp_gsc["id"]: gsc_emb}, repo, settings)
+    assert opp_gsc["theme_id"] != black_hole["id"]
+
+    # 另一个真正同类机会：TitleSim=0.85 且 CentSim=0.91 -> 双门槛通过，应归入 black_hole
+    # 注意：用正交的 z 轴分量使其与 opp_gsc 保持区分
+    same_emb = [0.85, 0.5268, 0.0]
+    # 把 black_hole 的 z 轴置小、opp_gsc 的 y 轴换到 z 轴以便隔离
+    repo.update_problem_theme(
+        opp_gsc["theme_id"],
+        {"title_embedding": [0.0, 0.0, 1.0], "centroid_embedding": [0.0, 0.0, 1.0]},
+    )
+    opp_same = repo.create_opportunity(
+        {**_make_opp_payload("博客文章自动拆成短视频", "reddit"), "category": "细分场景工具"}
+    )
+    sync_themes_for_opportunities([opp_same], [], {opp_same["id"]: same_emb}, repo, settings)
+    assert opp_same["theme_id"] == black_hole["id"]
+
+
+def test_recluster_themes_plan_apply_and_rollback(tmp_path) -> None:
+    import asyncio
+    from scripts.recluster_themes import (
+        apply_theme_reclustering,
+        plan_theme_reclustering,
+        rollback_theme_reclustering,
+    )
+
+    repo = InMemoryRepository()
+    settings = Settings(
+        theme_title_similarity_threshold=0.72,
+        theme_similarity_threshold=0.80,
+        theme_centroid_drift_floor=0.75,
+        theme_cross_category_bonus=0.05,
+    )
+    emb_blog = [1.0, 0.0, 0.0]
+    emb_gsc = [0.2, 0.98, 0.0]
+    drifted = [0.6, 0.8, 0.0]
+    t_blog = repo.create_problem_theme(
+        {
+            "title": "把博客变成短视频",
+            "summary": "博客转短视频",
+            "category": "细分场景工具",
+            "opportunity_count": 2,
+            "title_embedding": emb_blog,
+            "centroid_embedding": drifted,
+        }
+    )
+    o_blog = repo.create_opportunity(
+        {**_make_opp_payload("把博客变成短视频", "reddit"), "category": "细分场景工具", "embedding": emb_blog}
+    )
+    o_gsc = repo.create_opportunity(
+        {**_make_opp_payload("GSC 关键词蚕食与掉量急救诊断站", "reddit"), "category": "细分场景工具", "embedding": emb_gsc}
+    )
+    repo.set_opportunity_theme_id(o_blog["id"], t_blog["id"])
+    repo.set_opportunity_theme_id(o_gsc["id"], t_blog["id"])
+
+    plan = asyncio.run(
+        plan_theme_reclustering(repo, settings, llm_client=None, use_embeddings_api=False)
+    )
+    assert plan["total_changes"] == 1
+    assert plan["changes"][0]["opportunity_id"] == o_gsc["id"]
+    assert plan["changes"][0]["new_theme_id"] is None
+    assert plan["theme_deltas"][0]["ejected_count"] == 1
+    assert plan["theme_deltas"][0]["new_count"] == 1
+
+    # dry-run 不改库
+    assert repo.get_opportunity_by_id(o_gsc["id"])["theme_id"] == t_blog["id"]
+
+    # apply + backup
+    backup_file = tmp_path / "recluster_backup.json"
+    res_apply = apply_theme_reclustering(repo, plan, settings, backup_path=backup_file)
+    assert res_apply["opportunities_updated"] == 1
+    assert backup_file.is_file()
+    assert repo.get_opportunity_by_id(o_gsc["id"])["theme_id"] is None
+    assert repo.get_opportunity_by_id(o_blog["id"])["theme_id"] == t_blog["id"]
+    updated_theme = repo.get_problem_theme_by_id(t_blog["id"], include_embedding=True)
+    assert updated_theme["opportunity_count"] == 1
+    assert updated_theme["centroid_embedding"][0] > 0.99  # 仅保留干净成员，质心恢复锚点
+
+    # rollback 恢复原值
+    res_rb = rollback_theme_reclustering(repo, backup_file)
+    assert res_rb["opportunities_restored"] == 2
+    assert repo.get_opportunity_by_id(o_gsc["id"])["theme_id"] == t_blog["id"]
+    restored_theme = repo.get_problem_theme_by_id(t_blog["id"], include_embedding=True)
+    assert restored_theme["centroid_embedding"] == drifted

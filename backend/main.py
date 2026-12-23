@@ -25,7 +25,7 @@ from pipeline.llm_client import LLMClient
 from pipeline.notifier import Notifier
 from pipeline.reranker import rerank_candidates_for_push, select_practice_candidates
 from pipeline.scorer import run_deep_scoring
-from pipeline.themes import sync_themes_for_opportunities
+from pipeline.themes import build_theme_anchor_text, sync_themes_for_opportunities
 from pipeline.triage import run_triage
 
 logger = logging.getLogger("opportunity_radar")
@@ -843,15 +843,32 @@ async def run_pipeline(
                         "余额耗尽后系统会自动触发 fail-closed 保守封顶（冷启动 ≤ 18/35），请提前充值或按需在 /sources 关闭开关。",
                     )
 
-            # 阶段 2.5：需求主题聚类挂载与加速/首现提醒计算
+            # 阶段 2.5：需求主题聚类挂载与加速/首现提醒计算（使用 title+summary 锚定向量）
             if created_opps or merged_opp_ids:
                 try:
+                    opp_title_embeddings: dict[str, list[float]] = {}
+                    for opp in created_opps:
+                        oid = str(opp.get("id") or "")
+                        if not oid or oid not in opp_embeddings:
+                            continue
+                        anchor_text = build_theme_anchor_text(
+                            str(opp.get("title") or ""),
+                            str(opp.get("pain_point_summary") or ""),
+                        )
+                        try:
+                            if anchor_text and llm_client is not None:
+                                opp_title_embeddings[oid] = await llm_client.embed(anchor_text)
+                        except Exception as emb_exc:
+                            logger.debug("生成机会 %s 主题锚定向量失败，回退主向量: %s", oid, emb_exc)
+                            opp_title_embeddings[oid] = list(opp_embeddings[oid])
+
                     theme_res = sync_themes_for_opportunities(
                         created_opps,
                         merged_opp_ids,
                         opp_embeddings,
                         repository,
                         settings,
+                        title_embeddings_by_opp_id=opp_title_embeddings,
                     )
                     stats["themes_created"] = int(theme_res.get("themes_created") or 0)
                     stats["themes_updated"] = int(theme_res.get("themes_updated") or 0)

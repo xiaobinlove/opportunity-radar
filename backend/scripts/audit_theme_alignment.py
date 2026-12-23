@@ -14,6 +14,7 @@ if str(BACKEND_DIR) not in sys.path:
 from config.settings import get_settings
 from db.repository import BaseRepository, InMemoryRepository, _cosine_similarity, create_repository
 from pipeline.llm_client import LLMClient, local_hash_embedding
+from pipeline.themes import build_theme_anchor_text
 
 
 async def audit_theme_alignment(
@@ -54,20 +55,28 @@ async def audit_theme_alignment(
             continue
 
         theme_title = str(theme.get("title") or "").strip()
+        theme_summary = str(theme.get("summary") or "").strip()
+        theme_anchor_text = build_theme_anchor_text(theme_title, theme_summary)
         theme_centroid_emb = (
             theme.get("centroid_embedding")
             if isinstance(theme.get("centroid_embedding"), list)
             else None
         )
+        stored_title_emb = (
+            theme.get("title_embedding")
+            if isinstance(theme.get("title_embedding"), list)
+            else None
+        )
 
         if theme_id not in theme_title_emb_cache:
-            title_emb: list[float] | None = None
-            if use_embeddings_api and llm_client is not None and theme_title:
-                title_emb = await llm_client.embed(theme_title)
-            elif theme_centroid_emb:
-                title_emb = theme_centroid_emb
-            elif theme_title:
-                title_emb = local_hash_embedding(theme_title)
+            title_emb: list[float] | None = stored_title_emb
+            if title_emb is None:
+                if use_embeddings_api and llm_client is not None and theme_anchor_text:
+                    title_emb = await llm_client.embed(theme_anchor_text)
+                elif theme_centroid_emb:
+                    title_emb = theme_centroid_emb
+                elif theme_anchor_text:
+                    title_emb = local_hash_embedding(theme_anchor_text)
             theme_title_emb_cache[theme_id] = title_emb
 
         theme_title_emb = theme_title_emb_cache[theme_id]

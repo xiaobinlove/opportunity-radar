@@ -764,16 +764,32 @@ def test_mcp_p0_dedup_compact_fields_and_pagination():
         assert parsed_nc["total"] == 12
         assert parsed_nc["has_more"] is True
 
-        # P0-1: get_opportunity 返回体积 <= 10KB 且去重
+        # P0-1: get_opportunity 返回体积 <= 10KB 且去重；默认省略 enrichment_json（include_enrichment=true 按需返回）
         target_id = first_item["id"]
+        repo.opportunities[target_id]["enrichment_json"] = {"blob": "x" * 6000}
         r_detail = _mcp_rpc(
             client,
             "tools/call",
             {"name": "get_opportunity", "arguments": {"opportunity_id": target_id}},
         )
         detail_bytes = len(r_detail.content)
+        detail_sc = r_detail.json()["result"]["structuredContent"]
         assert detail_bytes <= 10 * 1024, f"get_opportunity too large: {detail_bytes} bytes"
+        assert detail_sc["has_enrichment"] is True
+        assert "enrichment_json" not in detail_sc
         assert not r_detail.json()["result"]["content"][0]["text"].lstrip().startswith("{")
+
+        r_detail_enr = _mcp_rpc(
+            client,
+            "tools/call",
+            {
+                "name": "get_opportunity",
+                "arguments": {"opportunity_id": target_id, "include_enrichment": True},
+            },
+        )
+        detail_enr_sc = r_detail_enr.json()["result"]["structuredContent"]
+        assert detail_enr_sc["has_enrichment"] is True
+        assert detail_enr_sc["enrichment_json"]["blob"] == "x" * 6000
 
         # P2-6: 分页 total / limit / offset / has_more
         r_page1 = _mcp_rpc(

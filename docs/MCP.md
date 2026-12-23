@@ -164,7 +164,7 @@ export OPPORTUNITY_RADAR_MCP_TOKEN="<MCP_API_TOKEN>"
 |---|---|---|
 | `list_opportunities` | 只读 | 多维筛选与分页（返回 `total`、`limit`、`offset`、`has_more`）；默认返回精简 12 字段（`pain_point_summary` 截断 ≤80 字），支持 `fields` 按需索取额外字段；默认排除 `unscored`（传 `include_unscored=true` 包含） |
 | `search_opportunities` | 只读 | 自然语言向量语义检索（返回带 `similarity` 的精简摘要）；支持英文查询自动双语扩展，0 结果时自动放宽阈值 `0.65 → 0.55 → 0.45` 并标注 `relaxed_threshold: true` |
-| `get_opportunity` | 只读 | 读取单条机会完整详情（含 `card_v2_json`、关联原始信号摘要、最新 Deep Dive 研报摘要、所属主题） |
+| `get_opportunity` | 只读 | 读取单条机会完整详情（含 `card_v2_json`、关联原始信号摘要、最新 Deep Dive 研报摘要、所属主题）；默认不返回 `enrichment_json` 以稳定压在 ≤10KB，传 `include_enrichment=true` 按需返回 |
 | `get_opportunity_reports` | 只读 | 按需读取某条机会的历次 Deep Dive 联网深挖研报全文 |
 | `list_themes` | 只读 | 查询需求主题聚类与 Watchlist 列表（含 `total`、`limit`、`offset`、`has_more`） |
 | `get_theme` | 只读 | 查看单个主题的 4 维客观证据分拆解、关联机会与跨源时间线 |
@@ -197,6 +197,7 @@ export OPPORTUNITY_RADAR_MCP_TOKEN="<MCP_API_TOKEN>"
 
 - **分页字段**：`list_opportunities` 与 `list_themes` 统一返回 `items`、`total`、`limit`、`offset`、`has_more`。
 - **`include_unscored`**：`list_opportunities` 默认 `include_unscored=false`，排除所有带 `unscored` 标签的直写草稿（即使未传 `min_score` 也排除）；传入 `include_unscored=true` 时才包含。
+- **`include_enrichment`（`get_opportunity`）**：默认 `include_enrichment=false`，省略体积较大的 `enrichment_json` 并返回 `has_enrichment` 布尔标记，确保单条详情稳定 ≤10KB；需要原始搜索量/核验数据时传 `include_enrichment=true`。
 - **`relaxed_threshold`（语义检索兜底）**：`search_opportunities` 检测到英文/非中文查询时，会先用轻量模型扩展为中文查询词与关键词（受 `DAILY_BUDGET_USD` 保护），再并行做向量召回；若原阈值（默认 `0.65`）命中 0 条，会自动按 `0.55 → 0.45` 逐步放宽重试，并在返回中标注：
   - `relaxed_threshold`: `true` / `false`
   - `effective_threshold`: 实际命中的阈值
@@ -215,16 +216,30 @@ export OPPORTUNITY_RADAR_MCP_TOKEN="<MCP_API_TOKEN>"
 1. **低门槛必填**：直写模式（默认 `auto_score=false`）仅 `title` 和 `pain_point_summary` 必填；未传分数和状态时默认 `total_score=0`、`personal_fit_score=null`、`user_feedback="unreviewed"`、`opportunity_kind="tool_product"`，并自动在 `tags` 中追加 **`unscored`** 与来源标签（如 `source:claude` / `source:codex` / `source:gemini` / `source:muse` / `source:mcp`）。未评分条目不会污染高分榜，默认也会被 `list_opportunities` 排除（需传 `include_unscored=true` 查看）。
 2. **90 天语义查重合并**：入库前会自动生成向量并回溯近 90 天（`MCP_DEDUP_LOOKBACK_DAYS`）检索相似度 `>= 0.88` 的已有机会。命中时自动合并新证据并将 `mention_count + 1`（返回 `action: "merged"`）；传 `force_create=true` 可跳过合并强制新建。
 3. **可选后端同口径评分（`auto_score=true`）**：同步调用系统 Scorer LLM（注入创始人画像、偏好画像与动态正反例，不跑耗时的外部 Enricher），约 5–15 秒返回完整评分卡并自动移除 `unscored` 标签；受 `DAILY_BUDGET_USD` 每日预算保护，超预算或模型异常时会自动降级为直写模式（`total_score=0` + `unscored`）入库，不丢失机会。
-4. **自动主题归集与通知控制**：新机会入库后按相似度下限（`THEME_SIMILARITY_THRESHOLD`，默认 `0.80`，且硬性下限 `>= 0.75`，跨分类需额外 `+0.05`）归入已有 `problem_themes`，低于下限则新建独立主题；无向量则保留 `theme_id=null` 待人工归集，避免错位归类。默认不推送 Telegram 提醒，需要提醒时可显式传 `notify_telegram=true`。
+4. **自动主题归集（双门槛 + 质心防漂移）与通知控制**：新机会入库后锚定主题标题向量（`title_embedding = title + summary`）做主判定，质心向量仅作辅助信号，需**同时满足**两个可配置门槛才归入已有主题（任一不过则新建独立主题，无向量保持 `theme_id=null`）：
+   - `THEME_TITLE_SIMILARITY_THRESHOLD`（默认 **`0.72`**，主判定 `TitleSim`）
+   - `THEME_SIMILARITY_THRESHOLD`（默认 **`0.80`**，辅助 `CentSim`）
+   - `THEME_CROSS_CATEGORY_BONUS`（默认 **`0.05`**，跨分类时双门槛均额外上浮）
+   - `THEME_CENTROID_DRIFT_FLOOR`（默认 **`0.75`**，质心更新防漂移下限；只吸收双门槛均过线的条目，超限时阻尼缩放或跳过本次 blend）
+   默认不推送 Telegram 提醒，需要提醒时可显式传 `notify_telegram=true`。
 5. **同源 REST 接口**：相同能力也已开放给 `POST /api/opportunities`（使用现有 `API_TOKEN` 鉴权），供自动化脚本或其他内部服务直接调用。
 
 ### 4.1 运维审计与存量清理脚本
 
-- **主题归集错位只读审计**（不修改数据，输出与主题标题语义相似度最低的 20 条供人工复核）：
+- **主题归集错位只读审计**（不修改数据，输出与主题标题向量语义相似度最低的 20 条供人工复核）：
   ```bash
   python backend/scripts/audit_theme_alignment.py --top 20 --threshold 0.75
   # 离线演示：
   python backend/scripts/audit_theme_alignment.py --demo
+  ```
+- **历史主题双门槛重聚脚本**（默认 dry-run 打印各主题吐出/吸入汇总与逐条变更清单；`--apply` 执行前自动备份 JSON，支持 `--rollback`）：
+  ```bash
+  # 第一步：dry-run 预览清单
+  python backend/scripts/recluster_themes.py
+  # 第二步：人工确认后执行（自动写入 backups/theme_recluster_<ts>.json）
+  python backend/scripts/recluster_themes.py --apply
+  # 如需回滚：
+  python backend/scripts/recluster_themes.py --rollback backups/theme_recluster_<ts>.json
   ```
 - **存量默认 70 分未评分条目标记为 `unscored`**（默认仅输出清单不改数据，确认后加 `--apply`）：
   ```bash
