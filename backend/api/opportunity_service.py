@@ -14,7 +14,7 @@ from config.founder_profile import (
 from config.settings import Settings
 from db.repository import BaseRepository
 from pipeline.dedup import DedupCandidate
-from pipeline.llm_client import LLMClient
+from pipeline.llm_client import LLMClient, is_primarily_non_chinese
 from pipeline.notifier import Notifier
 from pipeline.scorer import (
     format_dynamic_feedback_examples,
@@ -27,10 +27,62 @@ from pipeline.triage import TriageResult, TriagedSignal
 
 logger = logging.getLogger("opportunity_radar.opportunity_service")
 
-DEFAULT_MANUAL_TOTAL_SCORE = 70
+DEFAULT_MANUAL_TOTAL_SCORE = 0
 DEFAULT_MANUAL_CATEGORY = "细分场景工具"
 DEFAULT_MANUAL_KIND = "tool_product"
 DEFAULT_MANUAL_PLATFORM = "mcp"
+UNSCORED_TAG = "unscored"
+
+OPTIONAL_SUMMARY_FIELDS: frozenset[str] = frozenset(
+    {
+        "category",
+        "opportunity_track",
+        "target_audience",
+        "monetization_model",
+        "mvp_action",
+        "acquisition_channel",
+        "risks_and_traps",
+        "core_evidence",
+        "tags",
+        "source_platforms",
+        "validation_outcome",
+        "deep_dive_status",
+        "theme_id",
+        "first_seen_at",
+        "user_notes",
+        "scores",
+        "unscored",
+        "pain_point_summary",
+    }
+)
+
+MUTATION_SUMMARY_FIELDS: list[str] = [
+    "category",
+    "opportunity_track",
+    "tags",
+    "source_platforms",
+    "validation_outcome",
+    "theme_id",
+    "unscored",
+]
+
+
+def is_opportunity_unscored(opp: dict[str, Any]) -> bool:
+    """判断一条机会是否带有 unscored 标签（未评分直写条目）。"""
+    return any(
+        str(t).strip().lower() == UNSCORED_TAG for t in (opp.get("tags") or [])
+    )
+
+
+def _truncate_text(value: Any, max_chars: int = 80) -> str | None:
+    if value is None:
+        return None
+    text = re.sub(r"\s+", " ", str(value)).strip()
+    if len(text) <= max_chars:
+        return text
+    if max_chars <= 1:
+        return text[:max_chars]
+    return text[: max_chars - 1].rstrip() + "…"
 
 
 def strip_embedding(row: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -60,14 +112,22 @@ def _slugify_source(value: str | None, fallback: str = DEFAULT_MANUAL_PLATFORM) 
     return cleaned[:48] or fallback
 
 
-def _normalize_tags(tags: list[str], source_tag: str) -> list[str]:
+def _normalize_tags(
+    tags: list[str],
+    source_tag: str,
+    *,
+    exclude_tags: set[str] | None = None,
+) -> list[str]:
     result: list[str] = []
     seen: set[str] = set()
+    excluded = {t.strip().lower() for t in (exclude_tags or set()) if t.strip()}
     for raw in [*tags, source_tag]:
         cleaned = str(raw or "").strip()
         if not cleaned:
             continue
         key = cleaned.lower()
+        if key in excluded:
+            continue
         if key not in seen:
             seen.add(key)
             result.append(cleaned[:64])
@@ -141,39 +201,62 @@ def compute_today_spend_usd(repository: BaseRepository) -> float:
     return round(total, 4)
 
 
-def serialize_opportunity_summary(opp: dict[str, Any]) -> dict[str, Any]:
-    """分层裁剪后的机会摘要字段（用于列表与语义搜索，节省外部 Agent 上下文）。"""
+def serialize_opportunity_summary(
+    opp: dict[str, Any],
+    *,
+    fields: list[str] | None = None,
+    pain_point_max_chars: int = 80,
+) -> dict[str, Any]:
+    """分层裁剪后的机会精简摘要字段（默认 12 个核心字段，pain_point_summary 截断至 ≤80 字）。"""
     card_v2 = opp.get("card_v2_json")
     evidence_tier = (
         card_v2.get("evidence_tier") if isinstance(card_v2, dict) else None
     )
+    requested = {
+        str(f).strip()
+        for f in (fields or [])
+        if str(f).strip() in OPTIONAL_SUMMARY_FIELDS
+    }
+    unscored = is_opportunity_unscored(opp)
+
+    pain_point_value = (
+        opp.get("pain_point_summary")
+        if "pain_point_summary" in requested
+        else _truncate_text(opp.get("pain_point_summary"), pain_point_max_chars)
+    )
+
     summary: dict[str, Any] = {
         "id": str(opp.get("id") or ""),
         "title": opp.get("title"),
-        "category": opp.get("category"),
-        "opportunity_kind": opp.get("opportunity_kind") or DEFAULT_MANUAL_KIND,
-        "opportunity_track": opp.get("opportunity_track"),
         "total_score": opp.get("total_score"),
         "personal_fit_score": opp.get("personal_fit_score"),
         "quadrant": opp.get("quadrant"),
         "evidence_tier": evidence_tier,
-        "target_audience": opp.get("target_audience"),
-        "pain_point_summary": opp.get("pain_point_summary"),
-        "monetization_model": opp.get("monetization_model"),
-        "mvp_action": opp.get("mvp_action"),
-        "tags": list(opp.get("tags") or []),
-        "source_platforms": list(opp.get("source_platforms") or []),
-        "mention_count": int(opp.get("mention_count") or 1),
+        "opportunity_kind": opp.get("opportunity_kind") or DEFAULT_MANUAL_KIND,
         "user_feedback": opp.get("user_feedback") or "unreviewed",
         "workflow_stage": opp.get("workflow_stage") or "inbox",
-        "validation_outcome": opp.get("validation_outcome") or "none",
-        "deep_dive_status": opp.get("deep_dive_status") or "none",
-        "theme_id": str(opp["theme_id"]) if opp.get("theme_id") else None,
-        "first_seen_at": opp.get("first_seen_at"),
+        "mention_count": int(opp.get("mention_count") or 1),
         "last_seen_at": opp.get("last_seen_at"),
+        "pain_point_summary": pain_point_value,
     }
     if "similarity" in opp and opp["similarity"] is not None:
         summary["similarity"] = round(float(opp["similarity"]), 4)
+    if unscored or "unscored" in requested:
+        summary["unscored"] = unscored
+
+    for field in requested:
+        if field in ("pain_point_summary", "unscored"):
+            continue
+        if field in ("tags", "source_platforms"):
+            summary[field] = list(opp.get(field) or [])
+        elif field == "theme_id":
+            summary[field] = str(opp["theme_id"]) if opp.get("theme_id") else None
+        elif field == "validation_outcome":
+            summary[field] = opp.get("validation_outcome") or "none"
+        elif field == "deep_dive_status":
+            summary[field] = opp.get("deep_dive_status") or "none"
+        else:
+            summary[field] = opp.get(field)
     return summary
 
 
@@ -231,7 +314,126 @@ def serialize_opportunity_detail(
     detail["linked_signals"] = signals_compact
     detail["latest_report_summary"] = report_summary
     detail["theme"] = serialize_theme_summary(theme) if theme else None
+    detail["unscored"] = is_opportunity_unscored(opp)
     return detail
+
+
+async def semantic_search_opportunities_service(
+    *,
+    query: str,
+    repository: BaseRepository,
+    settings: Settings,
+    llm_client: LLMClient,
+    threshold: float = 0.65,
+    lookback_days: int = 90,
+    limit: int = 10,
+    fields: list[str] | None = None,
+    compact_summary: bool = True,
+) -> dict[str, Any]:
+    """
+    共享语义搜索服务（供 MCP search_opportunities 与 REST semantic-search 共用）：
+    1. 若检测到英文/非中文查询，自动做轻量双语扩展（受每日预算保护），并行生成原词与中文扩展向量。
+    2. 按相似度合并去重（保留每个机会的最高相似度）。
+    3. 若 0 结果且 threshold > 0.45，按 0.55 -> 0.45 逐步放宽阈值重试，并在返回中标注 relaxed_threshold。
+    """
+    clean_query = (query or "").strip()
+    if not clean_query:
+        raise ValueError("q must be a non-empty search query")
+
+    safe_threshold = max(0.1, min(float(threshold), 0.99))
+    safe_days = max(1, min(int(lookback_days), 365))
+    safe_limit = max(1, min(int(limit), 30))
+
+    expanded_info: dict[str, Any] | None = None
+    expanded_text = ""
+    if is_primarily_non_chinese(clean_query) and hasattr(llm_client, "expand_bilingual_query"):
+        budget_ok = True
+        if settings.daily_budget_usd > 0:
+            today_spend = await asyncio.to_thread(compute_today_spend_usd, repository)
+            if today_spend >= settings.daily_budget_usd:
+                budget_ok = False
+        if budget_ok:
+            try:
+                expanded_info = await llm_client.expand_bilingual_query(clean_query)
+            except Exception as exc:
+                logger.warning("语义搜索双语扩展异常（忽略继续原词检索）: %s", exc)
+            if isinstance(expanded_info, dict):
+                expanded_text = str(expanded_info.get("expanded_text") or "").strip()
+
+    if expanded_text:
+        embeddings = list(
+            await asyncio.gather(
+                llm_client.embed(clean_query),
+                llm_client.embed(expanded_text),
+            )
+        )
+    else:
+        embeddings = [await llm_client.embed(clean_query)]
+
+    valid_embeddings = [e for e in embeddings if e]
+
+    def _search_at_threshold(t: float) -> list[dict[str, Any]]:
+        best_by_id: dict[str, dict[str, Any]] = {}
+        for emb in valid_embeddings:
+            rows = repository.match_similar_opportunities(
+                query_embedding=emb,
+                match_threshold=t,
+                lookback_days=safe_days,
+                match_count=safe_limit,
+            )
+            for m in rows:
+                oid = str(m.get("id") or "")
+                if not oid:
+                    continue
+                sim = float(m.get("similarity") or 0.0)
+                prev = best_by_id.get(oid)
+                if prev is None or sim > float(prev.get("similarity") or 0.0):
+                    best_by_id[oid] = m
+        merged = list(best_by_id.values())
+        merged.sort(key=lambda r: float(r.get("similarity") or 0.0), reverse=True)
+        return merged[:safe_limit]
+
+    matches = await asyncio.to_thread(_search_at_threshold, safe_threshold)
+    relaxed_threshold = False
+    effective_threshold = safe_threshold
+
+    if not matches and safe_threshold > 0.45:
+        fallback_steps = [t for t in (0.55, 0.45) if t < safe_threshold]
+        for step_t in fallback_steps:
+            step_matches = await asyncio.to_thread(_search_at_threshold, step_t)
+            effective_threshold = step_t
+            relaxed_threshold = True
+            if step_matches:
+                matches = step_matches
+                break
+
+    def _hydrate(match_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        hydrated: list[dict[str, Any]] = []
+        for m in match_rows:
+            opp = repository.get_opportunity_by_id(str(m["id"]))
+            if not opp:
+                continue
+            row = {**opp, "similarity": float(m.get("similarity") or 0.0)}
+            if compact_summary:
+                hydrated.append(serialize_opportunity_summary(row, fields=fields))
+            else:
+                cleaned = strip_embedding(row) or {}
+                cleaned["similarity"] = round(float(m.get("similarity") or 0.0), 4)
+                cleaned["unscored"] = is_opportunity_unscored(opp)
+                hydrated.append(cleaned)
+        return hydrated
+
+    items = await asyncio.to_thread(_hydrate, matches)
+    result: dict[str, Any] = {
+        "query": clean_query,
+        "items": items,
+        "total": len(items),
+        "relaxed_threshold": relaxed_threshold,
+        "effective_threshold": effective_threshold,
+    }
+    if expanded_text:
+        result["expanded_query"] = expanded_text
+    return result
 
 
 def _build_scoring_raw_content(payload: OpportunityCreateRequest) -> str:
@@ -297,7 +499,11 @@ async def create_or_merge_opportunity(
 
     llm = llm_client or LLMClient(settings)
     embedding: list[float] | None = None
-    embed_text = f"{title}\n{core_evidence}"
+    embed_parts: list[str] = []
+    for part in (title, pain_point, core_evidence):
+        if part and part not in embed_parts:
+            embed_parts.append(part)
+    embed_text = "\n".join(embed_parts)
     try:
         embedding = await llm.embed(embed_text)
     except Exception as exc:
@@ -375,10 +581,11 @@ async def create_or_merge_opportunity(
                 "telegram_notified": False,
             }
 
-    # 2. 构造新机会数据（默认直写，可选 auto_score=True 同步调用 Scorer）
+    # 2. 构造新机会数据（默认直写未评分 total_score=0 + unscored 标签，可选 auto_score=True 同步调用 Scorer）
     auto_scored = False
     auto_score_error: str | None = None
     budget_blocked = False
+    is_unscored = payload.total_score is None
 
     opp_payload: dict[str, Any] = {
         "title": title,
@@ -391,6 +598,7 @@ async def create_or_merge_opportunity(
             else DEFAULT_MANUAL_TOTAL_SCORE
         ),
         "scores": dict(payload.scores) if payload.scores else {},
+        "personal_fit_score": None,
         "target_audience": (
             payload.target_audience or "待进一步明确的目标用户"
         ).strip(),
@@ -496,7 +704,9 @@ async def create_or_merge_opportunity(
                     enrichment_text="",
                 )
                 scored_tags = _normalize_tags(
-                    [*list(card.tags or []), *payload.tags], source_tag
+                    [*list(card.tags or []), *payload.tags],
+                    source_tag,
+                    exclude_tags={UNSCORED_TAG},
                 )
                 opp_payload.update(
                     {
@@ -529,9 +739,16 @@ async def create_or_merge_opportunity(
                     }
                 )
                 auto_scored = True
+                is_unscored = False
             except Exception as exc:
                 auto_score_error = f"auto_score 调用失败，已降级为直写模式入库: {exc}"
                 logger.warning("%s", auto_score_error)
+
+    if not auto_scored and is_unscored:
+        opp_payload["tags"] = _normalize_tags(
+            [*list(opp_payload.get("tags") or []), UNSCORED_TAG],
+            source_tag,
+        )
 
     saved = await asyncio.to_thread(repository.create_opportunity, opp_payload)
     opp_id = str(saved["id"])

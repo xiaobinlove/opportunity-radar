@@ -22,7 +22,10 @@ from agents.learner import (
 from agents.publisher import ContentPublisher
 from api.deps import get_app_settings, get_repository, get_scheduler, verify_api_token
 from api.mcp_server import create_mcp_server
-from api.opportunity_service import create_or_merge_opportunity
+from api.opportunity_service import (
+    create_or_merge_opportunity,
+    semantic_search_opportunities_service,
+)
 from api.scheduler import PipelineRunner, RadarScheduler
 from api.schemas import (
     BlacklistCreateRequest,
@@ -390,6 +393,7 @@ def create_app(
         feedback: str | None = Query(default=None),
         workflow_stage: str | None = Query(default=None),
         resonance_only: bool = Query(default=False),
+        include_unscored: bool = Query(default=True),
         q: str | None = Query(default=None),
         sort_by: str = Query(default="last_seen_at"),
         limit: int = Query(default=20, ge=1, le=100),
@@ -409,6 +413,7 @@ def create_app(
             feedback=feedback,
             workflow_stage=workflow_stage,
             resonance_only=resonance_only,
+            include_unscored=include_unscored,
             query=q,
             sort_by=sort_by,
             limit=limit,
@@ -419,6 +424,7 @@ def create_app(
             "total": total,
             "limit": limit,
             "offset": offset,
+            "has_more": (offset + len(items)) < total,
         }
 
     @application.post(
@@ -453,20 +459,17 @@ def create_app(
         repo: BaseRepository = Depends(get_repository),
         cfg: Settings = Depends(get_app_settings),
     ) -> dict[str, Any]:
-        llm = LLMClient(cfg)
-        embedding = await llm.embed(q.strip())
-        matches = repo.match_similar_opportunities(
-            query_embedding=embedding,
-            match_threshold=threshold,
+        llm = mcp_llm_client_factory(cfg) if mcp_llm_client_factory is not None else LLMClient(cfg)
+        return await semantic_search_opportunities_service(
+            query=q,
+            repository=repo,
+            settings=cfg,
+            llm_client=llm,
+            threshold=threshold,
             lookback_days=lookback_days,
-            match_count=limit,
+            limit=limit,
+            compact_summary=False,
         )
-        results: list[dict[str, Any]] = []
-        for m in matches:
-            opp = repo.get_opportunity_by_id(str(m["id"]))
-            if opp:
-                results.append({**opp, "similarity": float(m.get("similarity") or 0.0)})
-        return {"query": q, "items": results, "total": len(results)}
 
     @application.get(
         "/api/opportunities/{opportunity_id}",

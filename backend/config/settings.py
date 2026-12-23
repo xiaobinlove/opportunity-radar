@@ -117,7 +117,7 @@ class Settings(BaseSettings):
     max_push_items: int = 5
     similarity_threshold: float = 0.88
     dedup_lookback_days: int = 14
-    theme_similarity_threshold: float = 0.76
+    theme_similarity_threshold: float = 0.80
     theme_first_seen_min_score: int = 80
     enable_pre_score_enrichment: bool = True
     enrichment_max_candidates: int = 15

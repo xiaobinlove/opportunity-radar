@@ -16,6 +16,21 @@ logger = logging.getLogger(__name__)
 
 JSON_FENCE_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL)
 TOKEN_RE = re.compile(r"[a-z0-9]+|[\u4e00-\u9fff]", re.IGNORECASE)
+_LATIN_RE = re.compile(r"[A-Za-z]")
+_CJK_RE = re.compile(r"[\u4e00-\u9fff]")
+
+_BILINGUAL_QUERY_CACHE: dict[str, dict[str, Any]] = {}
+_BILINGUAL_QUERY_CACHE_MAX = 128
+
+
+def is_primarily_non_chinese(query: str) -> bool:
+    """判断检索词是否主要为英文/非中文，用于触发中英双语查询扩展。"""
+    text = (query or "").strip()
+    if not text:
+        return False
+    latin_count = len(_LATIN_RE.findall(text))
+    cjk_count = len(_CJK_RE.findall(text))
+    return latin_count >= 3 and (cjk_count == 0 or cjk_count < latin_count * 0.15)
 
 # 每 1M tokens 的近似估算单价（USD: input, output；Gemini 3.8/4 输出含思考 token）
 _MODEL_PRICING_PER_M: tuple[tuple[str, tuple[float, float]], ...] = (
@@ -529,6 +544,65 @@ class LLMClient:
             c_tok = max(1, len(raw) // 4)
         self._record_usage(model, p_tok, c_tok)
         return extract_json_object(raw)
+
+    async def expand_bilingual_query(self, query: str) -> dict[str, Any] | None:
+        """将英文/非中文语义搜索词轻量扩展为中文表述与领域关键词，带内存缓存与异常降级。"""
+        text = (query or "").strip()
+        if not text:
+            return None
+        if not (
+            (self.settings.gemini_api_key or "").strip()
+            or (self.settings.openai_api_key or "").strip()
+            or (self.settings.deepseek_api_key or "").strip()
+        ):
+            return None
+
+        cache_key = text.lower()
+        cached = _BILINGUAL_QUERY_CACHE.get(cache_key)
+        if cached is not None:
+            return dict(cached)
+
+        system_prompt = (
+            "You are a search query translator for a Chinese-language commercial opportunity database. "
+            "Translate and expand the user's English/non-Chinese query into natural Chinese search phrasing "
+            "and 4 to 8 concise Chinese domain keywords, while keeping critical acronyms/brands "
+            "(such as GSC, PDF, SEO, SaaS, Shopify, Anki, CSV, OCR) intact. "
+            'Return strict JSON only: {"zh_query": "...", "zh_keywords": ["...", "..."]}.'
+        )
+        user_prompt = f"Query: {text}"
+        try:
+            data = await self.chat_json(
+                model=self.settings.llm_triage_model,
+                system_prompt=system_prompt,
+                user_prompt=user_prompt,
+                temperature=0.1,
+                reasoning_effort="none",
+            )
+            zh_query = str(data.get("zh_query") or "").strip()
+            raw_kw = data.get("zh_keywords") or []
+            zh_keywords: list[str] = []
+            if isinstance(raw_kw, list):
+                for item in raw_kw:
+                    kw = str(item or "").strip()
+                    if kw and kw not in zh_keywords:
+                        zh_keywords.append(kw)
+            zh_keywords = zh_keywords[:8]
+            expanded_text = " ".join([part for part in [zh_query, *zh_keywords] if part]).strip()
+            if not expanded_text:
+                return None
+            result = {
+                "zh_query": zh_query,
+                "zh_keywords": zh_keywords,
+                "expanded_text": expanded_text,
+            }
+            if len(_BILINGUAL_QUERY_CACHE) >= _BILINGUAL_QUERY_CACHE_MAX:
+                oldest_key = next(iter(_BILINGUAL_QUERY_CACHE))
+                _BILINGUAL_QUERY_CACHE.pop(oldest_key, None)
+            _BILINGUAL_QUERY_CACHE[cache_key] = dict(result)
+            return result
+        except Exception as exc:
+            logger.warning("英文查询双语扩展失败（降级为原词检索）: %s", exc)
+            return None
 
     async def embed(self, text: str) -> list[float]:
         model = (self.settings.embedding_model or "local").strip()

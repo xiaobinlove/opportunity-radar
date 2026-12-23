@@ -7,9 +7,12 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from config.settings import Settings
-from db.repository import BaseRepository, _parse_datetime
+from db.repository import BaseRepository, _cosine_similarity, _parse_datetime
 
 logger = logging.getLogger(__name__)
+
+MIN_THEME_SIMILARITY_THRESHOLD = 0.75
+CROSS_CATEGORY_SIMILARITY_BONUS = 0.05
 
 PAID_EVIDENCE_PATTERN = re.compile(
     r"(\$\s?\d+|\busd\b|/mo\b|/month\b|per\s+month|pricing|too\s+expensive|"
@@ -189,24 +192,46 @@ def _attach_or_create_theme_for_opportunity(
     *,
     now: datetime,
     collect_alerts: bool,
-) -> tuple[str, dict[str, Any], dict[str, Any] | None]:
+) -> tuple[str, dict[str, Any] | None, dict[str, Any] | None]:
     """
     将单条机会挂载到最相似的已有主题或创建新主题。
-    返回 (action: 'created'|'updated', theme_row, optional_alert_dict)。
+    若无向量则不硬塞、不建无质心主题，保持 theme_id 为空待人工归集。
+    返回 (action: 'created'|'updated'|'unassigned', theme_row_or_none, optional_alert_dict)。
     """
     opp_id = str(opp.get("id") or "")
-    matches = (
-        repository.match_similar_themes(
-            query_embedding=embedding,
-            match_threshold=settings.theme_similarity_threshold,
-            match_count=1,
-        )
-        if embedding
-        else []
+    if not embedding:
+        return "unassigned", None, None
+
+    base_threshold = max(
+        MIN_THEME_SIMILARITY_THRESHOLD,
+        float(getattr(settings, "theme_similarity_threshold", 0.80) or 0.80),
+    )
+    matches = repository.match_similar_themes(
+        query_embedding=embedding,
+        match_threshold=base_threshold,
+        match_count=3,
     )
 
-    if matches:
-        matched_theme = matches[0]
+    opp_cat = str(opp.get("category") or "").strip()
+    matched_theme: dict[str, Any] | None = None
+    for cand in matches:
+        raw_sim = cand.get("similarity")
+        if raw_sim is not None:
+            sim = float(raw_sim)
+        else:
+            cand_emb = cand.get("centroid_embedding")
+            sim = _cosine_similarity(embedding, cand_emb) if isinstance(cand_emb, list) else 0.0
+        if sim < base_threshold:
+            continue
+        theme_cat = str(cand.get("category") or "").strip()
+        if opp_cat and theme_cat and opp_cat != theme_cat:
+            required_sim = min(0.95, base_threshold + CROSS_CATEGORY_SIMILARITY_BONUS)
+            if sim < required_sim:
+                continue
+        matched_theme = cand
+        break
+
+    if matched_theme is not None:
         theme_id = str(matched_theme["id"])
         prev_status = str(matched_theme.get("status") or "emerging")
         prev_opp_count = int(matched_theme.get("opportunity_count") or 1)
@@ -340,6 +365,8 @@ def sync_themes_for_opportunities(
                 now=now,
                 collect_alerts=True,
             )
+            if action == "unassigned" or theme_row is None:
+                continue
             opp["theme_id"] = theme_row.get("id")
             if action == "created":
                 themes_created += 1
@@ -446,6 +473,8 @@ def rebuild_themes_from_history(
             now=now,
             collect_alerts=False,
         )
+        if action == "unassigned":
+            continue
         processed += 1
         if action == "created":
             created += 1

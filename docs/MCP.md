@@ -162,15 +162,45 @@ export OPPORTUNITY_RADAR_MCP_TOKEN="<MCP_API_TOKEN>"
 
 | 工具名 | 类型 | 说明 |
 |---|---|---|
-| `list_opportunities` | 只读 | 多维筛选（分数/个人适配/象限/轨道 `track`/类型 `kind` 含 `money_plays`/证据等级/平台/反馈/阶段/关键词/排序），返回精简摘要（默认 10 条，上限 50 条） |
-| `search_opportunities` | 只读 | 自然语言向量语义检索（返回带 `similarity` 的精简摘要列表） |
+| `list_opportunities` | 只读 | 多维筛选与分页（返回 `total`、`limit`、`offset`、`has_more`）；默认返回精简 12 字段（`pain_point_summary` 截断 ≤80 字），支持 `fields` 按需索取额外字段；默认排除 `unscored`（传 `include_unscored=true` 包含） |
+| `search_opportunities` | 只读 | 自然语言向量语义检索（返回带 `similarity` 的精简摘要）；支持英文查询自动双语扩展，0 结果时自动放宽阈值 `0.65 → 0.55 → 0.45` 并标注 `relaxed_threshold: true` |
 | `get_opportunity` | 只读 | 读取单条机会完整详情（含 `card_v2_json`、关联原始信号摘要、最新 Deep Dive 研报摘要、所属主题） |
 | `get_opportunity_reports` | 只读 | 按需读取某条机会的历次 Deep Dive 联网深挖研报全文 |
-| `list_themes` | 只读 | 查询需求主题聚类与 Watchlist 列表 |
+| `list_themes` | 只读 | 查询需求主题聚类与 Watchlist 列表（含 `total`、`limit`、`offset`、`has_more`） |
 | `get_theme` | 只读 | 查看单个主题的 4 维客观证据分拆解、关联机会与跨源时间线 |
 | `get_radar_context` | 只读 | 读取创始人画像、AI 偏好画像、近 N 天看板摘要与重点主题 |
 | `add_opportunity` | 写入 | 添加商业机会（详见第 4 节） |
 | `update_opportunity` | 写入 | 轻量更新机会的收藏/毙掉、工作流阶段、备注、原因标签、验证结果或公开状态 |
+
+### 3.1.1 返回去重与 `compact` 参数（兼容四端客户端）
+
+所有工具默认 **`compact=true`**：
+- **`structuredContent`**：存放完整 JSON 数据（机器可读）；
+- **`content`**：仅放一句话人类可读摘要（例如「返回 10 条机会（共 42 条，has_more=true），当前页最高分 86。」），避免将同一份 JSON 重复发送两次，上下文体积直接减半。
+
+客户端兼容说明：
+- **Claude Code / Muse**：原生支持读取 `structuredContent`，直接用默认值 `compact=true`。
+- **Codex / Gemini CLI（若所用版本或适配器仅读取 `content`）**：调用工具时显式传 **`compact=false`**，服务端会改为仅在 `content` 中返回压缩 JSON，同时留空 `structuredContent`（依然去重不发两份）。
+
+### 3.1.2 `list_opportunities` / `search_opportunities` 精简字段与 `fields` 参数
+
+- **默认返回的 12 个字段**：
+  `id`、`title`、`total_score`、`personal_fit_score`、`quadrant`、`evidence_tier`、`opportunity_kind`、`user_feedback`、`workflow_stage`、`mention_count`、`last_seen_at`、`pain_point_summary`（**截断至 ≤80 字**）。
+  - 语义搜索额外附带 `similarity`；
+  - 未评分直写条目额外附带 `unscored: true`。
+- **默认移除的重字段**（详情走 `get_opportunity`）：
+  `monetization_model`、`mvp_action`、`target_audience`、`tags`、`source_platforms` 等不再默认返回。
+- **按需索取 `fields`**：传入字符串数组（如 `fields: ["monetization_model", "tags"]`）即可显式追加以下白名单字段：
+  `category`、`opportunity_track`、`target_audience`、`monetization_model`、`mvp_action`、`acquisition_channel`、`risks_and_traps`、`core_evidence`、`tags`、`source_platforms`、`validation_outcome`、`deep_dive_status`、`theme_id`、`first_seen_at`、`user_notes`、`scores`、`unscored`、`pain_point_summary`（显式传入时返回未截断全文）。
+
+### 3.1.3 分页、`include_unscored` 与 `relaxed_threshold`
+
+- **分页字段**：`list_opportunities` 与 `list_themes` 统一返回 `items`、`total`、`limit`、`offset`、`has_more`。
+- **`include_unscored`**：`list_opportunities` 默认 `include_unscored=false`，排除所有带 `unscored` 标签的直写草稿（即使未传 `min_score` 也排除）；传入 `include_unscored=true` 时才包含。
+- **`relaxed_threshold`（语义检索兜底）**：`search_opportunities` 检测到英文/非中文查询时，会先用轻量模型扩展为中文查询词与关键词（受 `DAILY_BUDGET_USD` 保护），再并行做向量召回；若原阈值（默认 `0.65`）命中 0 条，会自动按 `0.55 → 0.45` 逐步放宽重试，并在返回中标注：
+  - `relaxed_threshold`: `true` / `false`
+  - `effective_threshold`: 实际命中的阈值
+  - `expanded_query`: 若触发双语扩展，返回扩展后的中文查询文本。
 
 ### 3.2 Resources（2 个） & Prompt（1 个）
 
@@ -182,11 +212,27 @@ export OPPORTUNITY_RADAR_MCP_TOKEN="<MCP_API_TOKEN>"
 
 ## 4. `add_opportunity` 行为说明（含共享 REST `POST /api/opportunities`）
 
-1. **低门槛必填**：直写模式（默认 `auto_score=false`）仅 `title` 和 `pain_point_summary` 必填；未传分数和状态时默认 `total_score=70`、`user_feedback="unreviewed"`、`opportunity_kind="tool_product"`，并自动在 `tags` 中追加来源标签（如 `source:claude` / `source:codex` / `source:gemini` / `source:muse` / `source:mcp`）。
+1. **低门槛必填**：直写模式（默认 `auto_score=false`）仅 `title` 和 `pain_point_summary` 必填；未传分数和状态时默认 `total_score=0`、`personal_fit_score=null`、`user_feedback="unreviewed"`、`opportunity_kind="tool_product"`，并自动在 `tags` 中追加 **`unscored`** 与来源标签（如 `source:claude` / `source:codex` / `source:gemini` / `source:muse` / `source:mcp`）。未评分条目不会污染高分榜，默认也会被 `list_opportunities` 排除（需传 `include_unscored=true` 查看）。
 2. **90 天语义查重合并**：入库前会自动生成向量并回溯近 90 天（`MCP_DEDUP_LOOKBACK_DAYS`）检索相似度 `>= 0.88` 的已有机会。命中时自动合并新证据并将 `mention_count + 1`（返回 `action: "merged"`）；传 `force_create=true` 可跳过合并强制新建。
-3. **可选后端同口径评分（`auto_score=true`）**：同步调用系统 Scorer LLM（注入创始人画像、偏好画像与动态正反例，不跑耗时的外部 Enricher），约 5–15 秒返回完整评分卡；受 `DAILY_BUDGET_USD` 每日预算保护，超预算或模型异常时会自动降级为直写模式入库，不丢失机会。
-4. **自动主题归集与通知控制**：新机会入库后自动归入/创建 `problem_themes`；默认不推送 Telegram 提醒，需要提醒时可显式传 `notify_telegram=true`。
+3. **可选后端同口径评分（`auto_score=true`）**：同步调用系统 Scorer LLM（注入创始人画像、偏好画像与动态正反例，不跑耗时的外部 Enricher），约 5–15 秒返回完整评分卡并自动移除 `unscored` 标签；受 `DAILY_BUDGET_USD` 每日预算保护，超预算或模型异常时会自动降级为直写模式（`total_score=0` + `unscored`）入库，不丢失机会。
+4. **自动主题归集与通知控制**：新机会入库后按相似度下限（`THEME_SIMILARITY_THRESHOLD`，默认 `0.80`，且硬性下限 `>= 0.75`，跨分类需额外 `+0.05`）归入已有 `problem_themes`，低于下限则新建独立主题；无向量则保留 `theme_id=null` 待人工归集，避免错位归类。默认不推送 Telegram 提醒，需要提醒时可显式传 `notify_telegram=true`。
 5. **同源 REST 接口**：相同能力也已开放给 `POST /api/opportunities`（使用现有 `API_TOKEN` 鉴权），供自动化脚本或其他内部服务直接调用。
+
+### 4.1 运维审计与存量清理脚本
+
+- **主题归集错位只读审计**（不修改数据，输出与主题标题语义相似度最低的 20 条供人工复核）：
+  ```bash
+  python backend/scripts/audit_theme_alignment.py --top 20 --threshold 0.75
+  # 离线演示：
+  python backend/scripts/audit_theme_alignment.py --demo
+  ```
+- **存量默认 70 分未评分条目标记为 `unscored`**（默认仅输出清单不改数据，确认后加 `--apply`）：
+  ```bash
+  # 第一步：仅预览清单
+  python backend/scripts/mark_legacy_unscored.py
+  # 第二步：人工确认后执行（带交互确认）
+  python backend/scripts/mark_legacy_unscored.py --apply
+  ```
 
 ---
 

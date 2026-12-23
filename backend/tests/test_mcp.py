@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
+import pytest
 from fastapi.testclient import TestClient
 
 from api.app import create_app
@@ -465,7 +466,7 @@ def test_mcp_add_dedup_force_create_auto_score_and_update():
     )
 
     with TestClient(app) as client:
-        # 1. 极简直写创建全新机会（仅 title + pain_point_summary），默认 70 分、unreviewed、自动打 source:claude 标签
+        # 1. 极简直写创建全新机会（仅 title + pain_point_summary），默认 0 分、personal_fit_score=null、unscored、source:claude 标签
         r_new = _mcp_rpc(
             client,
             "tools/call",
@@ -484,12 +485,40 @@ def test_mcp_add_dedup_force_create_auto_score_and_update():
         assert created["auto_scored"] is False
         assert created["telegram_notified"] is False
         opp = created["opportunity"]
-        assert opp["total_score"] == 70
+        assert opp["total_score"] == 0
+        assert opp["personal_fit_score"] is None
+        assert opp["unscored"] is True
         assert opp["user_feedback"] == "unreviewed"
         assert "source:claude" in opp["tags"]
+        assert "unscored" in opp["tags"]
         assert "claude" in opp["source_platforms"]
         assert opp["theme_id"] is not None
         assert len(fake_notifier.sent_cards) == 0
+
+        # 验证 list_opportunities 默认与 min_score=70 都排除 unscored，include_unscored=true 可查到
+        r_list_default = _mcp_rpc(
+            client,
+            "tools/call",
+            {"name": "list_opportunities", "arguments": {"limit": 20}},
+        )
+        default_ids = {i["id"] for i in _extract_tool_json(r_list_default.json())["items"]}
+        assert opp["id"] not in default_ids
+
+        r_list_70 = _mcp_rpc(
+            client,
+            "tools/call",
+            {"name": "list_opportunities", "arguments": {"min_score": 70, "limit": 20}},
+        )
+        high_ids = {i["id"] for i in _extract_tool_json(r_list_70.json())["items"]}
+        assert opp["id"] not in high_ids
+
+        r_list_inc = _mcp_rpc(
+            client,
+            "tools/call",
+            {"name": "list_opportunities", "arguments": {"include_unscored": True, "limit": 20}},
+        )
+        inc_ids = {i["id"] for i in _extract_tool_json(r_list_inc.json())["items"]}
+        assert opp["id"] in inc_ids
 
         # 2. 语义查重合并：输入与既有 opp1（invoice/pdf）高度相似 -> 自动合并并 mention_count +1
         r_merge = _mcp_rpc(
@@ -536,6 +565,8 @@ def test_mcp_add_dedup_force_create_auto_score_and_update():
         assert scored_res["opportunity"]["total_score"] == 86
         assert scored_res["opportunity"]["personal_fit_score"] == 88
         assert scored_res["opportunity"]["quadrant"] == "priority"
+        assert scored_res["opportunity"]["unscored"] is False
+        assert "unscored" not in scored_res["opportunity"]["tags"]
         assert "source:gemini" in scored_res["opportunity"]["tags"]
         assert fake_llm.score_calls == 1
         assert len(fake_notifier.sent_cards) == 1
@@ -577,7 +608,9 @@ def test_mcp_add_dedup_force_create_auto_score_and_update():
         assert r_rest.status_code == 201
         rest_body = r_rest.json()
         assert rest_body["action"] == "created"
-        assert rest_body["opportunity"]["total_score"] == 70
+        assert rest_body["opportunity"]["total_score"] == 0
+        assert rest_body["opportunity"]["personal_fit_score"] is None
+        assert "unscored" in rest_body["opportunity"]["tags"]
         assert "source:muse" in rest_body["opportunity"]["tags"]
 
 
@@ -622,5 +655,356 @@ def test_mcp_auto_score_respects_daily_budget_guardrail():
         assert data["action"] == "created"
         assert data["budget_blocked"] is True
         assert data["auto_scored"] is False
-        assert data["opportunity"]["total_score"] == 70
+        assert data["opportunity"]["total_score"] == 0
+        assert data["opportunity"]["unscored"] is True
+        assert "unscored" in data["opportunity"]["tags"]
         assert fake_llm.score_calls == 0
+
+
+def test_mcp_p0_dedup_compact_fields_and_pagination():
+    repo = InMemoryRepository()
+    long_pain = "痛点长段落描述" * 35  # 245 chars
+    long_para = "变现与MVP长文本说明" * 45  # 450+ chars
+    for i in range(12):
+        repo.create_opportunity(
+            {
+                "title": f"商业机会样本 #{i + 1:02d}：垂直微工具",
+                "category": "细分场景工具",
+                "opportunity_kind": "tool_product",
+                "opportunity_track": "early_bird",
+                "total_score": 70 + i,
+                "personal_fit_score": 68 + i,
+                "quadrant": "priority",
+                "scores": {"cold_start_clarity": 28},
+                "target_audience": f"跨境独立站卖家与自由职业者群体 {i}",
+                "pain_point_summary": long_pain,
+                "monetization_model": long_para,
+                "mvp_action": long_para,
+                "acquisition_channel": "SEO + Reddit",
+                "risks_and_traps": "竞争加剧风险",
+                "tags": ["saas", "tool", f"t{i}"],
+                "core_evidence": long_para,
+                "evidence_urls": [],
+                "source_platforms": ["reddit", "trustmrr"],
+                "mention_count": 2,
+                "card_v2_json": {
+                    "evidence_tier": "self_reported_revenue",
+                    "positioning_contrast": "轻量级单点自动化替代方案",
+                },
+            }
+        )
+
+    app = create_app(
+        settings=Settings(api_token="admin-token", mcp_api_token="secret-mcp-token"),
+        repository=repo,
+        enable_scheduler=False,
+    )
+    with TestClient(app) as client:
+        # P0-1: 默认 compact=true -> structuredContent 含完整数据，content 仅一句话摘要（不重复 JSON）
+        r_list10 = _mcp_rpc(
+            client,
+            "tools/call",
+            {"name": "list_opportunities", "arguments": {"limit": 10}},
+        )
+        assert r_list10.status_code == 200
+        raw_bytes_10 = len(r_list10.content)
+        res10 = r_list10.json()["result"]
+        assert "structuredContent" in res10 and isinstance(res10["structuredContent"], dict)
+        summary_text = res10["content"][0]["text"]
+        assert not summary_text.lstrip().startswith("{")
+        assert len(summary_text) < 120
+        assert raw_bytes_10 <= 8 * 1024, f"list_opportunities limit=10 too large: {raw_bytes_10} bytes"
+
+        # P0-2: 默认只含 12 个核心字段，pain_point_summary <= 80 字，重字段已移除
+        sc10 = res10["structuredContent"]
+        expected_base_keys = {
+            "id",
+            "title",
+            "total_score",
+            "personal_fit_score",
+            "quadrant",
+            "evidence_tier",
+            "opportunity_kind",
+            "user_feedback",
+            "workflow_stage",
+            "mention_count",
+            "last_seen_at",
+            "pain_point_summary",
+        }
+        first_item = sc10["items"][0]
+        assert set(first_item.keys()) == expected_base_keys
+        assert len(first_item["pain_point_summary"]) <= 80
+        for removed in ("monetization_model", "mvp_action", "target_audience", "tags", "source_platforms"):
+            assert removed not in first_item
+
+        # P0-2: 传 fields=["monetization_model", "tags"] 时按需返回
+        r_fields = _mcp_rpc(
+            client,
+            "tools/call",
+            {
+                "name": "list_opportunities",
+                "arguments": {"limit": 2, "fields": ["monetization_model", "tags"]},
+            },
+        )
+        f_item = _extract_tool_json(r_fields.json())["items"][0]
+        assert f_item["monetization_model"] == long_para
+        assert "saas" in f_item["tags"]
+        assert "mvp_action" not in f_item
+
+        # P0-1: compact=false -> JSON 只在 content，structuredContent 不出现（仍去重）
+        r_non_compact = _mcp_rpc(
+            client,
+            "tools/call",
+            {"name": "list_opportunities", "arguments": {"limit": 5, "compact": False}},
+        )
+        res_nc = r_non_compact.json()["result"]
+        assert res_nc.get("structuredContent") is None
+        parsed_nc = json.loads(res_nc["content"][0]["text"])
+        assert len(parsed_nc["items"]) == 5
+        assert parsed_nc["total"] == 12
+        assert parsed_nc["has_more"] is True
+
+        # P0-1: get_opportunity 返回体积 <= 10KB 且去重
+        target_id = first_item["id"]
+        r_detail = _mcp_rpc(
+            client,
+            "tools/call",
+            {"name": "get_opportunity", "arguments": {"opportunity_id": target_id}},
+        )
+        detail_bytes = len(r_detail.content)
+        assert detail_bytes <= 10 * 1024, f"get_opportunity too large: {detail_bytes} bytes"
+        assert not r_detail.json()["result"]["content"][0]["text"].lstrip().startswith("{")
+
+        # P2-6: 分页 total / limit / offset / has_more
+        r_page1 = _mcp_rpc(
+            client,
+            "tools/call",
+            {"name": "list_opportunities", "arguments": {"limit": 5, "offset": 0}},
+        )
+        p1 = _extract_tool_json(r_page1.json())
+        assert p1["total"] == 12
+        assert p1["limit"] == 5
+        assert p1["offset"] == 0
+        assert p1["has_more"] is True
+        assert len(p1["items"]) == 5
+
+        r_page3 = _mcp_rpc(
+            client,
+            "tools/call",
+            {"name": "list_opportunities", "arguments": {"limit": 5, "offset": 10}},
+        )
+        p3 = _extract_tool_json(r_page3.json())
+        assert p3["total"] == 12
+        assert p3["limit"] == 5
+        assert p3["offset"] == 10
+        assert p3["has_more"] is False
+        assert len(p3["items"]) == 2
+
+
+def test_mcp_p1_bilingual_search_and_relaxed_threshold():
+    class BilingualFakeLLM:
+        def __init__(self) -> None:
+            self.expanded_calls: list[str] = []
+
+        async def expand_bilingual_query(self, query: str) -> dict[str, Any] | None:
+            self.expanded_calls.append(query)
+            low = query.lower()
+            if "reseller" in low or "listing" in low:
+                return {
+                    "zh_query": "二手倒爷批量传图生成多平台商品上架文案工具",
+                    "zh_keywords": ["二手倒爷", "批量传图", "商品上架文案"],
+                    "expanded_text": "二手倒爷批量传图生成多平台商品上架文案工具 二手倒爷 批量传图 商品上架文案",
+                }
+            if "gsc" in low or "cannibalization" in low:
+                return {
+                    "zh_query": "GSC 关键词蚕食与掉量急救诊断站",
+                    "zh_keywords": ["GSC", "关键词蚕食", "掉量诊断"],
+                    "expanded_text": "GSC 关键词蚕食与掉量急救诊断站 GSC 关键词蚕食 掉量诊断",
+                }
+            return None
+
+        async def embed(self, text: str) -> list[float]:
+            vec = [0.0] * 8
+            if "二手倒爷" in text or "上架文案" in text:
+                vec[0] = 1.0
+            elif "gsc" in text.lower() or "蚕食" in text:
+                vec[1] = 1.0
+            elif "weak-match-query" in text.lower():
+                # 与 vec[0] 的余弦相似度为 0.50，触发 0.65 -> 0.55 -> 0.45 回退
+                vec[0] = 0.5
+                vec[2] = (1.0 - 0.25) ** 0.5
+            else:
+                vec[7] = 1.0
+            return vec
+
+    repo = InMemoryRepository()
+    opp_reseller = repo.create_opportunity(
+        {
+            "title": "二手倒爷批量传图生成多平台商品上架文案工具",
+            "category": "电商效率",
+            "total_score": 81,
+            "scores": {"cold_start_clarity": 28},
+            "target_audience": "二手转卖卖家",
+            "pain_point_summary": "每天手工拍照写 eBay/闲鱼/Poshmark 上架文案耗时极高",
+            "monetization_model": "$19/mo",
+            "mvp_action": "批量上传图片自动识别品类与生成标题描述",
+            "acquisition_channel": "Reddit r/flipping",
+            "risks_and_traps": "视觉模型成本",
+            "tags": ["reseller"],
+            "core_evidence": "Resellers spend hours writing cross-platform listings",
+            "evidence_urls": [],
+            "source_platforms": ["reddit"],
+            "embedding": [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        }
+    )
+    opp_gsc = repo.create_opportunity(
+        {
+            "title": "GSC 关键词蚕食与掉量急救诊断站",
+            "category": "SEO 工具",
+            "total_score": 79,
+            "scores": {"cold_start_clarity": 26},
+            "target_audience": "独立站站长",
+            "pain_point_summary": "Google Search Console 流量暴跌时难以定位关键词蚕食页面",
+            "monetization_model": "$29/次报告",
+            "mvp_action": "上传 GSC 导出 CSV 生成蚕食诊断清单",
+            "acquisition_channel": "SEO",
+            "risks_and_traps": "低频工具",
+            "tags": ["gsc", "seo"],
+            "core_evidence": "Site owners panic during traffic drops",
+            "evidence_urls": [],
+            "source_platforms": ["reddit"],
+            "embedding": [0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        }
+    )
+
+    fake_llm = BilingualFakeLLM()
+    app = create_app(
+        settings=Settings(api_token="admin-token", mcp_api_token="secret-mcp-token"),
+        repository=repo,
+        enable_scheduler=False,
+        mcp_llm_client_factory=lambda _cfg: fake_llm,
+    )
+    with TestClient(app) as client:
+        r1 = _mcp_rpc(
+            client,
+            "tools/call",
+            {
+                "name": "search_opportunities",
+                "arguments": {"q": "reseller photo to listing copy"},
+            },
+        )
+        d1 = _extract_tool_json(r1.json())
+        assert d1["total"] == 1
+        assert d1["items"][0]["id"] == opp_reseller["id"]
+        assert d1["relaxed_threshold"] is False
+        assert "二手倒爷" in d1["expanded_query"]
+
+        r2 = _mcp_rpc(
+            client,
+            "tools/call",
+            {
+                "name": "search_opportunities",
+                "arguments": {"q": "gsc keyword cannibalization checker"},
+            },
+        )
+        d2 = _extract_tool_json(r2.json())
+        assert d2["total"] == 1
+        assert d2["items"][0]["id"] == opp_gsc["id"]
+        assert d2["relaxed_threshold"] is False
+
+        # 触发阈值自动放宽 0.65 -> 0.55 -> 0.45
+        r3 = _mcp_rpc(
+            client,
+            "tools/call",
+            {
+                "name": "search_opportunities",
+                "arguments": {"q": "weak-match-query", "threshold": 0.65},
+            },
+        )
+        d3 = _extract_tool_json(r3.json())
+        assert d3["total"] == 1
+        assert d3["items"][0]["id"] == opp_reseller["id"]
+        assert d3["relaxed_threshold"] is True
+        assert d3["effective_threshold"] == 0.45
+
+
+def test_p2_mark_legacy_unscored_script():
+    from scripts.mark_legacy_unscored import (
+        apply_mark_legacy_unscored,
+        find_legacy_unscored_candidates,
+    )
+
+    repo = InMemoryRepository()
+    legacy_muse = repo.create_opportunity(
+        {
+            "title": "旧版 Muse 默认 70 分未评分",
+            "category": "细分场景工具",
+            "total_score": 70,
+            "scores": {},
+            "target_audience": "待定",
+            "pain_point_summary": "legacy",
+            "monetization_model": "待定",
+            "mvp_action": "mvp",
+            "acquisition_channel": "seo",
+            "risks_and_traps": "none",
+            "tags": ["source:muse"],
+            "core_evidence": "ev",
+            "card_v2_json": None,
+        }
+    )
+    real_70 = repo.create_opportunity(
+        {
+            "title": "真实评分 70 分条目",
+            "category": "细分场景工具",
+            "total_score": 70,
+            "personal_fit_score": 75,
+            "scores": {"cold_start_clarity": 25},
+            "target_audience": "开发者",
+            "pain_point_summary": "scored",
+            "monetization_model": "$19/mo",
+            "mvp_action": "mvp",
+            "acquisition_channel": "seo",
+            "risks_and_traps": "none",
+            "tags": ["source:claude"],
+            "core_evidence": "ev",
+            "card_v2_json": {"evidence_tier": "self_reported_revenue"},
+        }
+    )
+
+    candidates = find_legacy_unscored_candidates(repo)
+    assert [c["id"] for c in candidates] == [legacy_muse["id"]]
+
+    updated = apply_mark_legacy_unscored(repo, [c["id"] for c in candidates])
+    assert len(updated) == 1
+    assert updated[0]["total_score"] == 0
+    assert updated[0]["personal_fit_score"] is None
+    assert "unscored" in updated[0]["tags"]
+    assert repo.get_opportunity_by_id(real_70["id"])["total_score"] == 70
+
+
+@pytest.mark.asyncio
+async def test_llm_client_expand_bilingual_query_and_cache(monkeypatch):
+    from pipeline.llm_client import _BILINGUAL_QUERY_CACHE, LLMClient, is_primarily_non_chinese
+
+    assert is_primarily_non_chinese("reseller photo to listing copy") is True
+    assert is_primarily_non_chinese("二手倒爷批量传图生成文案") is False
+    assert is_primarily_non_chinese("GSC 关键词蚕食诊断") is False
+
+    _BILINGUAL_QUERY_CACHE.clear()
+    client = LLMClient(Settings(gemini_api_key="fake-key", llm_triage_model="gemini-4-hydrogen"))
+    calls = 0
+
+    async def fake_chat_json(**kwargs):
+        nonlocal calls
+        calls += 1
+        return {
+            "zh_query": "PDF 转 Anki 闪卡生成器",
+            "zh_keywords": ["PDF", "Anki", "闪卡", "自动生成"],
+        }
+
+    monkeypatch.setattr(client, "chat_json", fake_chat_json)
+    first = await client.expand_bilingual_query("pdf to anki flashcard generator")
+    second = await client.expand_bilingual_query("PDF to Anki flashcard generator")
+    assert first is not None and "Anki" in first["expanded_text"]
+    assert second == first
+    assert calls == 1

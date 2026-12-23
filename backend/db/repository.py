@@ -343,6 +343,7 @@ def _filter_and_sort_opportunities(
     feedback: str | None = None,
     workflow_stage: str | None = None,
     resonance_only: bool = False,
+    include_unscored: bool = True,
     query: str | None = None,
     sort_by: str = "last_seen_at",
     limit: int = 20,
@@ -352,6 +353,10 @@ def _filter_and_sort_opportunities(
     filtered: list[dict[str, Any]] = []
 
     for opp in rows:
+        if not include_unscored and any(
+            str(t).strip().lower() == "unscored" for t in (opp.get("tags") or [])
+        ):
+            continue
         if min_score is not None and int(opp.get("total_score") or 0) < min_score:
             continue
         if max_score is not None and int(opp.get("total_score") or 0) > max_score:
@@ -702,11 +707,20 @@ class BaseRepository(ABC):
         feedback: str | None = None,
         workflow_stage: str | None = None,
         resonance_only: bool = False,
+        include_unscored: bool = True,
         query: str | None = None,
         sort_by: str = "last_seen_at",
         limit: int = 20,
         offset: int = 0,
     ) -> tuple[list[dict[str, Any]], int]: ...
+
+    @abstractmethod
+    def mark_opportunity_unscored(self, opportunity_id: str) -> dict[str, Any] | None: ...
+
+    @abstractmethod
+    def list_themed_opportunities_with_embeddings(
+        self, *, limit: int = 2000
+    ) -> list[dict[str, Any]]: ...
 
     @abstractmethod
     def update_opportunity_details(
@@ -1817,6 +1831,7 @@ class PostgresRepository(BaseRepository):
         feedback: str | None = None,
         workflow_stage: str | None = None,
         resonance_only: bool = False,
+        include_unscored: bool = True,
         query: str | None = None,
         sort_by: str = "last_seen_at",
         limit: int = 20,
@@ -1825,6 +1840,10 @@ class PostgresRepository(BaseRepository):
         conditions: list[str] = []
         params: list[Any] = []
 
+        if not include_unscored:
+            conditions.append(
+                "NOT EXISTS (SELECT 1 FROM unnest(COALESCE(tags, '{}'::text[])) AS t WHERE lower(t) = 'unscored')"
+            )
         if min_score is not None:
             conditions.append("total_score >= %s")
             params.append(min_score)
@@ -3113,6 +3132,59 @@ class PostgresRepository(BaseRepository):
                 row = conn.execute(sql, (status, proposal_id)).fetchone()
         return _normalize_pg_row(row) if row else None
 
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def mark_opportunity_unscored(self, opportunity_id: str) -> dict[str, Any] | None:
+        select_sql = "SELECT tags FROM public.opportunities WHERE id = %s::uuid FOR UPDATE"
+        update_sql = """
+            UPDATE public.opportunities
+            SET total_score = 0,
+                personal_fit_score = NULL,
+                tags = %s::text[]
+            WHERE id = %s::uuid
+            RETURNING *
+        """
+        with self.pool.connection() as conn:
+            with conn.transaction():
+                existing = conn.execute(select_sql, (opportunity_id,)).fetchone()
+                if not existing:
+                    return None
+                tags = [str(t) for t in (existing.get("tags") or []) if str(t).strip()]
+                if not any(t.strip().lower() == "unscored" for t in tags):
+                    tags.append("unscored")
+                row = conn.execute(update_sql, (tags, opportunity_id)).fetchone()
+        return _normalize_pg_row(row) if row else None
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def list_themed_opportunities_with_embeddings(
+        self, *, limit: int = 2000
+    ) -> list[dict[str, Any]]:
+        sql = """
+            SELECT *, embedding::text AS embedding_text
+            FROM public.opportunities
+            WHERE theme_id IS NOT NULL
+            ORDER BY last_seen_at DESC
+            LIMIT %s
+        """
+        with self.pool.connection() as conn:
+            rows = conn.execute(sql, (max(1, int(limit)),)).fetchall()
+        results: list[dict[str, Any]] = []
+        for raw in rows:
+            norm = _normalize_pg_row(raw)
+            emb_text = norm.pop("embedding_text", None)
+            norm["embedding"] = _parse_pgvector_text(emb_text)
+            results.append(norm)
+        return results
+
 
 class SupabaseRepository(BaseRepository):
     """基于 Supabase (PostgreSQL + pgvector) 的持久化仓库。"""
@@ -4084,6 +4156,7 @@ class SupabaseRepository(BaseRepository):
         feedback: str | None = None,
         workflow_stage: str | None = None,
         resonance_only: bool = False,
+        include_unscored: bool = True,
         query: str | None = None,
         sort_by: str = "last_seen_at",
         limit: int = 20,
@@ -4132,6 +4205,7 @@ class SupabaseRepository(BaseRepository):
             feedback=feedback,
             workflow_stage=workflow_stage,
             resonance_only=resonance_only,
+            include_unscored=include_unscored,
             query=query,
             sort_by=sort_by,
             limit=limit,
@@ -5364,6 +5438,52 @@ class SupabaseRepository(BaseRepository):
         rows = resp.data or []
         return rows[0] if rows else None
 
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def mark_opportunity_unscored(self, opportunity_id: str) -> dict[str, Any] | None:
+        existing = self.get_opportunity_by_id(opportunity_id)
+        if not existing:
+            return None
+        tags = [str(t) for t in (existing.get("tags") or []) if str(t).strip()]
+        if not any(t.strip().lower() == "unscored" for t in tags):
+            tags.append("unscored")
+        resp = (
+            self.client.table("opportunities")
+            .update({"total_score": 0, "personal_fit_score": None, "tags": tags})
+            .eq("id", opportunity_id)
+            .execute()
+        )
+        rows = resp.data or []
+        return _strip_embedding(rows[0]) if rows else None
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def list_themed_opportunities_with_embeddings(
+        self, *, limit: int = 2000
+    ) -> list[dict[str, Any]]:
+        resp = (
+            self.client.table("opportunities")
+            .select("*")
+            .not_.is_("theme_id", "null")
+            .order("last_seen_at", desc=True)
+            .limit(max(1, int(limit)))
+            .execute()
+        )
+        results: list[dict[str, Any]] = []
+        for raw in resp.data or []:
+            row = dict(raw)
+            row["embedding"] = _parse_pgvector_text(row.get("embedding"))
+            results.append(row)
+        return results
+
 
 class InMemoryRepository(BaseRepository):
     """内存仓库：用于 --dry-run 本地调试与单元测试，无需外部数据库。"""
@@ -5805,6 +5925,7 @@ class InMemoryRepository(BaseRepository):
         feedback: str | None = None,
         workflow_stage: str | None = None,
         resonance_only: bool = False,
+        include_unscored: bool = True,
         query: str | None = None,
         sort_by: str = "last_seen_at",
         limit: int = 20,
@@ -5824,6 +5945,7 @@ class InMemoryRepository(BaseRepository):
             feedback=feedback,
             workflow_stage=workflow_stage,
             resonance_only=resonance_only,
+            include_unscored=include_unscored,
             query=query,
             sort_by=sort_by,
             limit=limit,
@@ -6452,6 +6574,25 @@ class InMemoryRepository(BaseRepository):
         prop["status"] = status
         prop["resolved_at"] = _iso_now()
         return dict(prop)
+
+    def mark_opportunity_unscored(self, opportunity_id: str) -> dict[str, Any] | None:
+        opp = self.opportunities.get(opportunity_id)
+        if not opp:
+            return None
+        tags = [str(t) for t in (opp.get("tags") or []) if str(t).strip()]
+        if not any(t.strip().lower() == "unscored" for t in tags):
+            tags.append("unscored")
+        opp["total_score"] = 0
+        opp["personal_fit_score"] = None
+        opp["tags"] = tags
+        return _strip_embedding(opp)
+
+    def list_themed_opportunities_with_embeddings(
+        self, *, limit: int = 2000
+    ) -> list[dict[str, Any]]:
+        items = [dict(o) for o in self.opportunities.values() if o.get("theme_id")]
+        items.sort(key=lambda o: str(o.get("last_seen_at") or ""), reverse=True)
+        return items[: max(1, int(limit))]
 
 
 def create_repository(settings: Settings, dry_run: bool = False) -> BaseRepository:

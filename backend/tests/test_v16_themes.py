@@ -256,3 +256,61 @@ def test_notifier_renders_theme_alerts() -> None:
 
     fs = build_theme_alerts_feishu(alerts)
     assert "Shopify 批量发票导出痛点" in str(fs)
+
+
+def test_theme_clustering_guards_unrelated_and_missing_embedding() -> None:
+    repo = InMemoryRepository()
+    settings = Settings(theme_similarity_threshold=0.80)
+
+    # 1. 已有主题 A（向量 [1, 0, 0]）
+    opp_a = repo.create_opportunity(
+        {**_make_opp_payload("把博客变成短视频", "reddit"), "category": "内容增长工具"}
+    )
+    sync_themes_for_opportunities([opp_a], [], {opp_a["id"]: [1.0, 0.0, 0.0]}, repo, settings)
+    theme_a_id = opp_a["theme_id"]
+    assert theme_a_id is not None
+
+    # 2. 低相似度无关机会（sim < 0.75）-> 必须新建独立主题，不得硬塞进主题 A
+    opp_unrelated = repo.create_opportunity(
+        {**_make_opp_payload("GSC 关键词蚕食诊断", "reddit"), "category": "SEO 工具"}
+    )
+    sync_themes_for_opportunities(
+        [opp_unrelated], [], {opp_unrelated["id"]: [0.3, 0.95, 0.0]}, repo, settings
+    )
+    assert opp_unrelated["theme_id"] is not None
+    assert opp_unrelated["theme_id"] != theme_a_id
+
+    # 3. 跨分类且相似度处于 0.80..0.84（低于 base + 0.05 = 0.85）-> 也不得强行合并
+    opp_cross_cat = repo.create_opportunity(
+        {**_make_opp_payload("跨分类边界测试", "reddit"), "category": "SEO 工具"}
+    )
+    sync_themes_for_opportunities(
+        [opp_cross_cat], [], {opp_cross_cat["id"]: [0.82, 0.572, 0.0]}, repo, settings
+    )
+    assert opp_cross_cat["theme_id"] != theme_a_id
+
+    # 4. 缺失向量 -> 保持 theme_id=None 待人工归集
+    opp_no_emb = repo.create_opportunity(_make_opp_payload("无向量待归集机会", "mcp"))
+    res_no_emb = sync_themes_for_opportunities([opp_no_emb], [], {}, repo, settings)
+    assert opp_no_emb.get("theme_id") is None
+    assert res_no_emb["themes_created"] == 0
+
+
+def test_audit_theme_alignment_read_only() -> None:
+    import asyncio
+    from scripts.audit_theme_alignment import _build_demo_repository, audit_theme_alignment
+
+    repo = _build_demo_repository()
+    before_opps = {oid: o.get("theme_id") for oid, o in repo.opportunities.items()}
+    report = asyncio.run(
+        audit_theme_alignment(repo, llm_client=None, top_n=20, threshold=0.75, use_embeddings_api=False)
+    )
+    assert report["total_themed"] == 3
+    assert report["below_threshold_count"] >= 1
+    worst = report["lowest_items"][0]
+    assert worst["opportunity_title"] == "GSC 关键词蚕食与掉量急救诊断站"
+    assert worst["theme_title"] == "把博客变成短视频"
+    assert worst["suspected_misaligned"] is True
+    # 确认只读，未改动任何 theme_id
+    after_opps = {oid: o.get("theme_id") for oid, o in repo.opportunities.items()}
+    assert before_opps == after_opps

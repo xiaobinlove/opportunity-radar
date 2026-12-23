@@ -10,13 +10,16 @@ from typing import Any, Literal
 from mcp.server.mcpserver import MCPServer
 from mcp.server.streamable_http_manager import StreamableHTTPASGIApp
 from mcp.server.transport_security import TransportSecuritySettings
-from mcp.types import ToolAnnotations
+from mcp.types import CallToolResult, TextContent, ToolAnnotations
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from api.opportunity_service import (
+    MUTATION_SUMMARY_FIELDS,
     create_or_merge_opportunity,
+    is_opportunity_unscored,
     load_founder_profile,
+    semantic_search_opportunities_service,
     serialize_opportunity_detail,
     serialize_opportunity_summary,
     serialize_theme_summary,
@@ -30,6 +33,40 @@ from pipeline.notifier import Notifier
 from pipeline.themes import build_theme_evidence_timeline, compute_theme_metrics
 
 logger = logging.getLogger("opportunity_radar.mcp")
+
+
+def _to_jsonable(obj: Any) -> Any:
+    return json.loads(json.dumps(obj, ensure_ascii=False, default=str))
+
+
+def _build_tool_result(
+    payload: dict[str, Any],
+    summary: str,
+    *,
+    compact: bool = True,
+) -> CallToolResult:
+    """
+    去重构造 CallToolResult：
+    - 默认 compact=true：完整 JSON 仅放 structuredContent，content 仅放一句话人类可读摘要（省约 50% 上下文）。
+    - 若客户端仅读取 content（如旧版适配器）：传 compact=false，仅在 content 返回压缩 JSON，structuredContent 留空（仍不重复）。
+    """
+    clean_payload = _to_jsonable(payload)
+    if compact:
+        return CallToolResult(
+            content=[TextContent(type="text", text=summary)],
+            structured_content=clean_payload,
+            is_error=False,
+        )
+    return CallToolResult(
+        content=[
+            TextContent(
+                type="text",
+                text=json.dumps(clean_payload, ensure_ascii=False, separators=(",", ":")),
+            )
+        ],
+        structured_content=None,
+        is_error=False,
+    )
 
 
 class MCPBearerAuthASGIApp:
@@ -110,11 +147,17 @@ def create_mcp_server(
             "- Call `get_radar_context` (or read `radar://founder-profile`) first to understand the "
             "founder's skills, preferred business models, and hard exclusions.\n"
             "- Use `list_opportunities` for filtered browsing and `search_opportunities` for natural-language "
-            "semantic search; both return compact summaries to save context.\n"
+            "semantic search; both return compact 12-field summaries (with `pain_point_summary` truncated to <=80 chars). "
+            "Pass `fields=[...]` to opt in to extra fields on demand. By default `list_opportunities` excludes "
+            "`unscored` manual drafts; pass `include_unscored=true` to include them.\n"
+            "- Responses are deduplicated by default (`compact=true`): full JSON lives only in `structuredContent` "
+            "and `content` holds a one-line summary. If your client only reads `content` (e.g. legacy Codex / "
+            "Gemini CLI wrappers), pass `compact=false` to receive minified JSON in `content` only.\n"
             "- Use `get_opportunity` for full `card_v2_json`, linked signals, and report summary, and "
             "`get_opportunity_reports` when you need full Deep Dive markdown.\n"
             "- Use `add_opportunity` to save newly discovered opportunities. Only `title` and "
             "`pain_point_summary` are required; pass `source_client` (e.g. 'gemini', 'muse', 'codex', 'claude'). "
+            "Direct writes without a score default to `total_score=0`, `personal_fit_score=null`, and tag `unscored`. "
             "By default it checks the last 90 days for semantically similar opportunities and merges evidence; "
             "set `force_create=true` to force a new card, or `auto_score=true` to run Opportunity Radar's "
             "own Scorer LLM synchronously."
@@ -135,8 +178,10 @@ def create_mcp_server(
     @mcp.tool(
         name="list_opportunities",
         description=(
-            "按多维条件筛选并分页读取机会摘要列表（默认 10 条，上限 50 条）。"
-            "返回精简字段以节省上下文，需要完整 card_v2 或研报请继续调用 get_opportunity。"
+            "按多维条件筛选并分页读取机会精简摘要列表（默认 10 条，上限 50 条，返回 total/limit/offset/has_more）。"
+            "默认仅返回 12 个核心字段（pain_point_summary 截断至 ≤80 字），可用 fields 参数按需索取额外字段；"
+            "默认排除 unscored 未评分条目（include_unscored=true 可包含）。"
+            "默认 compact=true 仅在 structuredContent 返回数据（content 仅一句话摘要）；仅读 content 的客户端请传 compact=false。"
         ),
         annotations=ToolAnnotations(readOnlyHint=True, idempotentHint=True),
     )
@@ -164,6 +209,7 @@ def create_mcp_server(
         ]
         | None = None,
         resonance_only: bool = False,
+        include_unscored: bool = False,
         q: str | None = None,
         sort_by: Literal[
             "last_seen_at",
@@ -175,7 +221,9 @@ def create_mcp_server(
         ] = "last_seen_at",
         limit: int = 10,
         offset: int = 0,
-    ) -> dict[str, Any]:
+        fields: list[str] | None = None,
+        compact: bool = True,
+    ) -> CallToolResult:
         _, repo = get_state_fn()
         safe_limit = max(1, min(int(limit), 50))
         safe_offset = max(0, int(offset))
@@ -193,22 +241,34 @@ def create_mcp_server(
             feedback=feedback,
             workflow_stage=workflow_stage,
             resonance_only=resonance_only,
+            include_unscored=include_unscored,
             query=q,
             sort_by=sort_by,
             limit=safe_limit,
             offset=safe_offset,
         )
-        return {
-            "items": [serialize_opportunity_summary(item) for item in items],
+        serialized = [serialize_opportunity_summary(item, fields=fields) for item in items]
+        has_more = (safe_offset + len(serialized)) < total
+        payload = {
+            "items": serialized,
             "total": total,
             "limit": safe_limit,
             "offset": safe_offset,
+            "has_more": has_more,
         }
+        if serialized:
+            top_score = max(int(item.get("total_score") or 0) for item in serialized)
+            summary = f"返回 {len(serialized)} 条机会（共 {total} 条，has_more={has_more}），当前页最高分 {top_score}。"
+        else:
+            summary = f"未找到符合条件的机会（共 {total} 条）。"
+        return _build_tool_result(payload, summary, compact=compact)
 
     @mcp.tool(
         name="search_opportunities",
         description=(
-            "使用自然语言进行向量语义检索，查找历史上最相关的机会摘要列表（附带 similarity 相似度）。"
+            "使用自然语言进行向量语义检索，查找历史上最相关的机会精简摘要（附带 similarity）。"
+            "自动对英文/非中文查询做轻量中英扩展；若 0 结果会自动将阈值从默认 0.65 放宽至 0.55/0.45 重试并标注 relaxed_threshold=true。"
+            "可用 fields 参数索取额外字段；默认 compact=true 仅在 structuredContent 返回数据（仅读 content 的客户端请传 compact=false）。"
         ),
         annotations=ToolAnnotations(readOnlyHint=True, idempotentHint=True),
     )
@@ -217,49 +277,42 @@ def create_mcp_server(
         threshold: float = 0.65,
         lookback_days: int = 90,
         limit: int = 10,
-    ) -> dict[str, Any]:
-        query = (q or "").strip()
-        if not query:
-            raise ValueError("q must be a non-empty search query")
+        fields: list[str] | None = None,
+        compact: bool = True,
+    ) -> CallToolResult:
         cfg, repo = get_state_fn()
-        safe_threshold = max(0.1, min(float(threshold), 0.99))
-        safe_days = max(1, min(int(lookback_days), 365))
-        safe_limit = max(1, min(int(limit), 30))
-
-        llm = _build_llm(cfg)
-        embedding = await llm.embed(query)
-        matches = await asyncio.to_thread(
-            repo.match_similar_opportunities,
-            query_embedding=embedding,
-            match_threshold=safe_threshold,
-            lookback_days=safe_days,
-            match_count=safe_limit,
+        payload = await semantic_search_opportunities_service(
+            query=q,
+            repository=repo,
+            settings=cfg,
+            llm_client=_build_llm(cfg),
+            threshold=threshold,
+            lookback_days=lookback_days,
+            limit=limit,
+            fields=fields,
+            compact_summary=True,
         )
-
-        def _hydrate(match_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-            hydrated: list[dict[str, Any]] = []
-            for m in match_rows:
-                opp = repo.get_opportunity_by_id(str(m["id"]))
-                if opp:
-                    hydrated.append(
-                        serialize_opportunity_summary(
-                            {**opp, "similarity": float(m.get("similarity") or 0.0)}
-                        )
-                    )
-            return hydrated
-
-        items = await asyncio.to_thread(_hydrate, matches)
-        return {"query": query, "items": items, "total": len(items)}
+        parts = [f"语义检索命中 {payload['total']} 条机会"]
+        if payload.get("relaxed_threshold"):
+            parts.append(f"已放宽阈值至 {payload.get('effective_threshold')}")
+        if payload.get("expanded_query"):
+            parts.append("已启用中英双语扩展")
+        summary = "，".join(parts) + "。"
+        return _build_tool_result(payload, summary, compact=compact)
 
     @mcp.tool(
         name="get_opportunity",
         description=(
             "读取单条机会的完整详情，包括 card_v2_json（竞品/变现/冷启动包）、关联原始信号摘要、"
             "最新 Deep Dive 研报摘要及所属需求主题。"
+            "默认 compact=true 仅在 structuredContent 返回数据（仅读 content 的客户端请传 compact=false）。"
         ),
         annotations=ToolAnnotations(readOnlyHint=True, idempotentHint=True),
     )
-    async def get_opportunity(opportunity_id: str) -> dict[str, Any]:
+    async def get_opportunity(
+        opportunity_id: str,
+        compact: bool = True,
+    ) -> CallToolResult:
         oid = (opportunity_id or "").strip()
         if not oid:
             raise ValueError("opportunity_id is required")
@@ -286,14 +339,24 @@ def create_mcp_server(
         detail = await asyncio.to_thread(_fetch)
         if detail is None:
             raise ValueError(f"Opportunity not found: {oid}")
-        return detail
+        summary = (
+            f"机会详情：{detail.get('title')}（总分 {detail.get('total_score')}，"
+            f"关联信号 {len(detail.get('linked_signals') or [])} 条）。"
+        )
+        return _build_tool_result(detail, summary, compact=compact)
 
     @mcp.tool(
         name="get_opportunity_reports",
-        description="按需读取某条机会的历次 Deep Dive 联网深挖研报全文与版本列表。",
+        description=(
+            "按需读取某条机会的历次 Deep Dive 联网深挖研报全文与版本列表。"
+            "默认 compact=true 仅在 structuredContent 返回数据（仅读 content 的客户端请传 compact=false）。"
+        ),
         annotations=ToolAnnotations(readOnlyHint=True, idempotentHint=True),
     )
-    async def get_opportunity_reports(opportunity_id: str) -> dict[str, Any]:
+    async def get_opportunity_reports(
+        opportunity_id: str,
+        compact: bool = True,
+    ) -> CallToolResult:
         oid = (opportunity_id or "").strip()
         if not oid:
             raise ValueError("opportunity_id is required")
@@ -315,11 +378,15 @@ def create_mcp_server(
         payload = await asyncio.to_thread(_fetch)
         if payload is None:
             raise ValueError(f"Opportunity not found: {oid}")
-        return payload
+        summary = f"返回 {payload['total']} 份 Deep Dive 研报（{payload.get('title')}）。"
+        return _build_tool_result(payload, summary, compact=compact)
 
     @mcp.tool(
         name="list_themes",
-        description="按状态、Watchlist 关注、分类或关键词查询需求主题聚类摘要列表。",
+        description=(
+            "按状态、Watchlist 关注、分类或关键词查询需求主题聚类摘要列表（返回 total/limit/offset/has_more）。"
+            "默认 compact=true 仅在 structuredContent 返回数据（仅读 content 的客户端请传 compact=false）。"
+        ),
         annotations=ToolAnnotations(readOnlyHint=True, idempotentHint=True),
     )
     async def list_themes(
@@ -332,7 +399,8 @@ def create_mcp_server(
         ] = "theme_score",
         limit: int = 20,
         offset: int = 0,
-    ) -> dict[str, Any]:
+        compact: bool = True,
+    ) -> CallToolResult:
         _, repo = get_state_fn()
         safe_limit = max(1, min(int(limit), 50))
         safe_offset = max(0, int(offset))
@@ -346,19 +414,30 @@ def create_mcp_server(
             limit=safe_limit,
             offset=safe_offset,
         )
-        return {
-            "items": [serialize_theme_summary(t) for t in items],
+        serialized = [serialize_theme_summary(t) for t in items]
+        has_more = (safe_offset + len(serialized)) < total
+        payload = {
+            "items": serialized,
             "total": total,
             "limit": safe_limit,
             "offset": safe_offset,
+            "has_more": has_more,
         }
+        summary = f"返回 {len(serialized)} 个需求主题（共 {total} 个，has_more={has_more}）。"
+        return _build_tool_result(payload, summary, compact=compact)
 
     @mcp.tool(
         name="get_theme",
-        description="读取单个需求主题详情、4 维证据分拆解、关联机会摘要与跨源证据时间线。",
+        description=(
+            "读取单个需求主题详情、4 维证据分拆解、关联机会摘要与跨源证据时间线。"
+            "默认 compact=true 仅在 structuredContent 返回数据（仅读 content 的客户端请传 compact=false）。"
+        ),
         annotations=ToolAnnotations(readOnlyHint=True, idempotentHint=True),
     )
-    async def get_theme(theme_id: str) -> dict[str, Any]:
+    async def get_theme(
+        theme_id: str,
+        compact: bool = True,
+    ) -> CallToolResult:
         tid = (theme_id or "").strip()
         if not tid:
             raise ValueError("theme_id is required")
@@ -383,17 +462,25 @@ def create_mcp_server(
         detail = await asyncio.to_thread(_fetch)
         if detail is None:
             raise ValueError(f"Problem theme not found: {tid}")
-        return detail
+        summary = (
+            f"主题详情：{detail.get('title')}（主题分 {detail.get('theme_score')}，"
+            f"关联机会 {len(detail.get('opportunities') or [])} 条）。"
+        )
+        return _build_tool_result(detail, summary, compact=compact)
 
     @mcp.tool(
         name="get_radar_context",
         description=(
             "获取创始人画像（技能栈/渠道/时间预算/目标 MRR/硬排斥项）、历史偏好画像与近 N 天雷达概览，"
             "帮助外部 Agent 在检索或添加机会前先对齐选品口径。"
+            "默认 compact=true 仅在 structuredContent 返回数据（仅读 content 的客户端请传 compact=false）。"
         ),
         annotations=ToolAnnotations(readOnlyHint=True, idempotentHint=True),
     )
-    async def get_radar_context(days: int = 7) -> dict[str, Any]:
+    async def get_radar_context(
+        days: int = 7,
+        compact: bool = True,
+    ) -> CallToolResult:
         _, repo = get_state_fn()
         safe_days = max(1, min(int(days), 90))
 
@@ -417,15 +504,20 @@ def create_mcp_server(
                 "top_themes": [serialize_theme_summary(t) for t in themes],
             }
 
-        return await asyncio.to_thread(_fetch)
+        payload = await asyncio.to_thread(_fetch)
+        total_opps = payload["dashboard_summary"].get("total_opportunities") or 0
+        summary = f"已加载创始人画像与近 {safe_days} 天雷达概览（共 {total_opps} 条机会）。"
+        return _build_tool_result(payload, summary, compact=compact)
 
     @mcp.tool(
         name="add_opportunity",
         description=(
             "向 Opportunity Radar 添加一条新商业机会（默认低门槛直写：仅 title 与 pain_point_summary 必填，"
-            "未传分数时默认 70 分、unreviewed，自动加 source:<client> 标签、计算向量并归入主题）。"
+            "未传分数时默认 total_score=0、personal_fit_score=null 并打 unscored 标签，避免污染高分榜；"
+            "自动加 source:<client> 标签、计算向量并归入主题）。"
             "入库前会自动回溯近 90 天做语义查重，命中高相似旧机会时自动合并证据并让 mention_count +1；"
             "传 force_create=true 可强制新建，传 auto_score=true 可同步调用系统 Scorer LLM 同口径打分。"
+            "默认 compact=true 仅在 structuredContent 返回数据（仅读 content 的客户端请传 compact=false）。"
         ),
         annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False),
     )
@@ -465,7 +557,8 @@ def create_mcp_server(
         force_create: bool = False,
         notify_telegram: bool = False,
         dedup_lookback_days: int | None = None,
-    ) -> dict[str, Any]:
+        compact: bool = True,
+    ) -> CallToolResult:
         cfg, repo = get_state_fn()
         payload = OpportunityCreateRequest(
             title=title,
@@ -502,16 +595,27 @@ def create_mcp_server(
             notifier=_build_notifier(cfg),
         )
         opp = result.get("opportunity")
-        return {
+        out = {
             **result,
-            "opportunity": serialize_opportunity_summary(opp) if opp else None,
+            "opportunity": (
+                serialize_opportunity_summary(opp, fields=MUTATION_SUMMARY_FIELDS)
+                if opp
+                else None
+            ),
         }
+        action_label = "已合并" if result.get("action") == "merged" else "已创建"
+        opp_title = (opp or {}).get("title") or title
+        opp_score = (opp or {}).get("total_score")
+        unscored_flag = is_opportunity_unscored(opp) if opp else False
+        summary = f"{action_label}机会：{opp_title}（total_score={opp_score}，unscored={unscored_flag}）。"
+        return _build_tool_result(out, summary, compact=compact)
 
     @mcp.tool(
         name="update_opportunity",
         description=(
             "轻量更新已有机会的人工流转状态：收藏/毙掉（user_feedback）、工作流阶段（workflow_stage）、"
             "备注（user_notes）、原因标签（feedback_tags）、验证结果（validation_outcome）或公开状态（is_public）。"
+            "默认 compact=true 仅在 structuredContent 返回数据（仅读 content 的客户端请传 compact=false）。"
         ),
         annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True),
     )
@@ -529,7 +633,8 @@ def create_mcp_server(
         ]
         | None = None,
         is_public: bool | None = None,
-    ) -> dict[str, Any]:
+        compact: bool = True,
+    ) -> CallToolResult:
         oid = (opportunity_id or "").strip()
         if not oid:
             raise ValueError("opportunity_id is required")
@@ -558,13 +663,20 @@ def create_mcp_server(
         if updated is None:
             raise ValueError(f"Opportunity not found: {oid}")
         cleaned = strip_embedding(updated) or {}
-        return {
+        out = {
             "updated": True,
-            "opportunity": serialize_opportunity_summary(cleaned),
+            "opportunity": serialize_opportunity_summary(
+                cleaned, fields=MUTATION_SUMMARY_FIELDS
+            ),
             "user_notes": cleaned.get("user_notes"),
             "feedback_tags": cleaned.get("feedback_tags") or [],
             "is_public": bool(cleaned.get("is_public")),
         }
+        summary = (
+            f"已更新机会 {oid}（feedback={cleaned.get('user_feedback')}，"
+            f"stage={cleaned.get('workflow_stage')}）。"
+        )
+        return _build_tool_result(out, summary, compact=compact)
 
     @mcp.resource(
         "radar://founder-profile",
