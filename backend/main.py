@@ -803,6 +803,7 @@ async def run_pipeline(
                     }
                 )
             opp_embeddings: dict[str, list[float]] = {}
+            opp_title_embeddings: dict[str, list[float]] = {}
             enrichment_costs: list[float] = []
             enrichment_telemetry: dict[str, Any] = {}
             created_opps, _ = await run_deep_scoring(
@@ -811,6 +812,7 @@ async def run_pipeline(
                 llm_client,
                 settings,
                 embeddings_out=opp_embeddings,
+                title_embeddings_out=opp_title_embeddings,
                 enrichment_cost_out=enrichment_costs,
                 enrichment_telemetry_out=enrichment_telemetry,
             )
@@ -843,13 +845,12 @@ async def run_pipeline(
                         "余额耗尽后系统会自动触发 fail-closed 保守封顶（冷启动 ≤ 18/35），请提前充值或按需在 /sources 关闭开关。",
                     )
 
-            # 阶段 2.5：需求主题聚类挂载与加速/首现提醒计算（使用 title+summary 锚定向量）
+            # 阶段 2.5：需求主题聚类挂载与加速/首现提醒计算（复用入库时生成的 title+summary 统一向量载体）
             if created_opps or merged_opp_ids:
                 try:
-                    opp_title_embeddings: dict[str, list[float]] = {}
                     for opp in created_opps:
                         oid = str(opp.get("id") or "")
-                        if not oid or oid not in opp_embeddings:
+                        if not oid or oid in opp_title_embeddings or oid not in opp_embeddings:
                             continue
                         anchor_text = build_theme_anchor_text(
                             str(opp.get("title") or ""),

@@ -134,7 +134,7 @@ def _normalize_pg_row(row: dict[str, Any] | None) -> dict[str, Any]:
         return {}
     normalized: dict[str, Any] = {}
     for k, v in row.items():
-        if k == "embedding":
+        if k in ("embedding", "embedding_text", "title_embedding", "title_embedding_text"):
             continue
         if isinstance(v, uuid.UUID):
             normalized[k] = str(v)
@@ -150,7 +150,11 @@ def _normalize_pg_row(row: dict[str, Any] | None) -> dict[str, Any]:
 def _strip_embedding(row: dict[str, Any] | None) -> dict[str, Any]:
     if not row:
         return {}
-    return {k: v for k, v in row.items() if k != "embedding"}
+    return {
+        k: v
+        for k, v in row.items()
+        if k not in ("embedding", "embedding_text", "title_embedding", "title_embedding_text")
+    }
 
 
 def _strip_theme_embedding(row: dict[str, Any] | None) -> dict[str, Any]:
@@ -735,6 +739,16 @@ class BaseRepository(ABC):
     @abstractmethod
     def list_all_opportunities_with_embeddings(
         self, *, limit: int = 5000
+    ) -> list[dict[str, Any]]: ...
+
+    @abstractmethod
+    def update_opportunity_title_embedding(
+        self, opportunity_id: str, title_embedding: list[float]
+    ) -> bool: ...
+
+    @abstractmethod
+    def list_opportunities_missing_title_embedding(
+        self, *, limit: int = 500
     ) -> list[dict[str, Any]]: ...
 
     @abstractmethod
@@ -1519,12 +1533,35 @@ class PostgresRepository(BaseRepository):
 
         embedding = opportunity_data.get("embedding")
         vec_literal = format_pgvector(embedding) if embedding else None
+        title_embedding = opportunity_data.get("title_embedding")
+        title_vec_literal = format_pgvector(title_embedding) if title_embedding else None
         fit_breakdown = opportunity_data.get("personal_fit_breakdown")
         fit_score = opportunity_data.get("personal_fit_score")
         enrichment_data = opportunity_data.get("enrichment_json")
         opportunity_track = opportunity_data.get("opportunity_track")
         opportunity_kind = str(opportunity_data.get("opportunity_kind") or "tool_product")
         card_v2_data = opportunity_data.get("card_v2_json")
+        sql_v25 = """
+            INSERT INTO public.opportunities (
+                title, category, total_score, scores, target_audience,
+                pain_point_summary, monetization_model, mvp_action,
+                acquisition_channel, risks_and_traps, tags, core_evidence,
+                evidence_urls, source_platforms, mention_count, embedding,
+                personal_fit_score, personal_fit_breakdown, personal_fit_reason, quadrant,
+                enrichment_json, opportunity_track, card_v2_json, opportunity_kind,
+                title_embedding
+            )
+            VALUES (
+                %s, %s, %s, %s, %s,
+                %s, %s, %s,
+                %s, %s, %s, %s,
+                %s, %s, %s, %s::vector,
+                %s, %s, %s, %s,
+                %s, %s, %s, %s,
+                %s::vector
+            )
+            RETURNING *
+        """
         sql_v23 = """
             INSERT INTO public.opportunities (
                 title, category, total_score, scores, target_audience,
@@ -1620,13 +1657,34 @@ class PostgresRepository(BaseRepository):
             *v20_params,
             opportunity_kind,
         )
+        v25_params = (
+            *v23_params,
+            title_vec_literal,
+        )
         try:
             with self.pool.connection() as conn:
                 with conn.transaction():
-                    row = conn.execute(sql_v23, v23_params).fetchone()
+                    row = conn.execute(sql_v25, v25_params).fetchone()
             return _normalize_pg_row(row)
-        except Exception as exc:
-            err_str = str(exc)
+        except Exception as exc_v25:
+            err_v25 = str(exc_v25)
+            if (
+                "title_embedding" not in err_v25
+                and "personal_fit" not in err_v25
+                and "quadrant" not in err_v25
+                and "enrichment_json" not in err_v25
+                and "opportunity_track" not in err_v25
+                and "card_v2_json" not in err_v25
+                and "opportunity_kind" not in err_v25
+            ):
+                raise
+            try:
+                with self.pool.connection() as conn:
+                    with conn.transaction():
+                        row = conn.execute(sql_v23, v23_params).fetchone()
+                return _normalize_pg_row(row)
+            except Exception as exc:
+                err_str = str(exc)
             if (
                 "personal_fit" not in err_str
                 and "quadrant" not in err_str
@@ -2359,7 +2417,17 @@ class PostgresRepository(BaseRepository):
         opportunity_ids: list[str] | None = None,
     ) -> list[dict[str, Any]]:
         if opportunity_ids:
-            sql = """
+            sql_v25 = """
+                SELECT *, embedding::text AS embedding_text, title_embedding::text AS title_embedding_text
+                FROM public.opportunities
+                WHERE id = ANY(%s::uuid[])
+                ORDER BY
+                    CASE WHEN user_feedback = 'starred' THEN 0 ELSE 1 END,
+                    total_score DESC,
+                    last_seen_at DESC
+                LIMIT %s
+            """
+            sql_legacy = """
                 SELECT *, embedding::text AS embedding_text
                 FROM public.opportunities
                 WHERE id = ANY(%s::uuid[])
@@ -2371,7 +2439,18 @@ class PostgresRepository(BaseRepository):
             """
             params: tuple[Any, ...] = (list(opportunity_ids), limit)
         else:
-            sql = """
+            sql_v25 = """
+                SELECT *, embedding::text AS embedding_text, title_embedding::text AS title_embedding_text
+                FROM public.opportunities
+                WHERE last_seen_at >= now() - make_interval(days => %s)
+                  AND coalesce(user_feedback, 'unreviewed') <> 'dismissed'
+                ORDER BY
+                    CASE WHEN user_feedback = 'starred' THEN 0 ELSE 1 END,
+                    total_score DESC,
+                    last_seen_at DESC
+                LIMIT %s
+            """
+            sql_legacy = """
                 SELECT *, embedding::text AS embedding_text
                 FROM public.opportunities
                 WHERE last_seen_at >= now() - make_interval(days => %s)
@@ -2385,12 +2464,19 @@ class PostgresRepository(BaseRepository):
             params = (max(1, int(days)), limit)
 
         with self.pool.connection() as conn:
-            rows = conn.execute(sql, params).fetchall()
+            try:
+                rows = conn.execute(sql_v25, params).fetchall()
+            except Exception as inner_exc:
+                if "title_embedding" not in str(inner_exc):
+                    raise
+                rows = conn.execute(sql_legacy, params).fetchall()
         results: list[dict[str, Any]] = []
         for raw in rows:
+            emb_text = raw.get("embedding_text")
+            title_emb_text = raw.get("title_embedding_text")
             norm = _normalize_pg_row(raw)
-            emb_text = norm.pop("embedding_text", None)
             norm["embedding"] = _parse_pgvector_text(emb_text)
+            norm["title_embedding"] = _parse_pgvector_text(title_emb_text)
             results.append(norm)
         return results
 
@@ -3291,7 +3377,14 @@ class PostgresRepository(BaseRepository):
     def list_themed_opportunities_with_embeddings(
         self, *, limit: int = 2000
     ) -> list[dict[str, Any]]:
-        sql = """
+        sql_v25 = """
+            SELECT *, embedding::text AS embedding_text, title_embedding::text AS title_embedding_text
+            FROM public.opportunities
+            WHERE theme_id IS NOT NULL
+            ORDER BY last_seen_at DESC
+            LIMIT %s
+        """
+        sql_legacy = """
             SELECT *, embedding::text AS embedding_text
             FROM public.opportunities
             WHERE theme_id IS NOT NULL
@@ -3299,12 +3392,19 @@ class PostgresRepository(BaseRepository):
             LIMIT %s
         """
         with self.pool.connection() as conn:
-            rows = conn.execute(sql, (max(1, int(limit)),)).fetchall()
+            try:
+                rows = conn.execute(sql_v25, (max(1, int(limit)),)).fetchall()
+            except Exception as inner_exc:
+                if "title_embedding" not in str(inner_exc):
+                    raise
+                rows = conn.execute(sql_legacy, (max(1, int(limit)),)).fetchall()
         results: list[dict[str, Any]] = []
         for raw in rows:
+            emb_text = raw.get("embedding_text")
+            title_emb_text = raw.get("title_embedding_text")
             norm = _normalize_pg_row(raw)
-            emb_text = norm.pop("embedding_text", None)
             norm["embedding"] = _parse_pgvector_text(emb_text)
+            norm["title_embedding"] = _parse_pgvector_text(title_emb_text)
             results.append(norm)
         return results
 
@@ -3317,21 +3417,75 @@ class PostgresRepository(BaseRepository):
     def list_all_opportunities_with_embeddings(
         self, *, limit: int = 5000
     ) -> list[dict[str, Any]]:
-        sql = """
+        sql_v25 = """
+            SELECT *, embedding::text AS embedding_text, title_embedding::text AS title_embedding_text
+            FROM public.opportunities
+            ORDER BY first_seen_at ASC, last_seen_at ASC
+            LIMIT %s
+        """
+        sql_legacy = """
             SELECT *, embedding::text AS embedding_text
             FROM public.opportunities
             ORDER BY first_seen_at ASC, last_seen_at ASC
             LIMIT %s
         """
         with self.pool.connection() as conn:
-            rows = conn.execute(sql, (max(1, int(limit)),)).fetchall()
+            try:
+                rows = conn.execute(sql_v25, (max(1, int(limit)),)).fetchall()
+            except Exception as inner_exc:
+                if "title_embedding" not in str(inner_exc):
+                    raise
+                rows = conn.execute(sql_legacy, (max(1, int(limit)),)).fetchall()
         results: list[dict[str, Any]] = []
         for raw in rows:
+            emb_text = raw.get("embedding_text")
+            title_emb_text = raw.get("title_embedding_text")
             norm = _normalize_pg_row(raw)
-            emb_text = norm.pop("embedding_text", None)
             norm["embedding"] = _parse_pgvector_text(emb_text)
+            norm["title_embedding"] = _parse_pgvector_text(title_emb_text)
             results.append(norm)
         return results
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def update_opportunity_title_embedding(
+        self, opportunity_id: str, title_embedding: list[float]
+    ) -> bool:
+        if not opportunity_id or not title_embedding:
+            return False
+        sql = """
+            UPDATE public.opportunities
+            SET title_embedding = %s::vector
+            WHERE id = %s::uuid
+        """
+        with self.pool.connection() as conn:
+            with conn.transaction():
+                cur = conn.execute(sql, (format_pgvector(title_embedding), opportunity_id))
+                return cur.rowcount > 0
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def list_opportunities_missing_title_embedding(
+        self, *, limit: int = 500
+    ) -> list[dict[str, Any]]:
+        sql = """
+            SELECT id, title, pain_point_summary, category, theme_id, first_seen_at, last_seen_at
+            FROM public.opportunities
+            WHERE title_embedding IS NULL
+            ORDER BY first_seen_at ASC, last_seen_at ASC
+            LIMIT %s
+        """
+        with self.pool.connection() as conn:
+            rows = conn.execute(sql, (max(1, int(limit)),)).fetchall()
+        return [_normalize_pg_row(r) for r in rows]
 
 
 class SupabaseRepository(BaseRepository):
@@ -5045,6 +5199,7 @@ class SupabaseRepository(BaseRepository):
                 continue
             item = dict(row)
             item["embedding"] = _parse_pgvector_text(item.get("embedding"))
+            item["title_embedding"] = _parse_pgvector_text(item.get("title_embedding"))
             results.append(item)
         results.sort(
             key=lambda r: (
@@ -5643,6 +5798,7 @@ class SupabaseRepository(BaseRepository):
         for raw in resp.data or []:
             row = dict(raw)
             row["embedding"] = _parse_pgvector_text(row.get("embedding"))
+            row["title_embedding"] = _parse_pgvector_text(row.get("title_embedding"))
             results.append(row)
         return results
 
@@ -5666,8 +5822,47 @@ class SupabaseRepository(BaseRepository):
         for raw in resp.data or []:
             row = dict(raw)
             row["embedding"] = _parse_pgvector_text(row.get("embedding"))
+            row["title_embedding"] = _parse_pgvector_text(row.get("title_embedding"))
             results.append(row)
         return results
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def update_opportunity_title_embedding(
+        self, opportunity_id: str, title_embedding: list[float]
+    ) -> bool:
+        if not opportunity_id or not title_embedding:
+            return False
+        resp = (
+            self.client.table("opportunities")
+            .update({"title_embedding": title_embedding})
+            .eq("id", opportunity_id)
+            .execute()
+        )
+        return bool(resp.data)
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    )
+    def list_opportunities_missing_title_embedding(
+        self, *, limit: int = 500
+    ) -> list[dict[str, Any]]:
+        resp = (
+            self.client.table("opportunities")
+            .select("id, title, pain_point_summary, category, theme_id, first_seen_at, last_seen_at")
+            .is_("title_embedding", "null")
+            .order("first_seen_at", desc=False)
+            .limit(max(1, int(limit)))
+            .execute()
+        )
+        return list(resp.data or [])
 
 
 class InMemoryRepository(BaseRepository):
@@ -5995,6 +6190,7 @@ class InMemoryRepository(BaseRepository):
             "personal_fit_reason": None,
             "quadrant": None,
             "theme_id": None,
+            "title_embedding": None,
             "enrichment_json": None,
             "opportunity_kind": "tool_product",
             "opportunity_track": None,
@@ -6795,6 +6991,31 @@ class InMemoryRepository(BaseRepository):
         self, *, limit: int = 5000
     ) -> list[dict[str, Any]]:
         items = [dict(o) for o in self.opportunities.values()]
+        items.sort(
+            key=lambda o: (
+                str(o.get("first_seen_at") or ""),
+                str(o.get("last_seen_at") or ""),
+            )
+        )
+        return items[: max(1, int(limit))]
+
+    def update_opportunity_title_embedding(
+        self, opportunity_id: str, title_embedding: list[float]
+    ) -> bool:
+        opp = self.opportunities.get(opportunity_id)
+        if not opp or not title_embedding:
+            return False
+        opp["title_embedding"] = list(title_embedding)
+        return True
+
+    def list_opportunities_missing_title_embedding(
+        self, *, limit: int = 500
+    ) -> list[dict[str, Any]]:
+        items = [
+            _strip_embedding(o)
+            for o in self.opportunities.values()
+            if not o.get("title_embedding")
+        ]
         items.sort(
             key=lambda o: (
                 str(o.get("first_seen_at") or ""),

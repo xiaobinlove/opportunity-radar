@@ -81,9 +81,15 @@ async def audit_theme_alignment(
 
         theme_title_emb = theme_title_emb_cache[theme_id]
 
-        opp_emb = opp.get("embedding") if isinstance(opp.get("embedding"), list) else None
+        opp_emb = (
+            opp.get("title_embedding")
+            if isinstance(opp.get("title_embedding"), list) and opp.get("title_embedding")
+            else (opp.get("embedding") if isinstance(opp.get("embedding"), list) else None)
+        )
         if opp_emb is None:
-            opp_text = f"{opp.get('title') or ''}\n{opp.get('pain_point_summary') or ''}".strip()
+            opp_text = build_theme_anchor_text(
+                str(opp.get("title") or ""), str(opp.get("pain_point_summary") or "")
+            )
             if use_embeddings_api and llm_client is not None and opp_text:
                 opp_emb = await llm_client.embed(opp_text)
             elif not use_embeddings_api and opp_text:

@@ -981,6 +981,7 @@ async def run_deep_scoring(
     settings: Settings,
     *,
     embeddings_out: dict[str, list[float]] | None = None,
+    title_embeddings_out: dict[str, list[float]] | None = None,
     enable_enrichment: bool | None = None,
     enrichment_cost_out: list[float] | None = None,
     enrichment_telemetry_out: dict[str, Any] | None = None,
@@ -1234,6 +1235,22 @@ async def run_deep_scoring(
                 evidence_urls, platforms, mention_count = _collect_merged_metadata(cand, now_iso)
                 core_evidence = cand.triaged.triage.core_evidence or sig.get("title", "")
 
+                opp_title_emb: list[float] | None = None
+                if isinstance(llm_client, LLMClient) or hasattr(llm_client, "embed"):
+                    anchor_parts = [
+                        p
+                        for p in (
+                            (card.title or "").strip(),
+                            (card.pain_point_summary or "").strip(),
+                        )
+                        if p
+                    ]
+                    if anchor_parts:
+                        try:
+                            opp_title_emb = await llm_client.embed("\n".join(anchor_parts))
+                        except Exception as emb_exc:
+                            logger.debug("生成机会 title_embedding 失败（忽略继续）: %s", emb_exc)
+
                 opp_payload: dict[str, Any] = {
                     "title": card.title,
                     "opportunity_kind": card.opportunity_kind,
@@ -1263,6 +1280,7 @@ async def run_deep_scoring(
                     "source_platforms": platforms,
                     "mention_count": mention_count,
                     "embedding": cand.embedding,
+                    "title_embedding": opp_title_emb,
                 }
                 saved = repository.create_opportunity(opp_payload)
                 repository.mark_signal_scored(
@@ -1283,6 +1301,8 @@ async def run_deep_scoring(
                 created_opportunities.append(saved)
                 if embeddings_out is not None and saved.get("id") and cand.embedding:
                     embeddings_out[str(saved["id"])] = list(cand.embedding)
+                if title_embeddings_out is not None and saved.get("id") and opp_title_emb:
+                    title_embeddings_out[str(saved["id"])] = list(opp_title_emb)
                 logger.info(
                     "阶段 2 深评入库：[%d分] (%s) %s (提及 %d 次)",
                     card.total_score,

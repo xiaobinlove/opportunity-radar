@@ -22,29 +22,45 @@ from pipeline.themes import (
 )
 
 
+def _get_opp_theme_vector(opp: dict[str, Any]) -> tuple[list[float] | None, bool]:
+    """
+    统一向量载体：机会侧严格优先使用 title_embedding（title + pain_point_summary），
+    仅在存量尚未回填时回退至 embedding（core_evidence）并返回 used_fallback=True。
+    """
+    title_emb = opp.get("title_embedding")
+    if isinstance(title_emb, list) and title_emb:
+        return title_emb, False
+    legacy_emb = opp.get("embedding")
+    if isinstance(legacy_emb, list) and legacy_emb:
+        return legacy_emb, True
+    return None, False
+
+
 def _compute_clean_centroid(
     title_emb: list[float] | None,
     seed_members: list[dict[str, Any]],
     *,
     title_threshold: float,
     drift_floor: float,
+    seed_exempt_ids: set[str] | None = None,
 ) -> list[float] | None:
-    """只使用 TitleSim 过线的成员重算主题质心，并受防漂移下限保护。"""
+    """只使用 TitleSim 过线（或 seed_exempt 保留）的成员重算主题质心，并受防漂移下限保护。"""
     if not title_emb:
         return None
+    exempt_set = seed_exempt_ids or set()
     qualified: list[tuple[float, list[float]]] = []
     for opp in seed_members:
-        emb = opp.get("embedding")
-        if not isinstance(emb, list) or len(emb) != len(title_emb):
+        oid = str(opp.get("id") or "")
+        emb, _ = _get_opp_theme_vector(opp)
+        if not emb or len(emb) != len(title_emb):
             continue
         t_sim = _cosine_similarity(emb, title_emb)
-        if t_sim >= title_threshold:
+        if t_sim >= title_threshold or oid in exempt_set:
             qualified.append((t_sim, emb))
 
     if not qualified:
         return list(title_emb)
 
-    # 先按相似度从高到低吸收，确保质心紧贴主题锚点
     qualified.sort(key=lambda pair: pair[0], reverse=True)
     centroid = list(qualified[0][1])
     count = 1
@@ -71,15 +87,17 @@ async def plan_theme_reclustering(
     centroid_threshold: float | None = None,
     drift_floor: float | None = None,
     cross_cat_bonus: float | None = None,
+    seed_exempt_floor: float | None = None,
     use_embeddings_api: bool = True,
     limit: int = 5000,
 ) -> dict[str, Any]:
     """
     只读规划历史主题重聚方案：
-    1. 为每个非归档主题计算/复用 title_embedding（title + summary）。
+    1. 统一使用 title + pain_point_summary 向量载体（opportunities.title_embedding vs problem_themes.title_embedding）。
     2. 先用各主题现有成员中 TitleSim 过线的条目重建干净质心（防漂移上限保护）。
     3. 对所有机会按双门槛（TitleSim + CentSim，含跨分类加成）重新判定归属。
-       任一门槛不过 -> 置空 theme_id=None 待人工归集，绝不硬塞进黑洞主题。
+    4. 种子豁免兜底：同名种子条若差一点未过线但 TitleSim >= seed_exempt_floor（默认 0.68），
+       保留在原主题并标注 seed_exempt=True；低于 0.68 的不豁免，照常吐出并单列供人工复核。
     """
     eff_title_t = (
         float(title_threshold)
@@ -101,6 +119,11 @@ async def plan_theme_reclustering(
         if cross_cat_bonus is not None
         else float(settings.theme_cross_category_bonus)
     )
+    eff_seed_floor = (
+        float(seed_exempt_floor)
+        if seed_exempt_floor is not None
+        else float(settings.theme_seed_exempt_min_title_similarity)
+    )
 
     themes_raw, _ = await asyncio.to_thread(repository.list_problem_themes, limit=1000, offset=0)
     active_themes: dict[str, dict[str, Any]] = {}
@@ -118,10 +141,16 @@ async def plan_theme_reclustering(
         repository.list_all_opportunities_with_embeddings, limit=max(1, int(limit))
     )
     old_members_by_theme: dict[str, list[dict[str, Any]]] = {tid: [] for tid in active_themes}
+    with_title_emb_count = 0
+    missing_title_emb_count = 0
     for opp in all_opps:
         old_tid = str(opp.get("theme_id") or "").strip()
         if old_tid and old_tid in old_members_by_theme:
             old_members_by_theme[old_tid].append(opp)
+        if isinstance(opp.get("title_embedding"), list) and opp.get("title_embedding"):
+            with_title_emb_count += 1
+        else:
+            missing_title_emb_count += 1
 
     # 1. 计算/复用每个主题的 title_embedding 与干净质心
     theme_title_embeddings: dict[str, list[float]] = {}
@@ -154,9 +183,12 @@ async def plan_theme_reclustering(
             if clean_cent:
                 theme_clean_centroids[tid] = clean_cent
 
-    # 2. 按双门槛重新判定所有机会归属
+    # 2. 按统一向量载体 + 双门槛 + seed_exempt 兜底重新判定所有机会归属
     new_members_by_theme: dict[str, list[dict[str, Any]]] = {tid: [] for tid in active_themes}
     changes: list[dict[str, Any]] = []
+    seed_exemptions: list[dict[str, Any]] = []
+    rejected_seeds: list[dict[str, Any]] = []
+    seed_exempt_ids: set[str] = set()
     unassigned_after = 0
 
     for opp in all_opps:
@@ -169,15 +201,17 @@ async def plan_theme_reclustering(
             if (old_tid and old_tid in active_themes)
             else None
         )
-        emb = opp.get("embedding") if isinstance(opp.get("embedding"), list) else None
+        emb, used_fallback = _get_opp_theme_vector(opp)
 
         old_title_sim: float | None = None
         old_cent_sim: float | None = None
         if emb and old_tid and old_tid in theme_title_embeddings:
-            old_title_sim = round(_cosine_similarity(emb, theme_title_embeddings[old_tid]), 4)
-            old_cent = active_themes[old_tid].get("centroid_embedding")
-            if isinstance(old_cent, list) and len(old_cent) == len(emb):
-                old_cent_sim = round(_cosine_similarity(emb, old_cent), 4)
+            t_old = theme_title_embeddings[old_tid]
+            if len(t_old) == len(emb):
+                old_title_sim = round(_cosine_similarity(emb, t_old), 4)
+            c_old = active_themes[old_tid].get("centroid_embedding")
+            if isinstance(c_old, list) and len(c_old) == len(emb):
+                old_cent_sim = round(_cosine_similarity(emb, c_old), 4)
 
         best_tid: str | None = None
         best_title_sim: float | None = None
@@ -216,6 +250,50 @@ async def plan_theme_reclustering(
                     best_title_sim = t_sim
                     best_cent_sim = c_sim
 
+        # 种子豁免兜底：仅对同名原种子生效；>= eff_seed_floor 保留并标 seed_exempt，< 则照常吐出并单列
+        is_same_title_seed = bool(
+            old_tid
+            and old_theme_title is not None
+            and opp_title.strip().lower() == old_theme_title.strip().lower()
+        )
+        if is_same_title_seed and best_tid != old_tid:
+            if old_title_sim is not None and old_title_sim >= eff_seed_floor:
+                best_tid = old_tid
+                best_title_sim = old_title_sim
+                best_cent_sim = old_cent_sim
+                seed_exempt_ids.add(oid)
+                seed_exemptions.append(
+                    {
+                        "opportunity_id": oid,
+                        "opportunity_title": opp_title,
+                        "theme_id": old_tid,
+                        "theme_title": old_theme_title,
+                        "title_sim": old_title_sim,
+                        "cent_sim": old_cent_sim,
+                        "seed_exempt": True,
+                        "used_fallback_embedding": used_fallback,
+                    }
+                )
+            else:
+                rejected_seeds.append(
+                    {
+                        "opportunity_id": oid,
+                        "opportunity_title": opp_title,
+                        "old_theme_id": old_tid,
+                        "old_theme_title": old_theme_title,
+                        "new_theme_id": best_tid,
+                        "new_theme_title": (
+                            str(active_themes[best_tid].get("title") or "")
+                            if best_tid
+                            else None
+                        ),
+                        "old_title_sim": old_title_sim,
+                        "old_cent_sim": old_cent_sim,
+                        "seed_exempt": False,
+                        "used_fallback_embedding": used_fallback,
+                    }
+                )
+
         if best_tid is not None:
             new_members_by_theme[best_tid].append(opp)
         else:
@@ -238,10 +316,10 @@ async def plan_theme_reclustering(
                     "cent_sim": round(best_cent_sim, 4) if best_cent_sim is not None else old_cent_sim,
                     "old_title_sim": old_title_sim,
                     "old_cent_sim": old_cent_sim,
+                    "used_fallback_embedding": used_fallback,
                 }
             )
 
-    # 3. 统计各主题吐出/吸入明细
     ejected_map: dict[str, int] = {tid: 0 for tid in active_themes}
     absorbed_map: dict[str, int] = {tid: 0 for tid in active_themes}
     for ch in changes:
@@ -278,17 +356,25 @@ async def plan_theme_reclustering(
             "centroid_threshold": eff_cent_t,
             "drift_floor": eff_drift,
             "cross_category_bonus": eff_bonus,
+            "seed_exempt_floor": eff_seed_floor,
+        },
+        "carrier_stats": {
+            "with_title_embedding": with_title_emb_count,
+            "missing_title_embedding": missing_title_emb_count,
         },
         "total_opportunities": len(all_opps),
         "total_themes": len(active_themes),
         "total_changes": len(changes),
         "unassigned_after": unassigned_after,
+        "seed_exemptions": seed_exemptions,
+        "rejected_seeds": rejected_seeds,
         "theme_deltas": theme_deltas,
         "changes": changes,
         "_internal": {
             "active_themes": active_themes,
             "new_members_by_theme": new_members_by_theme,
             "theme_title_embeddings": theme_title_embeddings,
+            "seed_exempt_ids": seed_exempt_ids,
             "all_opps": all_opps,
         },
     }
@@ -301,14 +387,11 @@ def apply_theme_reclustering(
     *,
     backup_path: Path,
 ) -> dict[str, Any]:
-    """
-    先备份原 theme_id 与主题向量/指标到 backup_path，再写入新归属、
-    并用归属正确的条目重算各主题的干净质心与聚合指标。
-    """
     internal = plan["_internal"]
     active_themes: dict[str, dict[str, Any]] = internal["active_themes"]
     new_members_by_theme: dict[str, list[dict[str, Any]]] = internal["new_members_by_theme"]
     theme_title_embeddings: dict[str, list[float]] = internal["theme_title_embeddings"]
+    seed_exempt_ids: set[str] = internal.get("seed_exempt_ids") or set()
     all_opps: list[dict[str, Any]] = internal["all_opps"]
     eff_title_t = float(plan["thresholds"]["title_threshold"])
     eff_drift = float(plan["thresholds"]["drift_floor"])
@@ -317,6 +400,8 @@ def apply_theme_reclustering(
     backup_payload = {
         "created_at": now.isoformat(),
         "thresholds": plan["thresholds"],
+        "carrier_stats": plan.get("carrier_stats"),
+        "seed_exemptions": plan.get("seed_exemptions"),
         "opportunities": [
             {
                 "id": str(o.get("id") or ""),
@@ -348,11 +433,9 @@ def apply_theme_reclustering(
     backup_path.parent.mkdir(parents=True, exist_ok=True)
     backup_path.write_text(json.dumps(backup_payload, ensure_ascii=False, indent=2), encoding="utf-8")
 
-    # 1. 更新变更的机会 theme_id
     for ch in plan["changes"]:
         repository.set_opportunity_theme_id(ch["opportunity_id"], ch["new_theme_id"])
 
-    # 2. 用干净成员重算每个主题的质心与指标，同时写入 title_embedding
     themes_updated = 0
     for tid, t in active_themes.items():
         members = new_members_by_theme.get(tid, [])
@@ -362,6 +445,7 @@ def apply_theme_reclustering(
             members,
             title_threshold=eff_title_t,
             drift_floor=eff_drift,
+            seed_exempt_ids=seed_exempt_ids,
         )
         metrics = compute_theme_metrics(
             members,
@@ -390,6 +474,7 @@ def apply_theme_reclustering(
     return {
         "backup_path": str(backup_path),
         "opportunities_updated": len(plan["changes"]),
+        "seed_exempt_retained": len(seed_exempt_ids),
         "themes_updated": themes_updated,
     }
 
@@ -398,7 +483,6 @@ def rollback_theme_reclustering(
     repository: BaseRepository,
     backup_path: Path,
 ) -> dict[str, Any]:
-    """从备份 JSON 完整回滚机会 theme_id 及主题向量/指标。"""
     data = json.loads(backup_path.read_text(encoding="utf-8"))
     opps_restored = 0
     for item in data.get("opportunities") or []:
@@ -432,7 +516,6 @@ def _build_demo_repository() -> InMemoryRepository:
     repo = InMemoryRepository()
     emb_blog = local_hash_embedding("把博客变成短视频")
     emb_gsc = local_hash_embedding("GSC 关键词蚕食与掉量急救诊断站")
-    # 模拟被污染漂移后的黑洞质心
     drifted = [0.55 * a + 0.45 * b for a, b in zip(emb_blog, emb_gsc)]
     t_blog = repo.create_problem_theme(
         {
@@ -458,6 +541,7 @@ def _build_demo_repository() -> InMemoryRepository:
             "risks_and_traps": "无",
             "core_evidence": "blog to short video",
             "embedding": emb_blog,
+            "title_embedding": emb_blog,
         }
     )
     repo.set_opportunity_theme_id(o_blog["id"], t_blog["id"])
@@ -476,22 +560,31 @@ def _build_demo_repository() -> InMemoryRepository:
             "risks_and_traps": "低频",
             "core_evidence": "GSC cannibalization",
             "embedding": emb_gsc,
+            "title_embedding": emb_gsc,
         }
     )
-    repo.set_opportunity_theme_id(o_gsc["id"], t_blog["id"])  # 误归集
+    repo.set_opportunity_theme_id(o_gsc["id"], t_blog["id"])
     return repo
 
 
 def _print_plan(plan: dict[str, Any], *, max_changes: int = 80) -> None:
     th = plan["thresholds"]
+    cs = plan.get("carrier_stats") or {}
     print(
         f"Theme Reclustering Plan (DRY-RUN) | opps={plan['total_opportunities']} "
         f"| themes={plan['total_themes']} | changes={plan['total_changes']} "
-        f"| unassigned_after={plan['unassigned_after']}"
+        f"| unassigned_after={plan['unassigned_after']} "
+        f"| seed_exempt={len(plan.get('seed_exemptions') or [])} "
+        f"| rejected_seeds={len(plan.get('rejected_seeds') or [])}"
+    )
+    print(
+        f"Carrier: with_title_embedding={cs.get('with_title_embedding', 0)} "
+        f"| missing_title_embedding={cs.get('missing_title_embedding', 0)}"
     )
     print(
         f"Thresholds: TitleSim>={th['title_threshold']} | CentSim>={th['centroid_threshold']} "
-        f"| DriftFloor>={th['drift_floor']} | CrossCatBonus=+{th['cross_category_bonus']}"
+        f"| DriftFloor>={th['drift_floor']} | CrossCatBonus=+{th['cross_category_bonus']} "
+        f"| SeedExemptFloor>={th['seed_exempt_floor']}"
     )
     print("\n=== Per-Theme Ejected / Absorbed Summary ===")
     print(f"{'Theme':<32} | {'Old':>4} | {'New':>4} | {'Eject':>5} | {'Absorb':>6} | {'Net':>5}")
@@ -502,25 +595,45 @@ def _print_plan(plan: dict[str, Any], *, max_changes: int = 80) -> None:
             f"{d['ejected_count']:>5} | {d['absorbed_count']:>6} | {d['net_delta']:>+5}"
         )
 
+    exemptions = plan.get("seed_exemptions") or []
+    if exemptions:
+        print(f"\n=== Seed Exemptions (seed_exempt=true, TitleSim >= {th['seed_exempt_floor']}) ===")
+        for ex in exemptions:
+            print(
+                f"  [seed_exempt] TitleSim={ex['title_sim']:.4f} | CentSim={ex['cent_sim']} "
+                f"| {ex['opportunity_title']}"
+            )
+
+    rej_seeds = plan.get("rejected_seeds") or []
+    if rej_seeds:
+        print(f"\n=== Rejected Seeds (TitleSim < {th['seed_exempt_floor']}, NOT exempted) ===")
+        for rs in rej_seeds:
+            print(
+                f"  [REJECTED_SEED] old_TitleSim={rs['old_title_sim']} | old_CentSim={rs['old_cent_sim']} "
+                f"| {rs['opportunity_title']} -> {rs['new_theme_title'] or '<置空>'}"
+            )
+
     print(f"\n=== Opportunity Assignment Changes (showing first {min(max_changes, len(plan['changes']))}/{len(plan['changes'])}) ===")
     print(f"{'TitleSim':>8} | {'CentSim':>8} | {'Opportunity':<30} | {'Old Theme':<22} -> New Theme")
     print("-" * 110)
     for ch in plan["changes"][:max_changes]:
         ts = f"{ch['title_sim']:.4f}" if ch["title_sim"] is not None else "   N/A"
-        cs = f"{ch['cent_sim']:.4f}" if ch["cent_sim"] is not None else "   N/A"
+        cs_v = f"{ch['cent_sim']:.4f}" if ch["cent_sim"] is not None else "   N/A"
         ot = (ch["opportunity_title"] or "")[:28]
         old_t = (ch["old_theme_title"] or "<空>")[:20]
         new_t = (ch["new_theme_title"] or "<置空>")[:24]
-        print(f"{ts:>8} | {cs:>8} | {ot:<30} | {old_t:<22} -> {new_t}")
+        print(f"{ts:>8} | {cs_v:>8} | {ot:<30} | {old_t:<22} -> {new_t}")
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="历史主题重聚脚本：按双门槛（TitleSim + CentSim）重新判定归属，支持 dry-run、自动备份与回滚"
+        description="历史主题重聚脚本：统一 title+summary 向量载体 + 双门槛 + seed_exempt 兜底，支持 dry-run、自动备份与回滚"
     )
     parser.add_argument("--title-threshold", type=float, default=None, help="覆盖 THEME_TITLE_SIMILARITY_THRESHOLD")
     parser.add_argument("--centroid-threshold", type=float, default=None, help="覆盖 THEME_SIMILARITY_THRESHOLD")
     parser.add_argument("--drift-floor", type=float, default=None, help="覆盖 THEME_CENTROID_DRIFT_FLOOR")
+    parser.add_argument("--cross-cat-bonus", type=float, default=None, help="覆盖 THEME_CROSS_CATEGORY_BONUS")
+    parser.add_argument("--seed-exempt-floor", type=float, default=None, help="覆盖 THEME_SEED_EXEMPT_MIN_TITLE_SIMILARITY")
     parser.add_argument("--limit", type=int, default=5000, help="最多扫描的机会数（默认 5000）")
     parser.add_argument("--no-embed", action="store_true", help="离线模式：不调用远端 Embedding API")
     parser.add_argument("--apply", action="store_true", help="备份并实际写入数据库（不加则仅 dry-run 预览）")
@@ -556,6 +669,8 @@ def main() -> int:
                 title_threshold=args.title_threshold,
                 centroid_threshold=args.centroid_threshold,
                 drift_floor=args.drift_floor,
+                cross_cat_bonus=args.cross_cat_bonus,
+                seed_exempt_floor=args.seed_exempt_floor,
                 use_embeddings_api=use_api,
                 limit=args.limit,
             )

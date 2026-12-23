@@ -250,7 +250,16 @@ def _attach_or_create_theme_for_opportunity(
     返回 (action: 'created'|'updated'|'unassigned', theme_row_or_none, optional_alert_dict)。
     """
     opp_id = str(opp.get("id") or "")
-    if not embedding:
+    # 统一向量载体：机会侧优先使用 title + pain_point_summary 向量（title_embedding）与主题锚点比对
+    match_vec: list[float] | None = None
+    if isinstance(title_embedding, list) and title_embedding:
+        match_vec = title_embedding
+    elif isinstance(opp.get("title_embedding"), list) and opp.get("title_embedding"):
+        match_vec = opp["title_embedding"]
+    elif isinstance(embedding, list) and embedding:
+        match_vec = embedding
+
+    if not match_vec:
         return "unassigned", None, None
 
     title_threshold = float(settings.theme_title_similarity_threshold)
@@ -259,7 +268,7 @@ def _attach_or_create_theme_for_opportunity(
     cross_cat_bonus = float(settings.theme_cross_category_bonus)
 
     matches = repository.match_similar_themes(
-        query_embedding=embedding,
+        query_embedding=match_vec,
         match_threshold=title_threshold,
         match_count=5,
     )
@@ -290,8 +299,8 @@ def _attach_or_create_theme_for_opportunity(
                     except Exception:
                         pass
 
-        if cand_title_emb is not None and len(cand_title_emb) == len(embedding):
-            title_sim = _cosine_similarity(embedding, cand_title_emb)
+        if cand_title_emb is not None and len(cand_title_emb) == len(match_vec):
+            title_sim = _cosine_similarity(match_vec, cand_title_emb)
         elif cand.get("title_similarity") is not None:
             title_sim = float(cand["title_similarity"])
         else:
@@ -302,8 +311,8 @@ def _attach_or_create_theme_for_opportunity(
             if isinstance(cand.get("centroid_embedding"), list)
             else None
         )
-        if cand_cent_emb is not None and len(cand_cent_emb) == len(embedding):
-            cent_sim = _cosine_similarity(embedding, cand_cent_emb)
+        if cand_cent_emb is not None and len(cand_cent_emb) == len(match_vec):
+            cent_sim = _cosine_similarity(match_vec, cand_cent_emb)
         elif cand.get("centroid_similarity") is not None:
             cent_sim = float(cand["centroid_similarity"])
         else:
@@ -342,7 +351,7 @@ def _attach_or_create_theme_for_opportunity(
         )
         new_centroid = blend_centroid_embedding(
             matched_theme.get("centroid_embedding"),
-            embedding,
+            match_vec,
             existing_count=prev_opp_count,
             anchor_vec=matched_anchor_emb,
             min_anchor_similarity=drift_floor,
@@ -390,9 +399,8 @@ def _attach_or_create_theme_for_opportunity(
                 }
         return "updated", updated_theme, alert
 
-    # 未命中已有主题 -> 新建独立主题（同时持久化 title_embedding 锚定向量）
+    # 未命中已有主题 -> 新建独立主题（同时持久化统一的 title_embedding 与初始 centroid_embedding）
     metrics = compute_theme_metrics([opp], current_status="emerging", now=now)
-    anchor_emb = title_embedding if title_embedding else embedding
     created_theme = repository.create_problem_theme(
         {
             "title": str(opp.get("title") or "未命名需求主题"),
@@ -409,8 +417,8 @@ def _attach_or_create_theme_for_opportunity(
             "avg_opportunity_score": metrics["avg_opportunity_score"],
             "max_personal_fit_score": metrics["max_personal_fit_score"],
             "theme_score": metrics["theme_score"],
-            "centroid_embedding": embedding,
-            "title_embedding": anchor_emb,
+            "centroid_embedding": match_vec,
+            "title_embedding": match_vec,
             "first_seen_at": opp.get("first_seen_at") or now.isoformat(),
             "last_seen_at": opp.get("last_seen_at") or now.isoformat(),
         }
@@ -573,6 +581,8 @@ def rebuild_themes_from_history(
             continue
         emb = opp.get("embedding") if isinstance(opp.get("embedding"), list) else None
         t_emb = (title_embeddings_by_opp_id or {}).get(opp_id)
+        if t_emb is None and isinstance(opp.get("title_embedding"), list):
+            t_emb = opp["title_embedding"]
         action, _, _ = _attach_or_create_theme_for_opportunity(
             opp,
             emb,

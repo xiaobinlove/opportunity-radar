@@ -120,7 +120,8 @@ class Settings(BaseSettings):
     theme_title_similarity_threshold: float = 0.72
     theme_similarity_threshold: float = 0.80
     theme_centroid_drift_floor: float = 0.75
-    theme_cross_category_bonus: float = 0.05
+    theme_cross_category_bonus: float = 0.03
+    theme_seed_exempt_min_title_similarity: float = 0.68
     theme_first_seen_min_score: int = 80
     enable_pre_score_enrichment: bool = True
     enrichment_max_candidates: int = 15

@@ -455,3 +455,226 @@ def test_recluster_themes_plan_apply_and_rollback(tmp_path) -> None:
     assert repo.get_opportunity_by_id(o_gsc["id"])["theme_id"] == t_blog["id"]
     restored_theme = repo.get_problem_theme_by_id(t_blog["id"], include_embedding=True)
     assert restored_theme["centroid_embedding"] == drifted
+
+
+def test_unified_carrier_seed_not_ejected_and_online_match() -> None:
+    import asyncio
+    from scripts.recluster_themes import plan_theme_reclustering
+
+    repo = InMemoryRepository()
+    settings = Settings()
+    assert settings.theme_cross_category_bonus == 0.03
+
+    title_vec = [1.0, 0.0, 0.0]
+    core_ev_vec = [0.3, 0.9539, 0.0]  # 与主题 title_embedding 相似度仅 0.30（旧 core_evidence 错位场景）
+
+    theme = repo.create_problem_theme(
+        {
+            "title": "销售冷邮件外展开源托管版",
+            "summary": "开源冷邮件工具免部署托管",
+            "category": "开源托管封装",
+            "opportunity_count": 1,
+            "title_embedding": title_vec,
+            "centroid_embedding": title_vec,
+        }
+    )
+    seed_opp = repo.create_opportunity(
+        {
+            **_make_opp_payload("销售冷邮件外展开源托管版", "github"),
+            "category": "开源托管封装",
+            "embedding": core_ev_vec,
+            "title_embedding": title_vec,
+        }
+    )
+    repo.set_opportunity_theme_id(seed_opp["id"], theme["id"])
+
+    # 1) 重聚规划必须优先使用 title_embedding，种子条正常保留（无误吐、无需 seed_exempt）
+    plan = asyncio.run(
+        plan_theme_reclustering(repo, settings, llm_client=None, use_embeddings_api=False)
+    )
+    assert plan["carrier_stats"]["with_title_embedding"] == 1
+    assert plan["carrier_stats"]["missing_title_embedding"] == 0
+    assert plan["total_changes"] == 0
+    assert len(plan["seed_exemptions"]) == 0
+    assert len(plan["rejected_seeds"]) == 0
+
+    # 2) 在线 _attach_or_create_theme_for_opportunity 也必须使用 opp.title_embedding
+    new_opp = repo.create_opportunity(
+        {
+            **_make_opp_payload("冷邮件外展托管平台", "reddit"),
+            "category": "开源托管封装",
+            "embedding": core_ev_vec,
+            "title_embedding": [0.95, 0.3122, 0.0],
+        }
+    )
+    sync_themes_for_opportunities(
+        [new_opp],
+        [],
+        {new_opp["id"]: core_ev_vec},
+        repo,
+        settings,
+    )
+    assert new_opp["theme_id"] == theme["id"]
+
+
+def test_cross_category_bonus_003_boundary() -> None:
+    repo = InMemoryRepository()
+    settings = Settings(
+        theme_title_similarity_threshold=0.72,
+        theme_similarity_threshold=0.80,
+        theme_centroid_drift_floor=0.75,
+        theme_cross_category_bonus=0.03,
+    )
+
+    anchor = [1.0, 0.0, 0.0]
+    cent = [0.95, 0.3122, 0.0]
+    t_parenting = repo.create_problem_theme(
+        {
+            "title": "育儿数字资料站收购与买量套利评估",
+            "summary": "母婴数字资料站收购",
+            "category": "收购改造/信息差",
+            "opportunity_count": 2,
+            "title_embedding": anchor,
+            "centroid_embedding": cent,
+        }
+    )
+
+    # 跨分类 TitleSim=0.76 >= 0.75 (0.72+0.03) 且 CentSim≈0.92 >= 0.83 -> 必须通过
+    opp_pass = repo.create_opportunity(
+        {**_make_opp_payload("母婴数字资料包独立站（买量套利型）", "flippa"), "category": "数字资产变现"}
+    )
+    pass_vec = [0.76, 0.6499, 0.0]
+    sync_themes_for_opportunities(
+        [opp_pass],
+        [],
+        {opp_pass["id"]: pass_vec},
+        repo,
+        settings,
+        title_embeddings_by_opp_id={opp_pass["id"]: pass_vec},
+    )
+    assert opp_pass["theme_id"] == t_parenting["id"]
+
+    # 跨分类 TitleSim=0.74 < 0.75 -> 必须被拒绝
+    opp_fail = repo.create_opportunity(
+        {**_make_opp_payload("跨分类差一点不过线", "flippa"), "category": "数字资产变现"}
+    )
+    fail_vec = [0.74, 0.0, (1.0 - 0.74**2) ** 0.5]
+    sync_themes_for_opportunities(
+        [opp_fail],
+        [],
+        {opp_fail["id"]: fail_vec},
+        repo,
+        settings,
+        title_embeddings_by_opp_id={opp_fail["id"]: fail_vec},
+    )
+    assert opp_fail["theme_id"] != t_parenting["id"]
+
+
+def test_recluster_seed_exempt_and_rejected_seed() -> None:
+    import asyncio
+    from scripts.recluster_themes import plan_theme_reclustering
+
+    repo = InMemoryRepository()
+    settings = Settings(
+        theme_title_similarity_threshold=0.72,
+        theme_similarity_threshold=0.80,
+        theme_centroid_drift_floor=0.75,
+        theme_cross_category_bonus=0.03,
+        theme_seed_exempt_min_title_similarity=0.68,
+    )
+
+    # 1) 同名种子 TitleSim=0.69 (>=0.68, <0.72) -> 保留并标 seed_exempt
+    t_keep = repo.create_problem_theme(
+        {
+            "title": "种子豁免边界测试",
+            "summary": "s",
+            "category": "细分场景工具",
+            "title_embedding": [1.0, 0.0, 0.0, 0.0],
+            "centroid_embedding": [1.0, 0.0, 0.0, 0.0],
+        }
+    )
+    o_keep = repo.create_opportunity(
+        {
+            **_make_opp_payload("种子豁免边界测试", "github"),
+            "category": "细分场景工具",
+            "title_embedding": [0.69, (1.0 - 0.69**2) ** 0.5, 0.0, 0.0],
+        }
+    )
+    repo.set_opportunity_theme_id(o_keep["id"], t_keep["id"])
+
+    # 2) 同名种子 TitleSim=0.60 (<0.68) -> 不豁免，照常吐出并进入 rejected_seeds
+    t_drop = repo.create_problem_theme(
+        {
+            "title": "低相似度不豁免种子",
+            "summary": "d",
+            "category": "细分场景工具",
+            "title_embedding": [0.0, 0.0, 1.0, 0.0],
+            "centroid_embedding": [0.0, 0.0, 1.0, 0.0],
+        }
+    )
+    o_drop = repo.create_opportunity(
+        {
+            **_make_opp_payload("低相似度不豁免种子", "github"),
+            "category": "细分场景工具",
+            "title_embedding": [0.0, 0.0, 0.60, 0.80],
+        }
+    )
+    repo.set_opportunity_theme_id(o_drop["id"], t_drop["id"])
+
+    plan = asyncio.run(
+        plan_theme_reclustering(repo, settings, llm_client=None, use_embeddings_api=False)
+    )
+    assert len(plan["seed_exemptions"]) == 1
+    assert plan["seed_exemptions"][0]["opportunity_id"] == o_keep["id"]
+    assert plan["seed_exemptions"][0]["seed_exempt"] is True
+
+    assert len(plan["rejected_seeds"]) == 1
+    assert plan["rejected_seeds"][0]["opportunity_id"] == o_drop["id"]
+    assert plan["rejected_seeds"][0]["seed_exempt"] is False
+    assert [c["opportunity_id"] for c in plan["changes"]] == [o_drop["id"]]
+    assert plan["changes"][0]["new_theme_id"] is None
+
+
+def test_backfill_opportunity_title_embeddings_resume_and_budget_guard() -> None:
+    import asyncio
+    from scripts.backfill_opportunity_title_embeddings import backfill_opportunity_title_embeddings
+
+    class FakeEmbedLLM:
+        def __init__(self) -> None:
+            self.calls: list[str] = []
+
+        async def embed(self, text: str) -> list[float]:
+            self.calls.append(text)
+            return [0.1, 0.2, 0.3]
+
+    repo = InMemoryRepository()
+    o1 = repo.create_opportunity(
+        {**_make_opp_payload("已有向量", "reddit"), "title_embedding": [1.0, 0.0, 0.0]}
+    )
+    o2 = repo.create_opportunity(_make_opp_payload("待回填向量", "reddit"))
+
+    fake_llm = FakeEmbedLLM()
+    res = asyncio.run(
+        backfill_opportunity_title_embeddings(repo, Settings(daily_budget_usd=2.0), fake_llm, limit=10)
+    )
+    assert res["budget_stopped"] is False
+    assert res["total_missing_scanned"] == 1
+    assert res["updated"] == 1
+    assert res["remaining_estimate"] == 0
+    assert repo.opportunities[o2["id"]]["title_embedding"] == [0.1, 0.2, 0.3]
+    assert repo.opportunities[o1["id"]]["title_embedding"] == [1.0, 0.0, 0.0]
+    assert "title_embedding" not in repo.get_opportunity_by_id(o2["id"])
+
+    # 模拟今日预算已耗尽 -> 必须立即熔断停止
+    o3 = repo.create_opportunity(_make_opp_payload("超预算不应回填", "reddit"))
+    run = repo.create_pipeline_run()
+    repo.finish_pipeline_run(run["id"], status="completed", source_stats={}, funnel_stats={}, estimated_cost_usd=2.5)
+    fake_llm2 = FakeEmbedLLM()
+    res_blocked = asyncio.run(
+        backfill_opportunity_title_embeddings(repo, Settings(daily_budget_usd=2.0), fake_llm2, limit=10)
+    )
+    assert res_blocked["budget_stopped"] is True
+    assert res_blocked["updated"] == 0
+    assert res_blocked["remaining_estimate"] == 1
+    assert len(fake_llm2.calls) == 0
+    assert repo.opportunities[o3["id"]]["title_embedding"] is None

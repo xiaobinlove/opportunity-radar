@@ -90,6 +90,7 @@ def strip_embedding(row: dict[str, Any] | None) -> dict[str, Any] | None:
         return None
     cleaned = dict(row)
     cleaned.pop("embedding", None)
+    cleaned.pop("title_embedding", None)
     cleaned.pop("centroid_embedding", None)
     return cleaned
 
@@ -754,6 +755,20 @@ async def create_or_merge_opportunity(
             source_tag,
         )
 
+    # 在入库前统一生成 title + pain_point_summary 向量载体并持久化（供主题归集直接复用）
+    opp_title_emb: list[float] | None = None
+    anchor_text = build_theme_anchor_text(
+        str(opp_payload.get("title") or title),
+        str(opp_payload.get("pain_point_summary") or pain_point),
+    )
+    if anchor_text:
+        try:
+            opp_title_emb = await llm.embed(anchor_text)
+        except Exception as exc:
+            logger.debug("生成机会 title_embedding 失败，回退使用主向量: %s", exc)
+            opp_title_emb = embedding
+    opp_payload["title_embedding"] = opp_title_emb
+
     saved = await asyncio.to_thread(repository.create_opportunity, opp_payload)
     opp_id = str(saved["id"])
 
@@ -773,19 +788,7 @@ async def create_or_merge_opportunity(
         if updated is not None:
             saved = updated
 
-    # 4. 自动同步需求主题聚类（使用 title + pain_point_summary 作为新主题标题锚定向量）
-    opp_title_emb: list[float] | None = None
-    if embedding:
-        anchor_text = build_theme_anchor_text(
-            str(saved.get("title") or title),
-            str(saved.get("pain_point_summary") or pain_point),
-        )
-        try:
-            opp_title_emb = await llm.embed(anchor_text)
-        except Exception as exc:
-            logger.debug("生成主题锚定向量失败，回退使用机会主向量: %s", exc)
-            opp_title_emb = embedding
-
+    # 4. 自动同步需求主题聚类（直接复用入库时保存的 title_embedding，避免重复调用）
     theme_sync = await asyncio.to_thread(
         sync_themes_for_opportunities,
         [saved],
