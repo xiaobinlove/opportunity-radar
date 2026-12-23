@@ -253,21 +253,70 @@ def _strip_revenue_title_noise(title: str) -> str:
     return cleaned
 
 
+_TOOL_ACTION_KEYWORDS: tuple[str, ...] = (
+    "fixer",
+    "fix",
+    "checker",
+    "check",
+    "generator",
+    "converter",
+    "resizer",
+    "resize",
+    "editor",
+    "maker",
+    "builder",
+    "calculator",
+    "tool",
+    "analyzer",
+    "auditor",
+    "formatter",
+    "compressor",
+    "extractor",
+    "splitter",
+    "merger",
+)
+_SYMPTOM_QUESTION_KEYWORDS: tuple[str, ...] = (
+    "error",
+    "how to",
+    "why",
+    "issue",
+    "problem",
+)
+
+
+def _is_google_goto_redirect(url: str) -> bool:
+    if not url:
+        return False
+    parts = urlsplit(url)
+    return parts.netloc.lower().endswith("google.com") and parts.path.startswith("/goto")
+
+
 def extract_search_query(
     signal: dict[str, Any],
     core_evidence: str = "",
     triage_keywords: list[str] | None = None,
 ) -> str:
-    """提取高质量英文任务检索词：优先使用 Triage 产出的结构化任务词，否则清洗平台/营收噪音后从描述与证据抽取。"""
+    """提取高质量英文任务检索词：优先使用含动作/工具词且不含症状报错词的 Triage 词组，否则回退原逻辑。"""
     if triage_keywords:
-        for kw in triage_keywords:
-            cleaned = _clean_keyword_phrase(kw)
-            if cleaned and len(cleaned.split()) >= 2:
+        cleaned_list = [_clean_keyword_phrase(kw) for kw in triage_keywords]
+        cleaned_list = [c for c in cleaned_list if c]
+        # 1. 优先选 >=2 词、含工具/动作词且不含症状提问词的短语（如 "kdp cover bleed fix" 优于 "kdp cover size error"）
+        for cleaned in cleaned_list:
+            low = cleaned.lower()
+            words = set(low.split())
+            if (
+                len(cleaned.split()) >= 2
+                and any(tok in words for tok in _TOOL_ACTION_KEYWORDS)
+                and not any(bad in low for bad in _SYMPTOM_QUESTION_KEYWORDS)
+            ):
                 return cleaned
-        for kw in triage_keywords:
-            cleaned = _clean_keyword_phrase(kw)
-            if cleaned:
+        # 2. 次优：首个 >=2 词的短语
+        for cleaned in cleaned_list:
+            if len(cleaned.split()) >= 2:
                 return cleaned
+        # 3. 兜底：首个非空短语
+        if cleaned_list:
+            return cleaned_list[0]
 
     platform = str(signal.get("source_platform") or "").strip().lower()
     title = _strip_revenue_title_noise(str(signal.get("title") or "").strip())
@@ -850,7 +899,7 @@ async def _search_serper(
                 "X-API-KEY": api_key.strip(),
                 "Content-Type": "application/json",
             },
-            json={"q": search_query, "num": max(5, max_results)},
+            json={"q": search_query, "num": max(8, max_results * 2)},
             timeout=8.0,
         )
         if resp.status_code != 200:
@@ -862,7 +911,7 @@ async def _search_serper(
             if not isinstance(item, dict):
                 continue
             link = str(item.get("link") or "").strip()
-            if not link.startswith(("http://", "https://")):
+            if not link.startswith(("http://", "https://")) or _is_google_goto_redirect(link):
                 continue
             results.append(
                 {
@@ -972,9 +1021,9 @@ async def fetch_official_native_free(
     platforms = detect_native_platforms(query, signal, max_platforms=2)
     if platforms:
         platform = platforms[0]
-        search_q = f"{platform} official built-in free {query}"
+        search_q = f"{platform} official built-in free {query} -site:facebook.com -site:reddit.com -site:youtube.com"
     else:
-        search_q = f"{query} official free tool OR built-in free feature"
+        search_q = f"{query} official free tool OR built-in free feature -site:facebook.com -site:reddit.com -site:youtube.com"
     return await _search_web(
         client,
         search_q,
@@ -992,10 +1041,10 @@ async def fetch_free_alternatives(
     """专门检索同形态免费工具线索，用于核验是否存在不限量/够日常使用的免费对面。"""
     if not query.strip():
         return []
-    # 去掉长短语的双引号包裹，防止 4-5 词精确匹配漏掉 mrkeyword.io / BookPros 等免费工具；保留 "no watermark"
+    # 去掉长短语的双引号包裹，排除社媒/视频噪音，保留 "no watermark" 兼容单测
     return await _search_web(
         client,
-        f"{query} free online OR free no watermark OR free tool no signup OR open source",
+        f"{query} free online OR free no watermark OR free tool no signup OR open source -site:reddit.com -site:facebook.com -site:youtube.com -site:quora.com",
         serper_api_key=serper_api_key,
         max_results=4,
     )
@@ -1022,15 +1071,17 @@ async def probe_free_alternatives(
     client: httpx.AsyncClient,
     free_alternatives: list[dict[str, Any]],
     *,
-    max_urls: int = 2,
+    max_urls: int = 3,
 ) -> list[dict[str, Any]]:
-    """对 Top 2 免费竞品做限额页面探测，核实是否真免费无水印或存在明显硬伤（防止仅看搜索摘要漏判/误杀）。"""
+    """对 Top 3 免费竞品做限额页面探测，核实是否真免费无水印或存在明显硬伤（防止仅看搜索摘要漏判/误杀）。"""
     targets: list[dict[str, str]] = []
     seen_domains: set[str] = set()
     for item in free_alternatives or []:
         if not isinstance(item, dict):
             continue
         url = str(item.get("url") or "").strip()
+        if _is_google_goto_redirect(url):
+            continue
         domain = normalize_domain(url)
         if not domain or domain in seen_domains or _is_aggregator_domain(domain):
             continue
@@ -1597,7 +1648,7 @@ async def enrich_candidate_signal(
             if not (enable_free_probe and free_alt):
                 return []
             try:
-                return await probe_free_alternatives(http_client, free_alt, max_urls=2)
+                return await probe_free_alternatives(http_client, free_alt, max_urls=3)
             except Exception as exc:
                 logger.debug("免费竞品页面探测跳过: %s", exc)
                 return []

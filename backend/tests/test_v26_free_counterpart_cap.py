@@ -551,3 +551,98 @@ def test_rescan_dry_run_apply_and_budget_guard(tmp_path: Path) -> None:
     )
     assert res_budget["meta"]["budget_stopped"] is True
     assert fake_llm2.calls == 1
+
+
+def test_extract_search_query_prefers_action_keywords_over_symptom_errors() -> None:
+    from pipeline.enricher import extract_search_query
+
+    q = extract_search_query(
+        {"title": "KDP Cover"},
+        "kdp cover issue",
+        triage_keywords=[
+            "kdp cover size error",
+            "kdp cover bleed fix",
+            "how to resize pdf cover for kdp",
+        ],
+    )
+    assert q == "kdp cover bleed fix"
+
+
+def test_search_serper_skips_google_goto_redirects() -> None:
+    from pipeline.enricher import _search_serper
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "organic": [
+                    {
+                        "title": "Redirected Result",
+                        "link": "https://www.google.com/goto?url=CAEScgHEIkXX-abc",
+                        "snippet": "should be skipped",
+                    },
+                    {
+                        "title": "Real Free Tool",
+                        "link": "https://mrkeyword.io/cannibalization",
+                        "snippet": "Free GSC CSV analyzer",
+                    },
+                ]
+            },
+        )
+
+    async def _run() -> list[dict[str, Any]]:
+        transport = httpx.MockTransport(handler)
+        async with httpx.AsyncClient(transport=transport) as client:
+            return await _search_serper(
+                client,
+                "gsc cannibalization checker",
+                api_key="test-key",
+                max_results=3,
+            )
+
+    res = asyncio.run(_run())
+    assert len(res) == 1
+    assert res[0]["url"] == "https://mrkeyword.io/cannibalization"
+
+
+def test_probed_strong_free_anti_evasion_safeguard() -> None:
+    # 1. free_core_paid_layer 但缺失已核实价格（如 "待核"）-> 强制封顶 50
+    evaded = OpportunityCard.model_validate(
+        _base_tool_card(
+            card_v2_overrides={
+                "free_ceiling_verdict": "free_core_paid_layer",
+                "free_counterpart_check": {
+                    "official_native_free": False,
+                    "same_form_free_tool": False,
+                    "paid_layer_wedge": "批量历史监控",
+                    "paid_layer_cheapest_competitor_price": "待核",
+                    "checked_sources_count": 5,
+                    "summary": "宣称有免费核心但付费层未核实价格",
+                },
+            }
+        )
+    )
+    _apply_deterministic_card_caps(evaded, has_probed_strong_free=True)
+    assert evaded.raw_total_score == 88
+    assert evaded.total_score == 50
+    assert evaded.score_cap_reason == "same_form_free_tool_cap_50"
+
+    # 2. free_core_paid_layer 且有明确同类付费竞品价（如 "$15/月"）-> 放行不封顶
+    legit = OpportunityCard.model_validate(
+        _base_tool_card(
+            card_v2_overrides={
+                "free_ceiling_verdict": "free_core_paid_layer",
+                "free_counterpart_check": {
+                    "official_native_free": False,
+                    "same_form_free_tool": False,
+                    "paid_layer_wedge": "批量历史监控与 API",
+                    "paid_layer_cheapest_competitor_price": "$15/月",
+                    "checked_sources_count": 5,
+                    "summary": "付费层有明确同类收费",
+                },
+            }
+        )
+    )
+    _apply_deterministic_card_caps(legit, has_probed_strong_free=True)
+    assert legit.total_score == 88
+    assert legit.score_cap_reason is None

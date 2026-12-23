@@ -58,6 +58,12 @@ AUDIT_SYSTEM_PROMPT = """你是一位冷酷的商业机会「免费对面 & 竞�
 
 如果三问检索后均未发现明确免费对面，必须在 `summary` 显式写：「未发现免费对面（已查 X 个来源）」，不许默认没有或留空。
 
+# 四条硬性反规避铁律（严禁钻空子）
+1. **锚定现有机会标题与核心单点任务，严禁临时脑补增值工作流躲避封顶**：必须按下方给出的「机会标题」与「核心痛点/切口」判定 `official_native_free` 与 `same_form_free_tool`，严禁为了规避免费对面而脑补升级成「多站周期历史+代理商客户报告」或「双平台批量校对导出」来填 `false`。
+2. **官方原生免费判定口径**：只要目标平台官方已内置免费功能覆盖核心任务（如 eBay 官方内置免费 AI 描述 / Magic AI Lister、Amazon KDP 官方免费 Cover Creator / Cover Studio / Cover Calculator、Google Search Console 官方报表），即使可设想跨平台/批量增强版，核心单点仍必须判 `official_native_free: true`。
+3. **禁止以「未实测具体额度」规避 `same_form_free_unlimited_or_sufficient`**：只要检出 ≥1 个宣称免费/免注册/在线可用的同形态免费工具（如 gscdump、RankPortfolio、mrkeyword、Prolisto、BookPros 等），且页面/摘要未见明确严苛限额或重水印，默认判 `same_form_free_unlimited_or_sufficient: true`。
+4. **`free_core_paid_layer` 严格准入条件**：只有当「付费切口层（批量/去水印/API/持续监控等）」本身是该机会核心卖点、**且**已有可核查的同类付费竞品价格时，才允许判 `free_core_paid_layer` 并放行不封顶；**严禁在 `paid_layer_cheapest_competitor_price` 填「待核/暂无/未知」却仍判 `free_core_paid_layer`**。
+
 # 竞品收入证据分级（`revenue_evidence_audit`）
 严格按可信度标注口径：
 - `"stripe_trustmrr_verified_subscription"`：Stripe/TrustMRR 核验的订阅收入（纯单点产品）
@@ -110,10 +116,23 @@ def _extract_rescan_keywords(opp: dict[str, Any], linked_signals: list[dict[str,
 
 
 def _build_synthetic_signal(opp: dict[str, Any], linked_signals: list[dict[str, Any]]) -> dict[str, Any]:
+    opp_anchor = "\n".join(
+        [
+            "=== 待重评机会锚点（请严格针对当前机会标题与核心切口评估，不要另造新产品方向规避免费对面） ===",
+            f"机会标题：{opp.get('title') or ''}",
+            f"核心切口：{opp.get('pain_point_summary') or ''}",
+            f"当前变现模式：{opp.get('monetization_model') or ''}",
+            f"目标人群：{opp.get('target_audience') or ''}",
+            "==========================================================================",
+        ]
+    )
     if linked_signals:
         primary = dict(linked_signals[0])
-        if not primary.get("raw_content"):
-            primary["raw_content"] = str(opp.get("pain_point_summary") or opp.get("title") or "")
+        orig_content = str(primary.get("raw_content") or "").strip()
+        if orig_content:
+            primary["raw_content"] = f"{opp_anchor}\n\n原始信号：\n{orig_content}"
+        else:
+            primary["raw_content"] = opp_anchor
         return primary
     ev_urls = opp.get("evidence_urls") or []
     first_url = ""
@@ -129,10 +148,7 @@ def _build_synthetic_signal(opp: dict[str, Any], linked_signals: list[dict[str, 
     )
     raw_content = "\n".join(
         [
-            f"Title: {opp.get('title') or ''}",
-            f"Pain Point: {opp.get('pain_point_summary') or ''}",
-            f"Target Audience: {opp.get('target_audience') or ''}",
-            f"Monetization: {opp.get('monetization_model') or ''}",
+            opp_anchor,
             f"Acquisition Channel: {opp.get('acquisition_channel') or ''}",
             f"Core Evidence: {opp.get('core_evidence') or ''}",
             f"Benchmarks: {bm_text}" if bm_text else "",
@@ -237,7 +253,15 @@ def _build_plan_entry_from_audit(
     if raw_verdict not in ("no_good_free", "free_has_clear_gap", "free_core_paid_layer", "free_good_enough_kill"):
         raw_verdict = "free_has_clear_gap"
 
-    cap_val, cap_reason = evaluate_free_counterpart_cap(fcc, raw_verdict)
+    probed_list = (enrichment_data or {}).get("free_alternatives_probed") if isinstance(enrichment_data, dict) else []
+    has_probed_strong_free = any(
+        bool(fp.get("is_strong_free")) for fp in (probed_list or []) if isinstance(fp, dict)
+    )
+    cap_val, cap_reason = evaluate_free_counterpart_cap(
+        fcc,
+        raw_verdict,
+        has_probed_strong_free=has_probed_strong_free,
+    )
     effective_verdict = "free_good_enough_kill" if cap_val is not None else raw_verdict
     if cap_val is not None:
         new_total = min(baseline_raw, cap_val)
@@ -668,9 +692,14 @@ async def run_rescan_dry_run(
                     if card.card_v2 is not None:
                         rev_proof = (enrichment_data or {}).get("revenue_proof") if isinstance(enrichment_data, dict) else None
                         fcs = (enrichment_data or {}).get("free_counterpart_search") if isinstance(enrichment_data, dict) else None
+                        probed_list = (enrichment_data or {}).get("free_alternatives_probed") if isinstance(enrichment_data, dict) else []
+                        has_probed_strong_free = any(
+                            bool(fp.get("is_strong_free")) for fp in (probed_list or []) if isinstance(fp, dict)
+                        )
                         _apply_deterministic_card_caps(
                             card,
                             has_web_paid_competitor=bool(isinstance(rev_proof, dict) and rev_proof.get("has_web_paid_competitor")),
+                            has_probed_strong_free=has_probed_strong_free,
                             enrichment_status=str((enrichment_data or {}).get("enrichment_status") or "ok"),
                             checked_sources_count=int(fcs.get("checked_sources_count") or 0) if isinstance(fcs, dict) else None,
                             checked_sources=list(fcs.get("checked_sources") or []) if isinstance(fcs, dict) else None,

@@ -993,10 +993,18 @@ async def create_or_merge_opportunity(
                         if isinstance(enrichment_data, dict)
                         else None
                     )
+                    probed_list = (
+                        (enrichment_data.get("free_alternatives_probed") or [])
+                        if isinstance(enrichment_data, dict)
+                        else []
+                    )
                     _apply_deterministic_card_caps(
                         card,
                         has_web_paid_competitor=bool(
                             isinstance(rev_proof, dict) and rev_proof.get("has_web_paid_competitor")
+                        ),
+                        has_probed_strong_free=any(
+                            bool(fp.get("is_strong_free")) for fp in probed_list if isinstance(fp, dict)
                         ),
                         enrichment_status=(
                             str(enrichment_data.get("enrichment_status") or "ok")

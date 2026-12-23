@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from datetime import datetime, timezone
 from typing import Any, Literal
 
@@ -52,6 +53,11 @@ SCORER_SYSTEM_PROMPT_TEMPLATE = """# Role
      2. **同形态免费工具**（`same_form_free_tool`）：是否存在免费且**交付形态相同**的工具？（例：mrkeyword.io 免费粘贴 GSC CSV 本地分析蚕食不注册、BookPros / kdptoolsbox 免费同形态封面修复器）**只查「形态相同」**，免费核心+付费层（批量/去水印/API/持续监控）不算同形态；若存在，必须明确核查其是否不限量或额度足够日常使用（`same_form_free_unlimited_or_sufficient`）。
      3. **免费生成器层**（`generic_free_generator_covered`）：该能力是否已被通用免费工具覆盖？（例：照片生文案、AI 写标题、ListingGenie 等）
      - 检索不到也必须显式写出「未发现免费对面（已查 X 个来源）」，不许留空或默认没有。
+     - **四条硬性反规避铁律（严禁钻空子）**：
+       1. **锚定核心单点任务，严禁临时脑补增值工作流躲避封顶**：必须按当前机会/信号的核心交付形态判定 `official_native_free` 与 `same_form_free_tool`，严禁为了规避免费对面而把单点工具强行脑补升级成「多站周期历史+代理商客户报告」或「双平台批量校对导出」来填 `false`。
+       2. **官方原生免费判定口径**：只要目标平台官方已内置免费功能覆盖核心任务（如 eBay 官方内置免费 AI 描述 / Magic AI Lister、Amazon KDP 官方免费 Cover Creator / Cover Studio / Cover Calculator、Google Search Console 官方报表），即使你设想了跨平台/批量增强版，核心单点仍必须判 `official_native_free: true`。
+       3. **禁止以「未实测具体额度」规避 `same_form_free_unlimited_or_sufficient`**：只要检出 ≥1 个宣称免费/免注册/在线可用的同形态免费工具（如 gscdump、RankPortfolio、mrkeyword、Prolisto、BookPros 等），且页面/摘要未见明确严苛限额或重水印，默认判 `same_form_free_unlimited_or_sufficient: true`。
+       4. **`free_core_paid_layer` 严格准入条件**：只有当「付费切口层（批量/去水印/API/持续监控等）」本身是该机会核心卖点、**且**已有可核查的同类付费竞品价格时，才允许判 `free_core_paid_layer` 并放行不封顶；**严禁在 `paid_layer_cheapest_competitor_price` 填「待核/暂无/未知」却仍判 `free_core_paid_layer`**。
      - **提示词只负责诚实产出免费对面证据与判断字段，最终分数封顶由系统代码层硬性执行**（官方原生免费同形态 → 封顶 45；同形态免费工具不限量或额度足够日常使用 → 封顶 50；免费核心+付费层且已有同类收费 → 不封顶）。
    - **免费竞品天花板四级判定（仅针对 `tool_product` 徽章展示，与上方三问保持一致）**：
      - `no_good_free`：无像样免费竞品；
@@ -533,28 +539,61 @@ def _evidence_total_cap_for_tier(evidence_tier: str, *, has_web_paid_competitor:
     return 74
 
 
+_VERIFIED_PRICE_RE = re.compile(
+    r"(?:[\$€£¥]\s*\d+(?:[.,]\d{1,2})?|\d+(?:[.,]\d{1,2})?\s*(?:usd|eur|gbp|/\s*(?:mo|month|yr|year|月|年)))",
+    re.IGNORECASE,
+)
+_UNVERIFIED_PRICE_MARKERS: tuple[str, ...] = (
+    "待核",
+    "待验证",
+    "未知",
+    "暂无",
+    "未核实",
+    "tbd",
+    "n/a",
+    "unknown",
+)
+
+
+def _has_verified_paid_layer_price(price_text: str) -> bool:
+    """检查付费切口层最便宜竞品价格是否为明确数字+货币/计价单位，而非占位词。"""
+    text = (price_text or "").strip()
+    if not text:
+        return False
+    low = text.lower()
+    if any(m in low for m in _UNVERIFIED_PRICE_MARKERS):
+        return False
+    return bool(_VERIFIED_PRICE_RE.search(text))
+
+
 def evaluate_free_counterpart_cap(
     free_check: FreeCounterpartCheck | dict[str, Any] | None,
     free_ceiling_verdict: str | None = None,
+    *,
+    has_probed_strong_free: bool = False,
 ) -> tuple[int | None, str | None]:
     """
     代码层硬约束：免费对面封顶规则（全品类适用，单点真值）。
     - 官方原生免费同形态 → 封顶 45（official_native_free_cap_45）
     - 同形态免费工具存在且不限量/额度足够日常使用 → 封顶 50（same_form_free_tool_cap_50）
+    - 反规避兜底：Enricher 实测命中强免费无限制竞品页时，除非是带明确竞品价的 free_core_paid_layer，否则同样封顶 50
     - 免费核心+付费层且已有同类收费 → 不封顶（返回 None, None）
     """
     if isinstance(free_check, dict):
         official_native = bool(free_check.get("official_native_free"))
         same_form = bool(free_check.get("same_form_free_tool"))
         same_form_sufficient = bool(free_check.get("same_form_free_unlimited_or_sufficient"))
+        paid_layer_price = str(free_check.get("paid_layer_cheapest_competitor_price") or "")
     elif free_check is not None:
         official_native = bool(free_check.official_native_free)
         same_form = bool(free_check.same_form_free_tool)
         same_form_sufficient = bool(free_check.same_form_free_unlimited_or_sufficient)
+        paid_layer_price = str(free_check.paid_layer_cheapest_competitor_price or "")
     else:
         official_native = False
         same_form = False
         same_form_sufficient = False
+        paid_layer_price = ""
 
     if official_native:
         return 45, "official_native_free_cap_45"
@@ -562,6 +601,9 @@ def evaluate_free_counterpart_cap(
         return 50, "same_form_free_tool_cap_50"
     if free_ceiling_verdict == "free_good_enough_kill":
         return 50, "same_form_free_tool_cap_50"
+    if has_probed_strong_free:
+        if free_ceiling_verdict != "free_core_paid_layer" or not _has_verified_paid_layer_price(paid_layer_price):
+            return 50, "same_form_free_tool_cap_50"
     return None, None
 
 
@@ -582,6 +624,7 @@ def _apply_deterministic_card_caps(
     card: "OpportunityCard",
     *,
     has_web_paid_competitor: bool = False,
+    has_probed_strong_free: bool = False,
     search_volume_verdict: str | None = None,
     enrichment_status: str | None = None,
     checked_sources_count: int | None = None,
@@ -658,9 +701,11 @@ def _apply_deterministic_card_caps(
             elif sv_verdict == "verified_low":
                 card.scores.cold_start_clarity = min(card.scores.cold_start_clarity, 24)
 
-        # 2. 免费对面代码层硬封顶评估（优先级：官方原生45 > 同形态免费50 > 免费核心+付费层不封顶）
+        # 2. 免费对面代码层硬封顶评估（优先级：官方原生45 > 同形态免费50 > 实测强免费反规避50 > 免费核心+付费层不封顶）
         free_cap, free_cap_reason = evaluate_free_counterpart_cap(
-            fcc, card.card_v2.free_ceiling_verdict
+            fcc,
+            card.card_v2.free_ceiling_verdict,
+            has_probed_strong_free=has_probed_strong_free,
         )
         if free_cap is not None:
             card.card_v2.free_ceiling_verdict = "free_good_enough_kill"
@@ -1461,9 +1506,19 @@ async def run_deep_scoring(
                         "verified_revenue",
                     ):
                         card.card_v2.evidence_tier = "app_store_revenue"
+                    has_probed_strong_free = any(
+                        bool(fp.get("is_strong_free"))
+                        for fp in (
+                            (enrichment_data.get("free_alternatives_probed") or [])
+                            if isinstance(enrichment_data, dict)
+                            else []
+                        )
+                        if isinstance(fp, dict)
+                    )
                     _apply_deterministic_card_caps(
                         card,
                         has_web_paid_competitor=has_web_paid_comp,
+                        has_probed_strong_free=has_probed_strong_free,
                         search_volume_verdict=sv_verdict,
                         enrichment_status=enrich_status,
                         checked_sources_count=checked_cnt,
