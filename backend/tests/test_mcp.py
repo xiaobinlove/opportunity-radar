@@ -486,7 +486,7 @@ def test_mcp_add_dedup_force_create_auto_score_and_update():
         assert created["telegram_notified"] is False
         opp = created["opportunity"]
         assert opp["total_score"] == 0
-        assert opp["personal_fit_score"] is None
+        assert "personal_fit_score" not in opp  # compact=true 省略 null 字段
         assert opp["unscored"] is True
         assert opp["user_feedback"] == "unreviewed"
         assert "source:claude" in opp["tags"]
@@ -715,7 +715,7 @@ def test_mcp_p0_dedup_compact_fields_and_pagination():
         assert len(summary_text) < 120
         assert raw_bytes_10 <= 8 * 1024, f"list_opportunities limit=10 too large: {raw_bytes_10} bytes"
 
-        # P0-2: 默认只含 12 个核心字段，pain_point_summary <= 80 字，重字段已移除
+        # P0-2: 默认只含 12 个核心字段（compact=true 时 null 字段省略，本夹具均非空）
         sc10 = res10["structuredContent"]
         expected_base_keys = {
             "id",
@@ -733,6 +733,7 @@ def test_mcp_p0_dedup_compact_fields_and_pagination():
         }
         first_item = sc10["items"][0]
         assert set(first_item.keys()) == expected_base_keys
+        assert all(v is not None for v in first_item.values())
         assert len(first_item["pain_point_summary"]) <= 80
         for removed in ("monetization_model", "mvp_action", "target_audience", "tags", "source_platforms"):
             assert removed not in first_item
@@ -965,6 +966,7 @@ def test_p2_mark_legacy_unscored_script():
             "risks_and_traps": "none",
             "tags": ["source:muse"],
             "core_evidence": "ev",
+            "source_platforms": ["mcp"],
             "card_v2_json": None,
         }
     )
@@ -1024,3 +1026,261 @@ async def test_llm_client_expand_bilingual_query_and_cache(monkeypatch):
     assert first is not None and "Anki" in first["expanded_text"]
     assert second == first
     assert calls == 1
+
+
+def test_mcp_round2_compact_themes_hybrid_search_default_sort_and_null_pruning():
+    from datetime import datetime, timedelta, timezone
+
+    repo = InMemoryRepository()
+    long_summary = "这是一个需求主题的详细长段落摘要，包含跨平台证据背景与用户痛点说明。" * 8  # ~256 chars
+    now = datetime.now(timezone.utc)
+
+    # 1. Seed 50 themes for P0 volume test
+    theme_ids: list[str] = []
+    for i in range(50):
+        t = repo.create_problem_theme(
+            {
+                "title": f"需求主题样本 #{i + 1:02d}：垂直工具需求",
+                "summary": long_summary,
+                "category": "细分场景工具",
+                "status": "accelerating" if i % 2 == 0 else "emerging",
+                "is_watched": i == 0,
+                "watch_notes": f"跟踪备注 {i}" if i == 0 else None,
+                "evidence_count": 3,
+                "opportunity_count": 2,
+                "source_platforms": ["reddit", "trustmrr"],
+                "paid_evidence_count": 1,
+                "recent_7d_count": 2,
+                "evidence_score": 70,
+                "theme_score": 90 - i,
+            }
+        )
+        theme_ids.append(t["id"])
+
+    # 2. Seed opportunities for P1 hybrid search + P2 default composite_score sort + P2 null pruning
+    o_photo_pdf = repo.create_opportunity(
+        {
+            "title": "照片转扫描件PDF与OCR网页平替",
+            "category": "细分场景工具",
+            "total_score": 35,
+            "personal_fit_score": 38,
+            "quadrant": "skip",
+            "scores": {},
+            "target_audience": "学生",
+            "pain_point_summary": "把手机照片转成扫描件 PDF",
+            "monetization_model": "$5/次",
+            "mvp_action": "OCR",
+            "acquisition_channel": "SEO",
+            "risks_and_traps": "红海",
+            "tags": ["pdf", "ocr"],
+            "core_evidence": "photo to pdf",
+            "source_platforms": ["reddit"],
+            "embedding": [0.657, (1.0 - 0.657**2) ** 0.5, 0.0, 0.0],
+            "last_seen_at": now.isoformat(),  # 最新但分最低
+        }
+    )
+    o_anki_pdf = repo.create_opportunity(
+        {
+            "title": "PDF 转 Anki 闪卡自动生成器",
+            "category": "教育工具",
+            "total_score": 82,
+            "personal_fit_score": 86,
+            "quadrant": "priority",
+            "scores": {"cold_start_clarity": 28},
+            "target_audience": "医学生/考研党",
+            "pain_point_summary": "将教材 PDF 一键生成 Anki 闪卡并导出牌组",
+            "monetization_model": "$12/mo",
+            "mvp_action": "PDF 解析生成问答卡",
+            "acquisition_channel": "Reddit + SEO",
+            "risks_and_traps": "解析公式",
+            "tags": ["pdf", "anki", "闪卡"],
+            "core_evidence": "pdf to anki flashcards",
+            "source_platforms": ["reddit"],
+            "embedding": [0.610, (1.0 - 0.610**2) ** 0.5, 0.0, 0.0],
+            "last_seen_at": (now - timedelta(days=5)).isoformat(),
+        }
+    )
+    o_null_fields = repo.create_opportunity(
+        {
+            "title": "无适配分与无主题条目",
+            "category": "细分场景工具",
+            "total_score": 50,
+            "personal_fit_score": None,
+            "quadrant": None,
+            "scores": {},
+            "target_audience": "待定",
+            "pain_point_summary": "验证 null 字段省略与 bool false 保留",
+            "monetization_model": "待定",
+            "mvp_action": "MVP",
+            "acquisition_channel": "SEO",
+            "risks_and_traps": "无",
+            "tags": ["test"],
+            "core_evidence": "ev",
+            "source_platforms": ["mcp"],
+            "card_v2_json": None,
+            "enrichment_json": None,
+            "theme_id": None,
+            "embedding": [0.0, 0.0, 1.0, 0.0],
+            "last_seen_at": (now - timedelta(days=10)).isoformat(),
+        }
+    )
+
+    class HybridFakeLLM:
+        async def expand_bilingual_query(self, query: str) -> dict[str, Any] | None:
+            if "anki" in query.lower():
+                return {
+                    "zh_query": "将 PDF 文档自动转换为 Anki 闪卡",
+                    "zh_keywords": ["PDF", "Anki", "闪卡", "问答卡片"],
+                    "expanded_text": "将 PDF 文档自动转换为 Anki 闪卡 PDF Anki 闪卡 问答卡片",
+                }
+            return None
+
+        async def embed(self, text: str) -> list[float]:
+            return [1.0, 0.0, 0.0, 0.0]
+
+    app = create_app(
+        settings=Settings(api_token="admin-token", mcp_api_token="secret-mcp-token"),
+        repository=repo,
+        enable_scheduler=False,
+        mcp_llm_client_factory=lambda _cfg: HybridFakeLLM(),
+    )
+    with TestClient(app) as client:
+        # P0: list_themes limit=50 精简到 11 核心字段且 summary <= 80 字（单条体积与 list_opportunities 对齐）
+        r_th = _mcp_rpc(
+            client,
+            "tools/call",
+            {"name": "list_themes", "arguments": {"limit": 50}},
+        )
+        assert r_th.status_code == 200
+        th_bytes = len(r_th.content)
+        th_sc = r_th.json()["result"]["structuredContent"]
+        assert th_sc["total"] == 50
+        assert len(th_sc["items"]) == 50
+        # 50 条 × 80 字中文 summary (~240B) + ~300B 元数据，确保远低于未精简前的 ~45KB
+        assert th_bytes <= 30 * 1024, f"list_themes limit=50 too large: {th_bytes} bytes"
+        expected_theme_keys = {
+            "id",
+            "title",
+            "category",
+            "status",
+            "theme_score",
+            "evidence_score",
+            "opportunity_count",
+            "recent_7d_count",
+            "paid_evidence_count",
+            "last_seen_at",
+            "summary",
+        }
+        assert set(th_sc["items"][0].keys()) == expected_theme_keys
+        assert len(th_sc["items"][0]["summary"]) <= 80
+
+        # P0: list_themes fields opt-in
+        r_th_f = _mcp_rpc(
+            client,
+            "tools/call",
+            {
+                "name": "list_themes",
+                "arguments": {"limit": 1, "fields": ["watch_notes", "source_platforms", "summary"]},
+            },
+        )
+        tf_item = _extract_tool_json(r_th_f.json())["items"][0]
+        assert tf_item["watch_notes"] == "跟踪备注 0"
+        assert tf_item["source_platforms"] == ["reddit", "trustmrr"]
+        assert tf_item["summary"] == long_summary
+
+        # P0: get_theme keeps full summary
+        r_th_det = _mcp_rpc(
+            client,
+            "tools/call",
+            {"name": "get_theme", "arguments": {"theme_id": theme_ids[0]}},
+        )
+        td_sc = _extract_tool_json(r_th_det.json())
+        assert td_sc["summary"] == long_summary
+        assert td_sc["is_watched"] is True
+
+        # P0: get_radar_context.top_themes is compact
+        r_ctx = _mcp_rpc(
+            client,
+            "tools/call",
+            {"name": "get_radar_context", "arguments": {"days": 7}},
+        )
+        ctx_top = _extract_tool_json(r_ctx.json())["top_themes"]
+        assert len(ctx_top) == 5
+        assert len(ctx_top[0]["summary"]) <= 80
+        assert "watch_notes" not in ctx_top[0]
+
+        # P1: English query 'pdf to anki flashcard generator' ranks Anki flashcard #1 ahead of Photo-to-PDF!
+        r_en = _mcp_rpc(
+            client,
+            "tools/call",
+            {
+                "name": "search_opportunities",
+                "arguments": {"q": "pdf to anki flashcard generator"},
+            },
+        )
+        en_items = _extract_tool_json(r_en.json())["items"]
+        assert len(en_items) == 2
+        assert en_items[0]["id"] == o_anki_pdf["id"]
+        assert en_items[1]["id"] == o_photo_pdf["id"]
+        assert en_items[0]["hybrid_score"] > en_items[1]["hybrid_score"]
+        assert "anki" in en_items[0]["keyword_hits"]
+        assert "vector=" in en_items[0]["match_reason"] and "keyword(" in en_items[0]["match_reason"]
+
+        # P1: Chinese query '闪卡 PDF' keeps Anki flashcard #1
+        r_zh = _mcp_rpc(
+            client,
+            "tools/call",
+            {"name": "search_opportunities", "arguments": {"q": "闪卡 PDF"}},
+        )
+        zh_items = _extract_tool_json(r_zh.json())["items"]
+        assert zh_items[0]["id"] == o_anki_pdf["id"]
+        assert "闪卡" in zh_items[0]["keyword_hits"]
+
+        # P2: Default list_opportunities sorts by composite_score (o_anki_pdf first, not newest o_photo_pdf)
+        r_def = _mcp_rpc(
+            client,
+            "tools/call",
+            {"name": "list_opportunities", "arguments": {"limit": 10}},
+        )
+        def_items = _extract_tool_json(r_def.json())["items"]
+        assert def_items[0]["id"] == o_anki_pdf["id"]
+        assert def_items[-1]["id"] == o_photo_pdf["id"]
+        # P2: ZERO null values in compact=true list items
+        for item in def_items:
+            assert all(v is not None for v in item.values())
+
+        # Explicit sort_by=last_seen_at still returns newest first
+        r_latest = _mcp_rpc(
+            client,
+            "tools/call",
+            {"name": "list_opportunities", "arguments": {"limit": 10, "sort_by": "last_seen_at"}},
+        )
+        latest_items = _extract_tool_json(r_latest.json())["items"]
+        assert latest_items[0]["id"] == o_photo_pdf["id"]
+
+        # P2: get_opportunity omits nulls when compact=true, preserves false booleans; compact=false keeps nulls
+        r_det_c = _mcp_rpc(
+            client,
+            "tools/call",
+            {"name": "get_opportunity", "arguments": {"opportunity_id": o_null_fields["id"]}},
+        )
+        dc = _extract_tool_json(r_det_c.json())
+        assert "personal_fit_score" not in dc
+        assert "quadrant" not in dc
+        assert "theme" not in dc
+        assert "latest_report_summary" not in dc
+        assert dc["has_enrichment"] is False
+        assert dc["unscored"] is False
+        assert all(v is not None for v in dc.values())
+
+        r_det_nc = _mcp_rpc(
+            client,
+            "tools/call",
+            {
+                "name": "get_opportunity",
+                "arguments": {"opportunity_id": o_null_fields["id"], "compact": False},
+            },
+        )
+        dnc = json.loads(r_det_nc.json()["result"]["content"][0]["text"])
+        assert "personal_fit_score" in dnc and dnc["personal_fit_score"] is None
+        assert "theme" in dnc and dnc["theme"] is None

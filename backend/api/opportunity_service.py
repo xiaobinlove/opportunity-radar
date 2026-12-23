@@ -66,6 +66,128 @@ MUTATION_SUMMARY_FIELDS: list[str] = [
     "unscored",
 ]
 
+OPTIONAL_THEME_SUMMARY_FIELDS: frozenset[str] = frozenset(
+    {
+        "is_watched",
+        "watch_notes",
+        "evidence_count",
+        "source_platforms",
+        "first_seen_at",
+        "summary",
+        "avg_opportunity_score",
+        "max_personal_fit_score",
+    }
+)
+
+_EN_SEARCH_STOPWORDS: frozenset[str] = frozenset(
+    {
+        "to", "for", "the", "and", "with", "from", "into", "that", "this", "your", "our",
+        "tool", "tools", "app", "apps", "web", "site", "online", "free", "auto", "based",
+        "generator", "checker", "maker", "builder", "finder", "helper", "service", "platform",
+        "software", "system", "solution", "workflow", "assistant",
+    }
+)
+_ZH_SEARCH_STOPWORDS: frozenset[str] = frozenset(
+    {
+        "工具", "网站", "应用", "平台", "系统", "软件", "服务", "助手", "生成", "生成器",
+        "检测", "检查", "制作", "自动", "自动化", "方案", "插件", "网页", "在线", "免费",
+    }
+)
+_ASCII_TOKEN_RE = re.compile(r"[a-z0-9]{2,}", re.IGNORECASE)
+_CJK_CHUNK_RE = re.compile(r"[\u4e00-\u9fff]+")
+_ZH_PARTICLE_SPLIT_RE = re.compile(r"[的与和转把给做成在用将为到并及或之]+")
+
+
+def extract_search_keywords(
+    query: str,
+    expanded_info: dict[str, Any] | None = None,
+    *,
+    max_keywords: int = 10,
+) -> list[str]:
+    """从原始查询与双语扩展结果中提取核心关键词（中英文通用、去停用词与去重）。"""
+    keywords: list[str] = []
+    seen: set[str] = set()
+
+    def _add(raw_kw: str) -> None:
+        kw = str(raw_kw or "").strip().lower()
+        if not kw or kw in seen:
+            return
+        if kw in _EN_SEARCH_STOPWORDS or kw in _ZH_SEARCH_STOPWORDS:
+            return
+        if len(kw) < 2 and not ("\u4e00" <= kw <= "\u9fff"):
+            return
+        seen.add(kw)
+        keywords.append(kw)
+
+    # 1. 原始查询中的英文/数字词（如 pdf, anki, gsc, shopify）
+    for tok in _ASCII_TOKEN_RE.findall(query or ""):
+        _add(tok)
+
+    # 2. 原始查询中的中文词（按常见连接虚词切分）
+    for chunk in _CJK_CHUNK_RE.findall(query or ""):
+        for part in _ZH_PARTICLE_SPLIT_RE.split(chunk):
+            if len(part) >= 2:
+                _add(part)
+
+    # 3. 英文双语扩展输出的中文关键词
+    if isinstance(expanded_info, dict):
+        for kw in expanded_info.get("zh_keywords") or []:
+            kw_s = str(kw or "").strip()
+            if not kw_s:
+                continue
+            _add(kw_s)
+            for tok in _ASCII_TOKEN_RE.findall(kw_s):
+                _add(tok)
+            for chunk in _CJK_CHUNK_RE.findall(kw_s):
+                for part in _ZH_PARTICLE_SPLIT_RE.split(chunk):
+                    if 2 <= len(part) <= 6:
+                        _add(part)
+
+    return keywords[:max_keywords]
+
+
+def compute_keyword_boost(
+    opp: dict[str, Any],
+    keywords: list[str],
+    settings: Settings,
+) -> tuple[float, list[str], list[str]]:
+    """
+    计算单个机会对关键词列表的精确命中加权：
+    同一关键词按最高优先级位置计分一次（title > tags > pain_point_summary），总量封顶 max_boost。
+    返回 (boost_value, matched_keywords, matched_locations)。
+    """
+    if not keywords:
+        return 0.0, [], []
+
+    title_text = str(opp.get("title") or "").lower()
+    tags_text = " ".join(str(t or "") for t in (opp.get("tags") or [])).lower()
+    summary_text = str(opp.get("pain_point_summary") or "").lower()
+
+    w_title = float(settings.search_keyword_title_boost)
+    w_tag = float(settings.search_keyword_tag_boost)
+    w_summary = float(settings.search_keyword_summary_boost)
+    w_cap = float(settings.search_keyword_max_boost)
+
+    total = 0.0
+    hits: list[str] = []
+    locs: list[str] = []
+    for kw in keywords:
+        if kw in title_text:
+            total += w_title
+            hits.append(kw)
+            locs.append(f"title:{kw}")
+        elif kw in tags_text:
+            total += w_tag
+            hits.append(kw)
+            locs.append(f"tag:{kw}")
+        elif kw in summary_text:
+            total += w_summary
+            hits.append(kw)
+            locs.append(f"summary:{kw}")
+
+    boost = round(min(w_cap, total), 4)
+    return boost, hits, locs
+
 
 def is_opportunity_unscored(opp: dict[str, Any]) -> bool:
     """判断一条机会是否带有 unscored 标签（未评分直写条目）。"""
@@ -242,6 +364,12 @@ def serialize_opportunity_summary(
     }
     if "similarity" in opp and opp["similarity"] is not None:
         summary["similarity"] = round(float(opp["similarity"]), 4)
+    if "hybrid_score" in opp and opp["hybrid_score"] is not None:
+        summary["hybrid_score"] = round(float(opp["hybrid_score"]), 4)
+    if opp.get("keyword_hits"):
+        summary["keyword_hits"] = list(opp["keyword_hits"])
+    if opp.get("match_reason"):
+        summary["match_reason"] = str(opp["match_reason"])
     if unscored or "unscored" in requested:
         summary["unscored"] = unscored
 
@@ -261,25 +389,73 @@ def serialize_opportunity_summary(
     return summary
 
 
-def serialize_theme_summary(theme: dict[str, Any]) -> dict[str, Any]:
-    return {
+def serialize_theme_summary(
+    theme: dict[str, Any],
+    *,
+    fields: list[str] | None = None,
+    summary_max_chars: int = 80,
+    full: bool = False,
+) -> dict[str, Any]:
+    """
+    主题序列化：
+    - 默认（full=False）返回 11 个核心字段，summary 截断至 ≤80 字；可通过 fields 按需索取额外白名单字段。
+    - full=True（供 get_theme 使用）保留全部字段与完整 summary。
+    """
+    if full:
+        return {
+            "id": str(theme.get("id") or ""),
+            "title": theme.get("title"),
+            "summary": theme.get("summary"),
+            "category": theme.get("category"),
+            "status": theme.get("status"),
+            "is_watched": bool(theme.get("is_watched")),
+            "watch_notes": theme.get("watch_notes"),
+            "theme_score": theme.get("theme_score"),
+            "evidence_score": theme.get("evidence_score"),
+            "evidence_count": theme.get("evidence_count"),
+            "opportunity_count": theme.get("opportunity_count"),
+            "recent_7d_count": theme.get("recent_7d_count"),
+            "paid_evidence_count": theme.get("paid_evidence_count"),
+            "avg_opportunity_score": theme.get("avg_opportunity_score"),
+            "max_personal_fit_score": theme.get("max_personal_fit_score"),
+            "source_platforms": list(theme.get("source_platforms") or []),
+            "first_seen_at": theme.get("first_seen_at"),
+            "last_seen_at": theme.get("last_seen_at"),
+        }
+
+    requested = {
+        str(f).strip()
+        for f in (fields or [])
+        if str(f).strip() in OPTIONAL_THEME_SUMMARY_FIELDS
+    }
+    summary_text = (
+        theme.get("summary")
+        if "summary" in requested
+        else _truncate_text(theme.get("summary"), summary_max_chars)
+    )
+    out: dict[str, Any] = {
         "id": str(theme.get("id") or ""),
         "title": theme.get("title"),
-        "summary": theme.get("summary"),
         "category": theme.get("category"),
         "status": theme.get("status"),
-        "is_watched": bool(theme.get("is_watched")),
-        "watch_notes": theme.get("watch_notes"),
         "theme_score": theme.get("theme_score"),
         "evidence_score": theme.get("evidence_score"),
-        "evidence_count": theme.get("evidence_count"),
         "opportunity_count": theme.get("opportunity_count"),
         "recent_7d_count": theme.get("recent_7d_count"),
         "paid_evidence_count": theme.get("paid_evidence_count"),
-        "source_platforms": list(theme.get("source_platforms") or []),
-        "first_seen_at": theme.get("first_seen_at"),
         "last_seen_at": theme.get("last_seen_at"),
+        "summary": summary_text,
     }
+    for field in requested:
+        if field == "summary":
+            continue
+        if field == "is_watched":
+            out[field] = bool(theme.get("is_watched"))
+        elif field == "source_platforms":
+            out[field] = list(theme.get("source_platforms") or [])
+        else:
+            out[field] = theme.get(field)
+    return out
 
 
 def serialize_opportunity_detail(
@@ -376,15 +552,19 @@ async def semantic_search_opportunities_service(
         embeddings = [await llm_client.embed(clean_query)]
 
     valid_embeddings = [e for e in embeddings if e]
+    core_keywords = extract_search_keywords(clean_query, expanded_info)
+    max_boost = float(settings.search_keyword_max_boost)
+    pool_limit = min(50, max(safe_limit * 3, 20))
 
-    def _search_at_threshold(t: float) -> list[dict[str, Any]]:
+    def _hybrid_search_at_threshold(t: float) -> list[dict[str, Any]]:
+        recall_threshold = max(0.25, t - max_boost)
         best_by_id: dict[str, dict[str, Any]] = {}
         for emb in valid_embeddings:
             rows = repository.match_similar_opportunities(
                 query_embedding=emb,
-                match_threshold=t,
+                match_threshold=recall_threshold,
                 lookback_days=safe_days,
-                match_count=safe_limit,
+                match_count=pool_limit,
             )
             for m in rows:
                 oid = str(m.get("id") or "")
@@ -394,41 +574,73 @@ async def semantic_search_opportunities_service(
                 prev = best_by_id.get(oid)
                 if prev is None or sim > float(prev.get("similarity") or 0.0):
                     best_by_id[oid] = m
-        merged = list(best_by_id.values())
-        merged.sort(key=lambda r: float(r.get("similarity") or 0.0), reverse=True)
-        return merged[:safe_limit]
 
-    matches = await asyncio.to_thread(_search_at_threshold, safe_threshold)
+        ranked: list[dict[str, Any]] = []
+        for oid, m in best_by_id.items():
+            opp = repository.get_opportunity_by_id(oid)
+            if not opp:
+                continue
+            vec_sim = round(float(m.get("similarity") or 0.0), 4)
+            boost, kw_hits, kw_locs = compute_keyword_boost(opp, core_keywords, settings)
+            hybrid_score = round(min(1.0, vec_sim + boost), 4)
+            if vec_sim < t and hybrid_score < t:
+                continue
+            if boost > 0:
+                reason = f"vector={vec_sim:.3f} + keyword(+{boost:.3f}: {','.join(kw_locs)}) = {hybrid_score:.3f}"
+            else:
+                reason = f"vector={vec_sim:.3f}"
+            ranked.append(
+                {
+                    "opp": opp,
+                    "similarity": vec_sim,
+                    "hybrid_score": hybrid_score,
+                    "keyword_hits": kw_hits,
+                    "match_reason": reason,
+                }
+            )
+
+        ranked.sort(
+            key=lambda r: (r["hybrid_score"], r["similarity"]),
+            reverse=True,
+        )
+        return ranked[:safe_limit]
+
+    ranked_hits = await asyncio.to_thread(_hybrid_search_at_threshold, safe_threshold)
     relaxed_threshold = False
     effective_threshold = safe_threshold
 
-    if not matches and safe_threshold > 0.45:
+    if not ranked_hits and safe_threshold > 0.45:
         fallback_steps = [t for t in (0.55, 0.45) if t < safe_threshold]
         for step_t in fallback_steps:
-            step_matches = await asyncio.to_thread(_search_at_threshold, step_t)
+            step_hits = await asyncio.to_thread(_hybrid_search_at_threshold, step_t)
             effective_threshold = step_t
             relaxed_threshold = True
-            if step_matches:
-                matches = step_matches
+            if step_hits:
+                ranked_hits = step_hits
                 break
 
-    def _hydrate(match_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        hydrated: list[dict[str, Any]] = []
-        for m in match_rows:
-            opp = repository.get_opportunity_by_id(str(m["id"]))
-            if not opp:
-                continue
-            row = {**opp, "similarity": float(m.get("similarity") or 0.0)}
-            if compact_summary:
-                hydrated.append(serialize_opportunity_summary(row, fields=fields))
-            else:
-                cleaned = strip_embedding(row) or {}
-                cleaned["similarity"] = round(float(m.get("similarity") or 0.0), 4)
-                cleaned["unscored"] = is_opportunity_unscored(opp)
-                hydrated.append(cleaned)
-        return hydrated
+    items: list[dict[str, Any]] = []
+    for entry in ranked_hits:
+        opp = entry["opp"]
+        row = {
+            **opp,
+            "similarity": entry["similarity"],
+            "hybrid_score": entry["hybrid_score"],
+            "keyword_hits": entry["keyword_hits"],
+            "match_reason": entry["match_reason"],
+        }
+        if compact_summary:
+            items.append(serialize_opportunity_summary(row, fields=fields))
+        else:
+            cleaned = strip_embedding(row) or {}
+            cleaned["similarity"] = entry["similarity"]
+            cleaned["hybrid_score"] = entry["hybrid_score"]
+            if entry["keyword_hits"]:
+                cleaned["keyword_hits"] = entry["keyword_hits"]
+            cleaned["match_reason"] = entry["match_reason"]
+            cleaned["unscored"] = is_opportunity_unscored(opp)
+            items.append(cleaned)
 
-    items = await asyncio.to_thread(_hydrate, matches)
     result: dict[str, Any] = {
         "query": clean_query,
         "items": items,

@@ -98,8 +98,11 @@ def _is_cross_platform_resonance(opp: dict[str, Any]) -> bool:
 
 
 def _composite_opportunity_score(opp: dict[str, Any]) -> float:
-    total = float(opp.get("total_score") or 0)
+    raw_total = opp.get("total_score")
     fit = opp.get("personal_fit_score")
+    if raw_total is None and fit is None:
+        return -1.0
+    total = float(raw_total or 0)
     if fit is None:
         return total
     return round(total * 0.6 + float(fit) * 0.4, 2)
@@ -1968,7 +1971,7 @@ class PostgresRepository(BaseRepository):
         safe_sort = sort_by if sort_by in ALLOWED_OPPORTUNITY_SORT_FIELDS else "last_seen_at"
         if safe_sort == "composite_score":
             order_sql = (
-                "COALESCE(total_score * 0.6 + personal_fit_score * 0.4, total_score::numeric) DESC, "
+                "COALESCE(total_score * 0.6 + personal_fit_score * 0.4, total_score::numeric) DESC NULLS LAST, "
                 "last_seen_at DESC"
             )
         elif safe_sort == "personal_fit_score":

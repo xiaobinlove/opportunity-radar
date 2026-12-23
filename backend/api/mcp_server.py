@@ -39,6 +39,15 @@ def _to_jsonable(obj: Any) -> Any:
     return json.loads(json.dumps(obj, ensure_ascii=False, default=str))
 
 
+def _prune_nulls(obj: Any) -> Any:
+    """递归省略字典中值为 None 的字段，保留 False / 0 / 空串 / 空数组（如 has_enrichment=false, unscored=false）。"""
+    if isinstance(obj, dict):
+        return {k: _prune_nulls(v) for k, v in obj.items() if v is not None}
+    if isinstance(obj, list):
+        return [_prune_nulls(item) for item in obj]
+    return obj
+
+
 def _build_tool_result(
     payload: dict[str, Any],
     summary: str,
@@ -47,14 +56,14 @@ def _build_tool_result(
 ) -> CallToolResult:
     """
     去重构造 CallToolResult：
-    - 默认 compact=true：完整 JSON 仅放 structuredContent，content 仅放一句话人类可读摘要（省约 50% 上下文）。
-    - 若客户端仅读取 content（如旧版适配器）：传 compact=false，仅在 content 返回压缩 JSON，structuredContent 留空（仍不重复）。
+    - 默认 compact=true：完整 JSON 仅放 structuredContent，并省略值为 null 的字段（保留 bool false）；content 仅放一句话人类可读摘要。
+    - 若客户端仅读取 content（如旧版适配器）：传 compact=false，仅在 content 返回压缩 JSON（保留全字段含 null），structuredContent 留空。
     """
     clean_payload = _to_jsonable(payload)
     if compact:
         return CallToolResult(
             content=[TextContent(type="text", text=summary)],
-            structured_content=clean_payload,
+            structured_content=_prune_nulls(clean_payload),
             is_error=False,
         )
     return CallToolResult(
@@ -179,9 +188,10 @@ def create_mcp_server(
         name="list_opportunities",
         description=(
             "按多维条件筛选并分页读取机会精简摘要列表（默认 10 条，上限 50 条，返回 total/limit/offset/has_more）。"
+            "默认按 composite_score（综合分）降序排列；看新进用 sort_by=last_seen_at，看市场分用 total_score，看适配用 personal_fit_score。"
             "默认仅返回 12 个核心字段（pain_point_summary 截断至 ≤80 字），可用 fields 参数按需索取额外字段；"
             "默认排除 unscored 未评分条目（include_unscored=true 可包含）。"
-            "默认 compact=true 仅在 structuredContent 返回数据（content 仅一句话摘要）；仅读 content 的客户端请传 compact=false。"
+            "默认 compact=true 仅在 structuredContent 返回数据并省略 null 字段（保留 bool false）；仅读 content 的客户端请传 compact=false。"
         ),
         annotations=ToolAnnotations(readOnlyHint=True, idempotentHint=True),
     )
@@ -212,13 +222,13 @@ def create_mcp_server(
         include_unscored: bool = False,
         q: str | None = None,
         sort_by: Literal[
+            "composite_score",
             "last_seen_at",
             "total_score",
             "personal_fit_score",
-            "composite_score",
             "mention_count",
             "first_seen_at",
-        ] = "last_seen_at",
+        ] = "composite_score",
         limit: int = 10,
         offset: int = 0,
         fields: list[str] | None = None,
@@ -266,9 +276,10 @@ def create_mcp_server(
     @mcp.tool(
         name="search_opportunities",
         description=(
-            "使用自然语言进行向量语义检索，查找历史上最相关的机会精简摘要（附带 similarity）。"
+            "使用自然语言进行混合语义检索（向量相似度 + title/tags/pain_point_summary 关键词精确命中加权），"
+            "返回精简摘要及 similarity、hybrid_score、keyword_hits、match_reason。"
             "自动对英文/非中文查询做轻量中英扩展；若 0 结果会自动将阈值从默认 0.65 放宽至 0.55/0.45 重试并标注 relaxed_threshold=true。"
-            "可用 fields 参数索取额外字段；默认 compact=true 仅在 structuredContent 返回数据（仅读 content 的客户端请传 compact=false）。"
+            "可用 fields 参数索取额外字段；默认 compact=true 仅在 structuredContent 返回数据并省略 null 字段（仅读 content 的客户端请传 compact=false）。"
         ),
         annotations=ToolAnnotations(readOnlyHint=True, idempotentHint=True),
     )
@@ -388,8 +399,9 @@ def create_mcp_server(
     @mcp.tool(
         name="list_themes",
         description=(
-            "按状态、Watchlist 关注、分类或关键词查询需求主题聚类摘要列表（返回 total/limit/offset/has_more）。"
-            "默认 compact=true 仅在 structuredContent 返回数据（仅读 content 的客户端请传 compact=false）。"
+            "按状态、Watchlist 关注、分类或关键词查询需求主题聚类精简摘要列表（返回 total/limit/offset/has_more）。"
+            "默认仅返回 11 个核心字段（summary 截断至 ≤80 字），可用 fields 参数按需索取额外字段（如 watch_notes、source_platforms、summary 全文）。"
+            "默认 compact=true 仅在 structuredContent 返回数据并省略 null 字段（仅读 content 的客户端请传 compact=false）。"
         ),
         annotations=ToolAnnotations(readOnlyHint=True, idempotentHint=True),
     )
@@ -403,6 +415,7 @@ def create_mcp_server(
         ] = "theme_score",
         limit: int = 20,
         offset: int = 0,
+        fields: list[str] | None = None,
         compact: bool = True,
     ) -> CallToolResult:
         _, repo = get_state_fn()
@@ -418,7 +431,7 @@ def create_mcp_server(
             limit=safe_limit,
             offset=safe_offset,
         )
-        serialized = [serialize_theme_summary(t) for t in items]
+        serialized = [serialize_theme_summary(t, fields=fields) for t in items]
         has_more = (safe_offset + len(serialized)) < total
         payload = {
             "items": serialized,
@@ -433,8 +446,8 @@ def create_mcp_server(
     @mcp.tool(
         name="get_theme",
         description=(
-            "读取单个需求主题详情、4 维证据分拆解、关联机会摘要与跨源证据时间线。"
-            "默认 compact=true 仅在 structuredContent 返回数据（仅读 content 的客户端请传 compact=false）。"
+            "读取单个需求主题完整详情（保留全文 summary）、4 维证据分拆解、关联机会摘要与跨源证据时间线。"
+            "默认 compact=true 仅在 structuredContent 返回数据并省略 null 字段（仅读 content 的客户端请传 compact=false）。"
         ),
         annotations=ToolAnnotations(readOnlyHint=True, idempotentHint=True),
     )
@@ -457,7 +470,7 @@ def create_mcp_server(
             )
             timeline = build_theme_evidence_timeline(opps)[:30]
             return {
-                **serialize_theme_summary(theme),
+                **serialize_theme_summary(theme, full=True),
                 "evidence_breakdown": metrics["evidence_breakdown"],
                 "opportunities": [serialize_opportunity_summary(o) for o in opps],
                 "evidence_timeline": timeline,

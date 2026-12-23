@@ -140,6 +140,10 @@ class Settings(BaseSettings):
     api_token: str = ""
     mcp_api_token: str = ""
     mcp_dedup_lookback_days: int = 90
+    search_keyword_title_boost: float = 0.06
+    search_keyword_tag_boost: float = 0.03
+    search_keyword_summary_boost: float = 0.02
+    search_keyword_max_boost: float = 0.18
     cors_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
     scheduler_enabled: bool = True
     scheduler_cron: str = "30 7 * * *"
